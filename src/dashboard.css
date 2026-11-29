@@ -18,6 +18,7 @@
 }
 .workspace .overview-heading {display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;padding:9px 0 15px}
 .overview-heading .overview-notice-slot { display:inline-flex; inline-size:24px; flex:none; }
+.channel-browser .observation-notice-slot { display:inline-flex; inline-size:15px; flex:none; }
 .overview-tools {display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
 .overview-tools .overview-select {flex:none;width:7.5rem;max-width:100%;min-width:0;height:34px;background:var(--surface);}
 .overview-tools .overview-select-wide {width:clamp(9rem,14vw,12rem)}

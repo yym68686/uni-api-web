@@ -10,6 +10,11 @@ import (
 func TestSubBusinessRateProjectionUsesExactRecentReceipts(t *testing.T) {
 	s, account, owner, request := spendTestService(t)
 	ctx := context.Background()
+	for attempt := 0; attempt < 2; attempt++ {
+		if ready, err := s.control.prepareDetectionReceiptIndex(ctx); err != nil || !ready {
+			t.Fatal("receipt lookup index not ready", ready, err)
+		}
+	}
 	now := time.Now().Truncate(time.Second)
 	if _, err := s.control.db.Exec(`UPDATE console_sub_targets SET billing='{"rate":0.12}' WHERE account_id=$1`, account); err != nil {
 		t.Fatal(err)

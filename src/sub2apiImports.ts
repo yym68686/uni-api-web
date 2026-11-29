@@ -55,6 +55,7 @@ export function boundGroups(item: InstalledChannel | undefined) {
 }
 export interface SubImports {
   scope_source_id?: string;
+  billing_rates_unavailable?: boolean;
   data: InstalledChannel[];
   labels: Record<string, Record<string, string>>;
   multipliers?: Record<string, Record<string, number | null>>;

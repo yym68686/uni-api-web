@@ -176,10 +176,11 @@ func TestSubInstalledChannelsManagementUsesLiveOwnedBindings(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	var listing struct {
-		Data         []subInstalledChannel                                `json:"data"`
-		Labels       map[string]map[string]string                         `json:"labels"`
-		Multipliers  map[string]map[string]*float64                       `json:"multipliers"`
-		ModelBilling map[string]map[string]map[string]subChannelModelRate `json:"model_billing"`
+		Data                    []subInstalledChannel                                `json:"data"`
+		Labels                  map[string]map[string]string                         `json:"labels"`
+		Multipliers             map[string]map[string]*float64                       `json:"multipliers"`
+		ModelBilling            map[string]map[string]map[string]subChannelModelRate `json:"model_billing"`
+		BillingRatesUnavailable bool                                                 `json:"billing_rates_unavailable"`
 	}
 	json.Unmarshal(w.Body.Bytes(), &listing)
 	if len(listing.Data) != 3 || listing.Labels[source][provider] != "My Site-0.18" {
@@ -310,6 +311,18 @@ func TestSubInstalledChannelsManagementUsesLiveOwnedBindings(t *testing.T) {
 		}
 	}
 	log.SetOutput(previousLog)
+	degraded := request("GET", session, nil)
+	partial := listing
+	partial.Data, partial.Labels, partial.ModelBilling = nil, nil, nil
+	if degraded.Code != 200 || json.Unmarshal(degraded.Body.Bytes(), &partial) != nil {
+		t.Fatal("billing failure hid the channel listing", degraded.Code, degraded.Body.String())
+	}
+	if !partial.BillingRatesUnavailable || !reflect.DeepEqual(partial.Data, listing.Data) || !reflect.DeepEqual(partial.Labels, listing.Labels) {
+		t.Fatal("billing failure changed channel names or wallet bindings", degraded.Body.String())
+	}
+	if rate := partial.ModelBilling[source][provider][checkModel]; rate.RateSource != "advertised" || rate.ObservedAt != 0 {
+		t.Fatal("billing failure mislabeled fallback evidence", rate)
+	}
 	if err := lock.Rollback(); err != nil {
 		t.Fatal(err)
 	}

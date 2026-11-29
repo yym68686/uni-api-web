@@ -598,7 +598,7 @@ function Detail({
               </div>
               <div className="detail-section">
                 <h3 title="同一站点账号下的渠道共享余额；负余额不会自动停用渠道。">站点余额</h3>
-                <BalanceValue balance={balance?.data} loading={imports?.isPending} detail />
+                <BalanceValue balance={balance?.data} loading={imports?.isPending} bindingUnavailable={imports?.isLoadingError} detail />
               </div>
               <ChannelDetailTrends key={`${providerId(row)}:${row.model}:trends`} row={row} {...trend} />
         </> },
@@ -1087,6 +1087,7 @@ export default function Dashboard({
   const pollBalances = auto && !activeAudit && !needsBalanceCoverage;
   const balanceMap = useChannelAccountBalances(balanceEnabled ? balanceTargets : [], imported.data?.data || [], baseConnection.session, !!baseConnection.account && balanceEnabled, pollBalances, siteFor);
   const balanceLoading = !!baseConnection.account && imported.isPending;
+  const balanceBindingUnavailable = !!baseConnection.account && imported.isLoadingError;
   // Standalone gateways still expose historical deductions via this legacy
   // route. Only retain the cost field; never use this result as a wallet.
   const historicalCostTargets = !baseConnection.account && actualRange.supported
@@ -1324,7 +1325,10 @@ export default function Dashboard({
       return;
     }
     if (view === "overview") {
-      if (baseConnection.account) void sourceQuery.refetch();
+      if (baseConnection.account) {
+        void sourceQuery.refetch();
+        void imported.refetch({ cancelRefetch: false });
+      }
       void keys.refetch();
       if (!keyRemoved) {
         void catalog.refetch();
@@ -1339,6 +1343,7 @@ export default function Dashboard({
       void queryClient.invalidateQueries({ queryKey: ["control-catalog"] });
     }
     if (baseConnection.account && channelView) { void checks.refetch(); void subQuality.refetch(); }
+    if (baseConnection.account && balanceEnabled) void imported.refetch({ cancelRefetch: false });
     void keys.refetch();
     void keyRequestStats.refetch();
     if (channelView) void liveMetrics.refetch();
@@ -1353,6 +1358,7 @@ export default function Dashboard({
     setRefresh((x) => x + 1);
   }
   function refreshBalances() {
+    if (baseConnection.account) void imported.refetch({ cancelRefetch: false });
     void queryClient.refetchQueries({type:"active", predicate:query=>{
       const key=query.queryKey;
       return key[0]==="site-account-balance" && key[1]===baseConnection.session;
@@ -1488,6 +1494,10 @@ export default function Dashboard({
     ...historyMessages,
     previewingSort && "排序预览 · 未应用到路由",
     !!error && rows.length > 0 && `刷新失败，保留当前数据。${error}`,
+    baseConnection.account && imported.isError && (imported.data
+      ? "渠道关联刷新失败，暂显示上次读取的名称和站点关联。"
+      : "渠道关联读取失败，部分名称和站点余额暂不可用。"),
+    imported.data?.billing_rates_unavailable && "部分账单倍率暂不可用。",
     view === "balances" && !balanceThresholdValid && "余额阈值需为非负金额；已保留上次条件。",
     channelView && !!cachedDashboardAt && (metrics.isFetching ? "上次完整数据 · 正在后台更新" : "当前显示上次完整数据"),
     channelView && (qualityColumns || checkingChannels) && checks.error && `最近检测结果读取失败：${checks.error.message}`,
@@ -1714,7 +1724,9 @@ export default function Dashboard({
               <div className="data-heading workbench-heading" ref={observeHeading}>
                 <div className="data-title">
                   <h2>{routeView ? "路由顺序" : channelView ? "渠道观测" : "余额管理"}</h2>
-                  <WorkbenchNotice urgent={!!routeIssues || !!error && rows.length > 0} messages={[...observationMessages, routeIssues]} />
+                  <span className="observation-notice-slot">
+                    <WorkbenchNotice urgent={!!routeIssues || !!error && rows.length > 0 || balanceBindingUnavailable} messages={[...observationMessages, routeIssues]} />
+                  </span>
                   {channelView && <span className="sr-only" aria-label="排序">{previewingSort ? "排序预览 · 未应用到路由" : keyId ? "按当前 API key 的请求顺序" : sortRules.length ? "按自定义规则" : "按渠道配置顺序"}</span>}
                 </div>
                 <div className="workbench-tools">
@@ -2029,7 +2041,7 @@ export default function Dashboard({
               {view === "balances" && balanceView === "wallets" ? <section className="wallet-summary" aria-label="站点钱包">
                 {groupedWallets.size === 0 && (balanceLoading
                   ? !(catalog.isPending || metrics.isPending) && <LoadingIndicator label="查询站点关联" />
-                  : <p>当前范围暂无已核验站点账号</p>)}
+                  : <p>{balanceBindingUnavailable ? "渠道关联读取失败" : "当前范围暂无已核验站点账号"}</p>)}
                 <ul>{[...groupedWallets].map(([id,entry])=><li key={id}>
                   <strong>{entry.label}</strong><span><WalletAmount wallet={entry.wallet} />
                     {" · "}关联 {entry.providers.size} 个渠道
@@ -2132,6 +2144,7 @@ export default function Dashboard({
                               inflight={liveMap.get(rowId(row))}
                               balance={balance}
                               balanceLoading={balanceLoading}
+                              balanceBindingUnavailable={balanceBindingUnavailable}
                               actualRange={actualRange}
                               historicalCost={historicalCost && { amount: historicalCost.data, pending: historicalCost.isPending }}
                               spend={baseConnection.account ? channelSpend.get(rowId(row)) : undefined}
@@ -2246,6 +2259,7 @@ export default function Dashboard({
                           <BalanceValue
                             balance={balance?.data}
                             loading={balanceLoading}
+                            bindingUnavailable={balanceBindingUnavailable}
                             placeholder
                           />
                         </td>
@@ -2259,7 +2273,7 @@ export default function Dashboard({
                           ) : balanceIsKnown(balance?.data) ? (
                             <span className="status-pill healthy">已核验</span>
                           ) : (
-                            <span className="muted">未核验</span>
+                            <span className="muted">{balanceBindingUnavailable ? "读取失败" : "未核验"}</span>
                           )}
                           <small className="balance-check-time">{newest ? <>{newest !== oldest && <small>最早 {dateTime(oldest)}<br /></small>}{dateTime(newest)}
                             {(balance?.data.length ?? 0) > 1 && <><br /><small>{checkedWallets.length} / {balance?.data.length} 个账号</small></>}</> : "暂无"}</small>

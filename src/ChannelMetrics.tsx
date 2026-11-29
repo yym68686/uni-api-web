@@ -49,18 +49,20 @@ export function WalletAmount({ wallet, inlineDetails = false }: { wallet: SiteWa
 export function BalanceValue({
   balance,
   loading,
+  bindingUnavailable,
   detail = false,
   placeholder = false,
 }: {
   balance?: SiteWallet[];
   loading?: boolean;
+  bindingUnavailable?: boolean;
   detail?: boolean;
   placeholder?: boolean;
 }) {
   if (!balance?.length) {
     return loading
       ? <LoadingIndicator size="inline" label="查询余额" />
-      : <span className="muted">{placeholder ? "—" : "站点账号未核验"}</span>;
+      : <span className="muted">{bindingUnavailable ? "关联读取失败" : placeholder ? "—" : "站点账号未核验"}</span>;
   }
   if (!detail && balance.length > 1) {
     return <Tip text={<div className="table-diagnostic-tip">
@@ -250,6 +252,7 @@ export function ChannelMetricCells({
   inflight,
   balance,
   balanceLoading = false,
+  balanceBindingUnavailable = false,
   actualRange,
   historicalCost,
   spend,
@@ -266,6 +269,7 @@ export function ChannelMetricCells({
   inflight?: number | null;
   balance?: SiteBalanceResult;
   balanceLoading?: boolean;
+  balanceBindingUnavailable?: boolean;
   actualRange: ActualCostRange;
   historicalCost?: { amount?: number | null; pending: boolean };
   spend?: SubChannelSpendResult;
@@ -364,10 +368,11 @@ export function ChannelMetricCells({
       </td>;
       }
       case "balance": return <td className="column-balance">
-        {compact && !balance?.data?.length && !balanceLoading && !balance?.isPending ? <span className="muted">未核验</span> :
+        {compact && !balance?.data?.length && !balanceLoading && !balance?.isPending && !balanceBindingUnavailable ? <span className="muted">未核验</span> :
         <BalanceValue
           balance={balance?.data}
           loading={balanceLoading || balance?.isPending}
+          bindingUnavailable={balanceBindingUnavailable}
         />}
       </td>;
       default: return renderDetection?.(id);

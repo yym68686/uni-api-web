@@ -149,29 +149,27 @@ func (s *Service) subInstalledChannels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rateTime := time.Now()
+	var observed map[string]map[string]subObservedRate
 	var business map[subBusinessRateKey]map[string]subObservedRate
+	var observedErr, businessErr error
+	var rateRead sync.WaitGroup
 	if !bindingsOnly {
-		observed, err := s.control.subObservedRates(r.Context(), owner)
-		if err != nil {
-			http.Error(w, "账单倍率读取失败", 503)
-			return
-		}
-		for index := range refs {
-			if siteRateCoefficient(refs[index].RateCoefficient) == 1 {
-				refs[index].ObservedRates = observed[qualityGroupID(refs[index].Account, refs[index].Group)]
-				continue
-			}
-			refs[index].ObservedRates = map[string]subObservedRate{}
-			for model, rate := range observed[qualityGroupID(refs[index].Account, refs[index].Group)] {
-				rate.Rate = adjustedSiteAmount(rate.Rate, refs[index].RateCoefficient)
-				refs[index].ObservedRates[model] = rate
-			}
-		}
-		business, err = s.control.subBusinessRates(r.Context(), owner, rateTime)
-		if err != nil {
-			http.Error(w, "业务账单倍率读取失败", 503)
-			return
-		}
+		// Rate evidence is optional. Budget it separately from the live
+		// channel bindings so slow billing cannot hide names and wallets.
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		rateRead.Add(2)
+		go func() {
+			defer rateRead.Done()
+			observed, observedErr = s.control.subObservedRates(ctx, owner)
+		}()
+		go func() {
+			defer rateRead.Done()
+			business, businessErr = s.control.subBusinessRates(ctx, owner, rateTime)
+		}()
+		defer func() {
+			cancel()
+			rateRead.Wait()
+		}()
 	}
 	stages.next("bindings_sources")
 	sources, e := s.control.listSources(r.Context())
@@ -418,7 +416,32 @@ func (s *Service) subInstalledChannels(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"data": data, "labels": labels, "unavailable_sources": unavailable, "scope_source_id": r.URL.Query().Get("source_id")})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"data": data, "labels": labels, "multipliers": subChannelMultipliers(data, refs), "model_billing": subChannelModelRates(data, refs, business, rateTime), "unavailable_sources": unavailable})
+	rateRead.Wait()
+	if observedErr != nil {
+		observed = nil
+	}
+	if businessErr != nil {
+		business = nil
+	}
+	for i := range refs {
+		ref := &refs[i]
+		rates := observed[qualityGroupID(ref.Account, ref.Group)]
+		if len(rates) == 0 || siteRateCoefficient(ref.RateCoefficient) == 1 {
+			ref.ObservedRates = rates
+			continue
+		}
+		ref.ObservedRates = make(map[string]subObservedRate, len(rates))
+		for model, rate := range rates {
+			rate.Rate = adjustedSiteAmount(rate.Rate, ref.RateCoefficient)
+			ref.ObservedRates[model] = rate
+		}
+	}
+	response := map[string]any{"data": data, "labels": labels, "multipliers": subChannelMultipliers(data, refs), "model_billing": subChannelModelRates(data, refs, business, rateTime), "unavailable_sources": unavailable}
+	if observedErr != nil || businessErr != nil {
+		response["billing_rates_unavailable"] = true
+		log.Printf("event=channel_billing_rates_unavailable observed_class=%s business_class=%s request_id=%s", databaseErrorClass(observedErr), databaseErrorClass(businessErr), consoleRequestID(r.Context()))
+	}
+	writeJSON(w, 200, response)
 }
 
 // Match Sub2apiImport's installed/configured selection exactly. The new scope

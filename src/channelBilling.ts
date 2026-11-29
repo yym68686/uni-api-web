@@ -21,7 +21,7 @@ export function channelBilling(row: Channel, imports?: SubImports): Channel {
   const legacyRate = imports?.model_billing ? undefined : imports?.multipliers?.[source]?.[row.provider];
   return {
     ...row,
-    provider_name: label,
+    provider_name: label ?? row.provider_name,
     observation_name: observed || importedProvider.test(row.provider) ? label?.replace(billingSuffix, "") : undefined,
     billing_multiplier: observed
       ? observed.rate

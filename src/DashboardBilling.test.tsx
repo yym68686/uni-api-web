@@ -9,6 +9,55 @@ import { emptyStats } from "./analytics";
 import { defaultFilters, saveFilters } from "./preferences";
 import { readWorkspace, workspaceHash } from "./workspaceLocation";
 
+it("recovers channel names and balances on refresh even if only billing rates remain unavailable", async () => {
+  localStorage.setItem("uni-console:channel-columns:v1", JSON.stringify(["success", "balance"]));
+  const provider = "sub2api-0123456789abcdef01234567";
+  const channels = [{
+    source_id: "primary", provider, provider_name: "网关渠道名", model: "gpt-6-luna", upstream_model: "gpt-6-luna",
+    eligible: true, reason: "eligible", endpoint: "all", stream: null,
+    stats: { ...emptyStats(), success: 9, failed: 1, success_rate_denominator: 10, success_rate: .9 },
+  }];
+  let available = false;
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const { pathname } = new URL(input, location.origin);
+    if (pathname.endsWith("/auth/me")) return Response.json({ enabled: true, authenticated: true, username: "binding-test" });
+    if (pathname.endsWith("/sources")) return Response.json({ data: [{ id: "primary", name: "Fugue", base: "https://gateway.test" }] });
+    if (pathname.endsWith("/api-keys")) return Response.json({ can_inspect_all: true, data: [] });
+    if (pathname.endsWith("/sub2api/channels")) {
+      if (!available) return new Response("渠道关联读取失败", { status: 503 });
+      return Response.json({
+        data: [{ source_id: "primary", provider, account_id: "site-account", group_id: 7 }],
+        labels: { primary: { [provider]: "站点渠道-未知倍率" } },
+        billing_rates_unavailable: true, unavailable_sources: [],
+      });
+    }
+    if (pathname.endsWith("/accounts/site-account/balance")) return Response.json({ amount: 12.5, status: "ok", checked_at: 100 });
+    if (pathname.endsWith("/model-channels") || pathname.endsWith("/channel-metrics") || pathname.endsWith("/analytics")) {
+      return Response.json({ data: channels, total: { ...emptyStats(), requests: 10 }, from: 100, to: 200, coverage: "full" });
+    }
+    return Response.json({ data: [], unavailable_sources: [] });
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const app = render(<QueryClientProvider client={client}><MotionConfig reducedMotion="always"><LazyMotion features={domAnimation}><Tooltip.Provider><App /></Tooltip.Provider></LazyMotion></MotionConfig></QueryClientProvider>);
+  await screen.findByRole("heading", { name: "渠道观测" }, { timeout: 5000 });
+  const observationTable = () => within(screen.getByRole("region", { name: "渠道观测表" }));
+  await waitFor(() => expect(observationTable().getByText("关联读取失败")).toBeVisible(), { timeout: 5000 });
+  const table = observationTable();
+  expect(table.getByText("网关渠道名")).toBeVisible();
+  expect(table.getByText("90.0%")).toBeVisible();
+
+  available = true;
+  const refresh = screen.getByRole("button", { name: "刷新数据" });
+  await waitFor(() => expect(refresh).toBeEnabled());
+  await userEvent.setup().click(refresh);
+  await waitFor(() => expect(observationTable().getByText("$12.50")).toBeVisible(), { timeout: 5000 });
+  expect(observationTable().getByText("站点渠道")).toBeVisible();
+  expect(observationTable().queryByText("关联读取失败")).toBeNull();
+  expect(screen.getByText("部分账单倍率暂不可用。")).toBeInTheDocument();
+  app.unmount();
+  client.clear();
+});
+
 it("shows and refreshes channel statistics independently of slow or failed billing", async () => {
   localStorage.setItem("uni-console:channel-columns:v1", JSON.stringify(["success", "balance"]));
   saveFilters(JSON.stringify([location.origin, "billing-test"]), { ...defaultFilters, window: "24h", model: "gpt-6-luna", keyId: "primary::caller" });
