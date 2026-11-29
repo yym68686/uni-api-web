@@ -338,8 +338,7 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Protocols = protocols
-	// A separate business key keeps production traffic and detection usage isolated.
-	call, groups, err := s.subPanel(ctx, in.AccountID, base, job, auth)
+	call, groups, err := s.subPanel(context.WithValue(ctx, newAPIImportSourceContext{}, src.ID), in.AccountID, base, job, auth)
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
@@ -357,7 +356,7 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, access.Message, 409)
 		return
 	}
-	routeName := "uni-console-route-" + in.AccountID + "-" + strconv.FormatInt(in.GroupID, 10)
+	routeName := subRouteKeyName(in.AccountID, in.GroupID)
 	var routeKey subRemoteKey
 	ensureRouteKey := func() error {
 		return call("POST", "/api/v1/keys", map[string]any{"name": routeName, "group_id": in.GroupID}, &routeKey, "route-"+in.AccountID+"-"+strconv.FormatInt(in.GroupID, 10))
@@ -398,9 +397,14 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var remote *subRemoteError
 		var pending *newAPIRouteKeyPending
-		if errors.As(err, &remote) && remote.tokenLimitReached {
+		var recovery *newAPIReclaimError
+		if errors.As(err, &recovery) {
+			writeJSON(w, http.StatusConflict, map[string]string{"code": "site_route_key_pending", "message": recovery.Error()})
+			return
+		}
+		if errors.Is(err, errNewAPIGroupKeyCapacity) || (errors.As(err, &remote) && remote.tokenLimitReached) {
 			writeJSON(w, http.StatusConflict, map[string]string{
-				"code": "site_token_capacity", "message": "站点账号已达到令牌数量上限。请在原站释放名额或提高上限，再继续添加。",
+				"code": "site_token_capacity", "message": errNewAPIGroupKeyCapacity.Error(),
 			})
 			return
 		}
@@ -411,8 +415,10 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	if routeKey.Key == "" || routeKey.GroupID != in.GroupID || routeKey.Name != routeName || routeKey.Status != "active" || (routeKey.ExpiresAt != nil && routeKey.ExpiresAt.Before(time.Now())) {
-		http.Error(w, "专用业务 key 已失效，请在上游恢复后重试", 400)
+	shared := providerKind == "newapi"
+	if routeKey.Key == "" || routeKey.GroupID != in.GroupID ||
+		(routeKey.Name != routeName && !(shared && routeKey.Name == subKeyName(in.AccountID, in.GroupID))) || subTestKeyStateError(routeKey) != nil {
+		http.Error(w, "分组 Key 无法使用，请核对站点状态后重试", 400)
 		return
 	}
 	encrypted, err := s.control.encrypt(routeKey.Key)
@@ -420,7 +426,12 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "业务 key 保存失败", 503)
 		return
 	}
-	result, err := s.control.db.ExecContext(ctx, `UPDATE console_sub_targets SET encrypted_routing_key=$3,routing_key_id=$4 WHERE account_id=$1 AND group_id=$2 AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$5)`, in.AccountID, in.GroupID, encrypted, routeKey.ID, job)
+	result, err := s.control.db.ExecContext(ctx, `UPDATE console_sub_targets SET encrypted_routing_key=$3,routing_key_id=$4,
+ encrypted_key=CASE WHEN $6 THEN $3 ELSE encrypted_key END,remote_key_id=CASE WHEN $6 THEN $4 ELSE remote_key_id END,
+ sync_key_state=CASE WHEN $6 THEN 'ready' ELSE sync_key_state END,
+ state=CASE WHEN $6 AND state='error' AND sync_key_state='error' THEN 'done' ELSE state END,
+ message=CASE WHEN $6 AND state='error' AND sync_key_state='error' THEN '' ELSE message END
+ WHERE account_id=$1 AND group_id=$2 AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$5)`, in.AccountID, in.GroupID, encrypted, routeKey.ID, job, shared)
 	if err != nil {
 		http.Error(w, "业务 key 保存失败", 503)
 		return

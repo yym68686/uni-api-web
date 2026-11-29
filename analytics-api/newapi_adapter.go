@@ -21,18 +21,20 @@ type newAPIGroup struct {
 	Desc  string          `json:"desc"`
 }
 type newAPIToken struct {
-	ID        int64   `json:"id"`
-	UserID    int64   `json:"user_id"`
-	Name      string  `json:"name"`
-	Key       string  `json:"key"`
-	Group     string  `json:"group"`
-	Status    int     `json:"status"`
-	Unlimited bool    `json:"unlimited_quota"`
-	Remain    float64 `json:"remain_quota"`
-	Used      float64 `json:"used_quota"`
-	Created   int64   `json:"created_time"`
-	Accessed  int64   `json:"accessed_time"`
-	Expires   int64   `json:"expired_time"`
+	ID          int64   `json:"id"`
+	UserID      int64   `json:"user_id"`
+	Name        string  `json:"name"`
+	Key         string  `json:"key"`
+	Group       string  `json:"group"`
+	Status      int     `json:"status"`
+	Unlimited   bool    `json:"unlimited_quota"`
+	ModelLimits bool    `json:"model_limits_enabled"`
+	AllowIPs    string  `json:"allow_ips"`
+	Remain      float64 `json:"remain_quota"`
+	Used        float64 `json:"used_quota"`
+	Created     int64   `json:"created_time"`
+	Accessed    int64   `json:"accessed_time"`
+	Expires     int64   `json:"expired_time"`
 }
 
 func (s *Service) newAPIGroupID(ctx context.Context, account, remote string) (int64, error) {
@@ -100,6 +102,45 @@ func newAPIKeyValue(key string) string {
 	}
 	return key
 }
+func subRouteKeyName(account string, group int64) string {
+	return "uni-console-route-" + account + "-" + strconv.FormatInt(group, 10)
+}
+
+func newAPIGroupTokenUsable(token newAPIToken) bool {
+	return token.Status == 1 && (token.Expires <= 0 || token.Expires > time.Now().Unix()) &&
+		!token.ModelLimits && strings.TrimSpace(token.AllowIPs) == ""
+}
+
+func pickNewAPIGroupKey(tokens map[string][]newAPIToken, account string, group int64, remote string, user, routeID int64) (newAPIToken, error) {
+	var best newAPIToken
+	var invalid error
+	for _, name := range []string{subRouteKeyName(account, group), subKeyName(account, group)} {
+		matches := tokens[name]
+		if len(matches) == 0 {
+			continue
+		}
+		if len(matches) != 1 || (matches[0].Group != "" && matches[0].Group != remote) ||
+			(matches[0].UserID != 0 && matches[0].UserID != user) {
+			return newAPIToken{}, errors.New("同名分组 Key 的账号或分组不匹配，或存在重复")
+		}
+		token := matches[0]
+		if !newAPIGroupTokenUsable(token) {
+			invalid = errors.New("分组 Key 已失效或有限制，请核对站点设置")
+			continue
+		}
+		if token.ID == routeID {
+			return token, nil
+		}
+		if best.ID == 0 {
+			best = token
+		}
+	}
+	if best.ID > 0 {
+		return best, nil
+	}
+	return best, invalid
+}
+
 func (s *Service) newAPINormalizeKey(ctx context.Context, account, base string, key newAPIToken, reveal bool) (subRemoteKey, error) {
 	if key.ID <= 0 || key.Name == "" {
 		return subRemoteKey{}, errors.New("站点令牌数据无效")
@@ -126,16 +167,14 @@ func (s *Service) newAPINormalizeKey(ctx context.Context, account, base string, 
 		return subRemoteKey{}, err
 	}
 	secret := newAPIKeyValue(key.Key)
-	if reveal && secret == "" && (key.Name == subKeyName(account, group) || key.Name == "uni-console-route-"+account+"-"+strconv.FormatInt(group, 10)) {
+	if reveal && secret == "" && (key.Name == subKeyName(account, group) || key.Name == subRouteKeyName(account, group)) {
 		// New API token secrets are immutable for a given token ID. Reuse only
 		// our exact account/group/ID/name binding, after reading current remote
 		// metadata. Revoked, expired and disabled states still come from above.
 		// This avoids spending the IP-wide critical-operation budget on every sync.
 		var saved string
-		query := `SELECT encrypted_key FROM console_sub_targets WHERE account_id=$1 AND group_id=$2 AND remote_key_id=$3`
-		if strings.HasPrefix(key.Name, "uni-console-route-") {
-			query = `SELECT encrypted_routing_key FROM console_sub_targets WHERE account_id=$1 AND group_id=$2 AND routing_key_id=$3`
-		}
+		query := `SELECT CASE WHEN routing_key_id=$3 AND encrypted_routing_key<>'' THEN encrypted_routing_key
+ WHEN remote_key_id=$3 THEN encrypted_key ELSE '' END FROM console_sub_targets WHERE account_id=$1 AND group_id=$2`
 		err := s.control.db.QueryRowContext(ctx, query, account, group, key.ID).Scan(&saved)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return subRemoteKey{}, err
@@ -291,12 +330,17 @@ func (s *Service) newAPIReadTokenInventory(ctx context.Context, account, base st
 }
 
 func (s *Service) newAPIEnsureKey(ctx context.Context, account, base, name string, group int64) (subRemoteKey, error) {
-	routing := name == "uni-console-route-"+account+"-"+strconv.FormatInt(group, 10)
+	routeName := subRouteKeyName(account, group)
+	routing := name == routeName
 	if len(name) > 50 || !(name == subKeyName(account, group) || routing) {
 		return subRemoteKey{}, errors.New("专用 key 名称无效")
 	}
+	name = subKeyName(account, group)
 	var remote string
-	if err := s.control.db.QueryRowContext(ctx, `SELECT remote_key FROM console_site_groups WHERE account_id=$1 AND id=$2`, account, group).Scan(&remote); err != nil {
+	var routeID, checkID int64
+	if err := s.control.db.QueryRowContext(ctx, `SELECT g.remote_key,COALESCE(t.routing_key_id,0),COALESCE(t.remote_key_id,0)
+ FROM console_site_groups g LEFT JOIN console_sub_targets t ON t.account_id=g.account_id AND t.group_id=g.id
+ WHERE g.account_id=$1 AND g.id=$2`, account, group).Scan(&remote, &routeID, &checkID); err != nil {
 		return subRemoteKey{}, errors.New("分组不存在")
 	}
 	auth, _, err := s.newAPIAuthAt(ctx, account, base)
@@ -315,18 +359,14 @@ func (s *Service) newAPIEnsureKey(ctx context.Context, account, base, name strin
 		}
 		used = len(tokens)
 		listedIDs = make(map[int64]bool, len(tokens))
-		var found newAPIToken
+		matches := map[string][]newAPIToken{}
 		for _, token := range tokens {
 			listedIDs[token.ID] = true
-			if token.Name != name {
-				continue
+			if token.Name == name || token.Name == routeName {
+				matches[token.Name] = append(matches[token.Name], token)
 			}
-			if found.ID != 0 || (token.Group != "" && token.Group != remote) || (token.UserID != 0 && token.UserID != auth.UserID) {
-				return newAPIToken{}, errors.New("同名专用 key 的账号或分组不匹配，或存在重复，请在原站核对")
-			}
-			found = token
 		}
-		return found, nil
+		return pickNewAPIGroupKey(matches, account, group, remote, auth.UserID, routeID)
 	}
 	readKey := func(token newAPIToken) (subRemoteKey, error) {
 		if token.Group == "" {
@@ -344,6 +384,10 @@ func (s *Service) newAPIEnsureKey(ctx context.Context, account, base, name strin
 			return subRemoteKey{}, errors.New("专用业务 key 已失效，请在上游恢复后重试")
 		}
 		key, err := s.newAPINormalizeKey(ctx, account, base, token, true)
+		if err == nil {
+			job, _ := ctx.Value(newAPIKeyJobContext{}).(string)
+			s.rememberNewAPIGroupKey(ctx, account, base, job, group, token, auth.UserID)
+		}
 		if err != nil && routing {
 			return subRemoteKey{}, fmt.Errorf("已找到同名专用业务 key，但读取失败：%w", err)
 		}
@@ -352,22 +396,16 @@ func (s *Service) newAPIEnsureKey(ctx context.Context, account, base, name strin
 	if token, err := find(ctx); err != nil {
 		return subRemoteKey{}, err
 	} else if token.ID > 0 {
+		if routing && routeID > 0 && routeID != token.ID && listedIDs[routeID] {
+			return subRemoteKey{}, errors.New("现有渠道的分组 Key 已失效或被修改，请在站点恢复后重试")
+		}
 		return readKey(token)
 	}
+	if routing && routeID > 0 && listedIDs[routeID] {
+		return subRemoteKey{}, errors.New("现有渠道的分组 Key 已被修改，请在站点恢复后重试")
+	}
 
-	var acknowledged bool
-	var previousID int64
-	err = s.control.db.QueryRowContext(ctx, `SELECT c.acknowledged_at IS NOT NULL AND c.acknowledged_base=$3,
- COALESCE((SELECT t.routing_key_id FROM console_sub_targets t WHERE t.account_id=$1 AND t.group_id=$4),0)
- FROM console_site_key_creates c WHERE c.account_id=$1 AND c.name=$2`, account, name, base, group).Scan(&acknowledged, &previousID)
 	job, _ := ctx.Value(newAPIKeyJobContext{}).(string)
-	replacingRemoved := err == nil && routing && acknowledged && previousID > 0 && !listedIDs[previousID] && job != ""
-	if err == nil && !replacingRemoved {
-		return subRemoteKey{}, newAPIDedicatedKeyPending(routing, acknowledged, errNewAPIKeyCreatePending)
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return subRemoteKey{}, err
-	}
 	var profile newAPIUser
 	if err := s.newAPICall(ctx, account, base, "GET", "/api/user/self", nil, &profile); err != nil {
 		return subRemoteKey{}, err
@@ -375,38 +413,14 @@ func (s *Service) newAPIEnsureKey(ctx context.Context, account, base, name strin
 	if profile.ID <= 0 || profile.ID != auth.UserID {
 		return subRemoteKey{}, errors.New("站点会话身份变化，无法创建专用 key")
 	}
-	if replacingRemoved {
-		err := s.newAPICall(ctx, account, base, "GET", fmt.Sprintf("/api/token/%d", previousID), nil, nil)
-		var remote *subRemoteError
-		if !errors.As(err, &remote) || remote.upstreamHTTPStatus != http.StatusNotFound {
-			return subRemoteKey{}, newAPIDedicatedKeyPending(true, true, errNewAPIKeyCreatePending)
+	acknowledged, err := s.newAPIGroupKeyCreateReady(ctx, account, base, job, group, checkID, routeID, listedIDs)
+	if err != nil {
+		if errors.Is(err, errNewAPIKeyCreatePending) {
+			err = newAPIDedicatedKeyPending(routing, acknowledged, err)
 		}
-		res, err := s.control.db.ExecContext(ctx, `WITH claimed AS MATERIALIZED (
- SELECT id FROM console_sub_accounts WHERE id=$1 AND base=$3 AND job_id=$4 AND state='running'
- AND lease_until>clock_timestamp() FOR UPDATE), removed AS (
- DELETE FROM console_site_key_creates c USING claimed a,console_sub_targets t
- WHERE c.account_id=a.id AND c.name=$2 AND c.acknowledged_base=$3 AND c.acknowledged_at IS NOT NULL
- AND t.account_id=a.id AND t.group_id=$5 AND t.routing_key_id=$6 RETURNING c.account_id)
- UPDATE console_sub_targets t SET routing_key_id=0,encrypted_routing_key=''
- FROM removed r WHERE t.account_id=r.account_id AND t.group_id=$5 AND t.routing_key_id=$6`, account, name, base, job, group, previousID)
-		if err != nil {
-			return subRemoteKey{}, err
-		}
-		if n, _ := res.RowsAffected(); n != 1 {
-			return subRemoteKey{}, newAPIDedicatedKeyPending(true, false, errNewAPIKeyCreatePending)
-		}
+		return subRemoteKey{}, err
 	}
-	if !routing {
-		capacity, capacityErr := s.readNewAPITokenCapacity(ctx, account, base, auth.UserID)
-		if capacityErr != nil {
-			return subRemoteKey{}, capacityErr
-		}
-		if blocked := capacity.detectionBlock(used); blocked != nil {
-			return subRemoteKey{}, blocked
-		}
-	}
-	err = s.newAPICreateOwnedKey(ctx, account, base, job, name, remote)
-	s.rememberNewAPITokenCapacity(ctx, account, base, auth.UserID, used, err)
+	err = s.newAPIProvisionGroupKey(ctx, account, base, job, name, remote, auth.UserID, used, nil)
 	if routing && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 		return subRemoteKey{}, newAPIDedicatedKeyPending(true, false, err)
 	}
@@ -450,14 +464,56 @@ func (s *Service) newAPIEnsureKey(ctx context.Context, account, base, name strin
 	return subRemoteKey{}, newAPIDedicatedKeyPending(routing, acknowledged, err)
 }
 
+// A previous create under either name can still appear in the inventory. Only
+// clear an acknowledged intent when the upstream confirms its exact ID is gone.
+func (s *Service) newAPIGroupKeyCreateReady(ctx context.Context, account, base, job string, group, checkID, routeID int64, listedIDs map[int64]bool) (bool, error) {
+	for _, name := range []string{subKeyName(account, group), subRouteKeyName(account, group)} {
+		var acknowledged bool
+		var previousID int64
+		fallback := checkID
+		if name == subRouteKeyName(account, group) {
+			fallback = routeID
+		}
+		err := s.control.db.QueryRowContext(ctx, `SELECT acknowledged_at IS NOT NULL AND acknowledged_base=$3,
+ COALESCE(NULLIF(owned_key_id,0),$4::bigint) FROM console_site_key_creates WHERE account_id=$1 AND name=$2`,
+			account, name, base, fallback).Scan(&acknowledged, &previousID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if !acknowledged || previousID <= 0 || listedIDs[previousID] || job == "" {
+			return acknowledged, errNewAPIKeyCreatePending
+		}
+		err = s.newAPICall(ctx, account, base, "GET", fmt.Sprintf("/api/token/%d", previousID), nil, nil)
+		var remote *subRemoteError
+		if !errors.As(err, &remote) || remote.upstreamHTTPStatus != http.StatusNotFound {
+			return true, errNewAPIKeyCreatePending
+		}
+		res, err := s.control.db.ExecContext(ctx, `WITH claimed AS MATERIALIZED (
+ SELECT id FROM console_sub_accounts WHERE id=$1 AND base=$3 AND job_id=$4 AND state='running'
+ AND COALESCE(sync_lease_until,lease_until)>clock_timestamp() FOR UPDATE)
+ DELETE FROM console_site_key_creates c USING claimed a
+ WHERE c.account_id=a.id AND c.name=$2 AND c.acknowledged_base=$3 AND c.acknowledged_at IS NOT NULL`, account, name, base, job)
+		if err != nil {
+			return true, err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return true, errNewAPIKeyCreatePending
+		}
+	}
+	return false, nil
+}
+
 func newAPIDedicatedKeyPending(routing, acknowledged bool, cause error) error {
 	if !routing {
 		return cause
 	}
 	if acknowledged {
-		return &newAPIRouteKeyPending{cause, "站点已确认创建专用业务 key，但暂未在列表找到；请恢复添加配置后重试，不会重复创建"}
+		return &newAPIRouteKeyPending{cause, "站点已确认创建分组 Key，但暂未在列表找到；请恢复添加配置后重试，不会重复创建"}
 	}
-	return &newAPIRouteKeyPending{cause, "专用业务 key 的创建结果尚未确认；请恢复添加配置后重试，系统会先核对，不会重复创建"}
+	return &newAPIRouteKeyPending{cause, "分组 Key 的创建结果尚未确认；请恢复添加配置后重试，系统会先核对，不会重复创建"}
 }
 
 type newAPIRouteKeyPending struct {

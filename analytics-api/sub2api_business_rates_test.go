@@ -40,6 +40,14 @@ func TestSubBusinessRateProjectionUsesExactRecentReceipts(t *testing.T) {
 		makeLog(23, 7, 42, "invalid-metadata", `"bad"`, "0.5", recent),
 		makeLog(24, 7, 42, "stale", "0.12", "0.5", 25*time.Hour),
 		makeLog(25, 7, 42, "gpt-6-astra", "0.3", "0.2", 2*recent),
+		makeLog(26, 7, 42, "gpt-6-astra", "0.4", "0.15", 40*time.Second),
+		makeLog(27, 7, 42, "gpt-6-astra", "0.6", "0.1", 30*time.Second),
+	}
+	records[9].RequestID = "subcheck-shared-key"
+	records[10].RequestID = "upstream-replaced-id"
+	if _, err := s.control.db.Exec(`INSERT INTO console_sub_usage(id,account_id,group_id,key_id,model,started_at,request_ids)
+ VALUES($1,$2,7,42,'gpt-6-astra',$3,'["upstream-replaced-id"]')`, account+"-shared-key", account, now.Add(-30*time.Second).Unix()); err != nil {
+		t.Fatal(err)
 	}
 	if err := s.subStoreSpendReceipts(ctx, task, subSpendPage{Items: records}, false, false); err != nil {
 		t.Fatal(err)
@@ -49,7 +57,7 @@ func TestSubBusinessRateProjectionUsesExactRecentReceipts(t *testing.T) {
 	}
 	var count int
 	var amount float64
-	if err := s.control.db.QueryRow(`SELECT count(*),sum(actual_cost) FROM console_sub_spend_logs WHERE account_id=$1`, account).Scan(&count, &amount); err != nil || count != len(records) || amount != .54 {
+	if err := s.control.db.QueryRow(`SELECT count(*),sum(actual_cost) FROM console_sub_spend_logs WHERE account_id=$1`, account).Scan(&count, &amount); err != nil || count != len(records) || amount < .65999999 || amount > .66000001 {
 		t.Fatal("billing projection changed the underlying ledger", count, amount, err)
 	}
 	business, err := s.control.subBusinessRates(ctx, owner, now)

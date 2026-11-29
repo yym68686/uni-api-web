@@ -202,17 +202,18 @@ func syncGroupBilling(g subRemoteGroup, rates map[string]float64, known bool) su
 	return subBilling{Source: "unavailable"}
 }
 
-func (s *Service) subSaveSyncKey(ctx context.Context, id, job string, group int64, key subRemoteKey, billing subBilling) error {
+func (s *Service) subSaveSyncKey(ctx context.Context, id, job string, group int64, key subRemoteKey, billing subBilling, preserveBilling bool) error {
 	enc, err := s.control.encrypt(key.Key)
 	if err != nil {
 		return errors.New("测试 key 加密失败")
 	}
-	n, err := s.subProbeWrite(ctx, `UPDATE console_sub_targets t SET remote_key_id=$3,encrypted_key=$4,billing=$6,
+	n, err := s.subProbeWrite(ctx, `UPDATE console_sub_targets t SET remote_key_id=$3,encrypted_key=$4,
+ billing=CASE WHEN $8 THEN t.billing ELSE $6 END,
  sync_key_state='ready',state=CASE WHEN $7 OR (t.state='error' AND t.sync_key_state='error')
  OR EXISTS(SELECT 1 FROM console_channel_detection_settings d JOIN console_sub_accounts a ON a.owner=d.owner WHERE a.id=t.account_id AND d.account_id=t.account_id AND d.group_id=t.group_id) THEN 'done' ELSE state END,
  message=CASE WHEN t.state='error' AND t.sync_key_state='error' THEN '' ELSE t.message END
  WHERE account_id=$1 AND group_id=$2 AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$5 AND state='running'
- AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()) FOR SHARE)`, id, group, key.ID, enc, job, mustJSON(billing), subSyncMetadataOnly(ctx))
+ AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()) FOR SHARE)`, id, group, key.ID, enc, job, mustJSON(billing), subSyncMetadataOnly(ctx), preserveBilling)
 	if err != nil {
 		return errors.New("测试 key 保存失败")
 	}

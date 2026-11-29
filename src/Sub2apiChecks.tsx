@@ -211,7 +211,7 @@ export interface SubAccount {
   sync_only?: boolean;
   sync_phase?: string;
   sync_retry_at?: number;
-  probe_limits?: {rpm_limit?: number; concurrency?: number; token_limit?: number; routing_key_reserve?: number; declared_rpm?: number; declared_concurrency?: number; effective_rpm?: number; effective_concurrency?: number; source?: string};
+  probe_limits?: {rpm_limit?: number; concurrency?: number; token_limit?: number; declared_rpm?: number; declared_concurrency?: number; effective_rpm?: number; effective_concurrency?: number; source?: string};
   progress?: SyncProgress;
   message: string;
   synced_at: number;
@@ -343,8 +343,8 @@ function GroupAvailability({ checks, scope, overview }: { checks: SubModelCheck[
   return details ? <Tip text={details}>{summary}</Tip> : summary;
 }
 
-function waitingForTokenCapacity(target: SubTarget) {
-  return target.state === "error" && target.message?.startsWith("等待令牌名额：");
+function legacyTokenCapacity(target: SubTarget) {
+  return target.state === "error" && !!target.message?.startsWith("等待令牌名额：");
 }
 
 function ModelMatch({ check }: { check: SubModelCheck }) {
@@ -648,7 +648,7 @@ function CheckDetails({
                   <div className="sub-check-reply">{check.message}</div>
                 </DetailRow>
               )}
-              {target.message && (
+              {target.message && !legacyTokenCapacity(target) && (
                 <DetailRow label="同步诊断">
                   <div className="sub-check-reply">{target.message}</div>
                 </DetailRow>
@@ -736,8 +736,8 @@ function ManagementChannelDrawer({
           </Dialog.Description>
           <FingerprintPanel onlySupported targets={fingerprintTargets(row, selected ? [selected.model] : supportedModels)} revisions={configured ? Object.fromEntries(channelMembers(configured).map(m => [JSON.stringify([m.source_id,m.provider]),m.probe_fingerprint || ""])) : undefined}/>
           <div className="detail-channel-actions">
-            <span className={`check-status ${waitingForTokenCapacity(target) ? "inconclusive" : target.state === "error" ? "fail" : "pass"}`}>
-              {waitingForTokenCapacity(target) ? "等待令牌名额" : <>
+            <span className={`check-status ${legacyTokenCapacity(target) ? "inconclusive" : target.state === "error" ? "fail" : "pass"}`}>
+              {legacyTokenCapacity(target) ? "可检测" : <>
                 {target.state === "error" ? <X size={15} /> : <Check size={15} />}
                 {target.state === "error" ? "同步失败" : target.active ? "可检测" : "未激活"}
               </>}
@@ -783,7 +783,7 @@ function ManagementChannelDrawer({
                 <dd>{target.key_id ? `#${target.key_id}` : configured ? "配置密钥" : "尚未创建"}</dd>
               </div>
             </dl>
-            {target.message && <p className="negative sub-management-message">{target.message}</p>}
+            {target.message && !legacyTokenCapacity(target) && <p className="negative sub-management-message">{target.message}</p>}
           </section>
           <ServiceTierChecks
             owner={owner}
@@ -1507,7 +1507,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
         {addReceipts.map(receipt => <div key={receipt.id} className="channel-add-receipt">
           <span role={receipt.state === "error" ? "alert" : "status"}>
             <strong>{receipt.label}</strong> · {receipt.state === "waiting"
-              ? receipt.waitFor === "capacity" ? "等待令牌名额" : "等待确认业务 key"
+              ? receipt.waitFor === "capacity" ? "站点令牌已满" : "正在核对分组 Key"
               : receipt.state === "error" ? "请核对添加回执" : receipt.message}
           </span>
           {(receipt.state === "error" || receipt.state === "waiting") && <button type="button" className="button small" onClick={() => setReceiptDetails(receipt.id)}>查看回执</button>}
@@ -2242,9 +2242,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                               case "rate": return <BillingRate target={t} model={tableModel} configured={configured} compact />;
                               case "availability": return !(selected && pending(selected.state)) && (sendingModelCheck || verifyingModelCheck) ? (
                             <span className="check-status" role="status"><Spinner small />{sendingModelCheck ? "提交中" : "核对检测状态"}</span>
-                          ) : waitingForTokenCapacity(t) ? (
-                            <span className="check-status inconclusive" title={t.message}>等待令牌名额</span>
-                          ) : t.state === "error" ? (
+                          ) : t.state === "error" && !legacyTokenCapacity(t) ? (
                             <span className="check-status error">同步失败</span>
                           ) : selected ? (
                             <AvailabilityStatus check={selected} />

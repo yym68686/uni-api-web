@@ -29,6 +29,12 @@ type subBusinessRateSample struct {
 	Rate  float64 `json:"rate"`
 }
 
+const subSpendDetectionReceipt = `(l.request_id<>'' AND (
+ l.request_id ~ '^(newapi:|local:|client:)?(subcheck|subcompact|subtools|fingerprint|site-tier)-'
+ OR EXISTS (SELECT 1 FROM console_sub_usage u WHERE u.account_id=l.account_id AND u.key_id=l.key_id
+ AND u.started_at BETWEEN (l.at_ms/1000)-300 AND (l.at_ms/1000)+300
+ AND (u.result->>'request_id'=l.request_id OR u.request_ids ? l.request_id))))`
+
 func subSpendReceiptRate(log subSpendLog, actual float64) *float64 {
 	if log.verifiedRate != nil {
 		return log.verifiedRate
@@ -56,12 +62,11 @@ func storeSubBusinessRates(ctx context.Context, tx *sql.Tx, account string, rate
 	if err != nil {
 		return err
 	}
-	// Only currently tracked routing keys or confirmed indexed keys are
-	// eligible. Never publish a console detection key as business evidence.
 	_, err = tx.ExecContext(ctx, `INSERT INTO console_sub_business_rates(account_id,group_id,key_id,model,at_ms,log_id,rate)
  SELECT DISTINCT ON (r.group_id,r.key_id,r.model) $1,r.group_id,r.key_id,r.model,r.at_ms,r.log_id,r.rate
  FROM jsonb_to_recordset($2::jsonb) AS r(group_id bigint,key_id bigint,model text,at_ms bigint,log_id bigint,rate double precision)
- WHERE NOT EXISTS (SELECT 1 FROM console_sub_targets t WHERE t.account_id=$1 AND t.remote_key_id=r.key_id)
+ WHERE NOT EXISTS (SELECT 1 FROM console_sub_targets t WHERE t.account_id=$1 AND t.remote_key_id=r.key_id AND t.routing_key_id<>r.key_id)
+ AND NOT EXISTS (SELECT 1 FROM console_sub_spend_logs l WHERE l.account_id=$1 AND l.key_id=r.key_id AND l.log_id=r.log_id AND `+subSpendDetectionReceipt+`)
  AND (EXISTS (SELECT 1 FROM console_sub_targets t WHERE t.account_id=$1 AND t.group_id=r.group_id AND t.routing_key_id=r.key_id)
  OR EXISTS (SELECT 1 FROM console_sub_key_index i WHERE i.account_id=$1 AND i.group_id=r.group_id AND i.remote_key_id=r.key_id))
  ORDER BY r.group_id,r.key_id,r.model,r.at_ms DESC,r.log_id DESC
@@ -79,7 +84,8 @@ func (s *controlStore) subBusinessRates(ctx context.Context, owner string, now t
 	rows, err := s.db.QueryContext(ctx, `SELECT r.account_id,r.group_id,r.key_id,r.model,r.at_ms,r.rate
  FROM console_sub_accounts a JOIN console_sub_business_rates r ON r.account_id=a.id
  WHERE a.owner=$1 AND r.at_ms BETWEEN $2 AND $3
- AND NOT EXISTS (SELECT 1 FROM console_sub_targets t WHERE t.account_id=r.account_id AND t.remote_key_id=r.key_id)`, owner, businessRateCutoff(now), now.UnixMilli())
+ AND NOT EXISTS (SELECT 1 FROM console_sub_targets t WHERE t.account_id=r.account_id AND t.remote_key_id=r.key_id AND t.routing_key_id<>r.key_id)
+ AND NOT EXISTS (SELECT 1 FROM console_sub_spend_logs l WHERE l.account_id=r.account_id AND l.key_id=r.key_id AND l.log_id=r.log_id AND `+subSpendDetectionReceipt+`)`, owner, businessRateCutoff(now), now.UnixMilli())
 	if err != nil {
 		return nil, err
 	}

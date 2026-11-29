@@ -1591,7 +1591,7 @@ it.each(["success","conflict","unknown","capacity"])("closes the page-two import
   const receipt=within(screen.getByRole("dialog",{name:"渠道添加回执"}));
   expect(receipt.getByText(outcome==="capacity" ? /原站令牌已满/ : outcome==="conflict"?/添加失败：渠道状态已变化/:/添加结果未确认：渠道状态已变化/)).toBeVisible();
   if(outcome==="capacity"){
-   expect(screen.getByText(/等待令牌名额/)).toBeInTheDocument();
+   expect(screen.getByText(/站点令牌已满/)).toBeInTheDocument();
    expect(receipt.getByRole("link",{name:"前往原站令牌管理"})).toHaveAttribute("href",expect.stringMatching(/\/console\/token$/));
   }else expect(receipt.getByText(/操作编号/)).toBeVisible();
   await user.click(screen.getByRole("button",{name:outcome==="conflict"?"恢复添加配置":"重新核对并继续"}));

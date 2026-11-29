@@ -18,14 +18,15 @@ func (s *Service) subPrepareNewAPIFingerprintKey(ctx context.Context, account, b
 	err := s.control.db.QueryRowContext(ctx, `WITH claim AS (
  SELECT a.id,a.state FROM console_sub_accounts a JOIN console_sub_targets t ON t.account_id=a.id
  WHERE a.id=$1 AND a.base=$2 AND a.provider_kind='newapi' AND a.state NOT IN ('running','queued')
- AND t.group_id=$3 AND t.active AND t.encrypted_key='' FOR UPDATE OF a
+ AND t.group_id=$3 AND t.active AND (t.encrypted_key='' OR t.sync_key_state='error' OR t.routing_key_id>0 AND t.remote_key_id<>t.routing_key_id) FOR UPDATE OF a
  ) UPDATE console_sub_accounts a SET state='running',job_id=$4,job_kind='fingerprint_key',lease_until=now()+interval '60 seconds'
  FROM claim WHERE a.id=claim.id RETURNING claim.state`, account, base, groupID, job).Scan(&previous)
 	if errors.Is(err, sql.ErrNoRows) {
 		// A concurrent job might have finished provisioning since the caller read.
 		var ready bool
 		if readErr := s.control.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM console_sub_targets t JOIN console_sub_accounts a ON a.id=t.account_id
- WHERE a.id=$1 AND a.base=$2 AND t.group_id=$3 AND t.active AND t.encrypted_key<>'')`, account, base, groupID).Scan(&ready); readErr == nil && ready {
+ WHERE a.id=$1 AND a.base=$2 AND t.group_id=$3 AND t.active AND t.encrypted_key<>'' AND t.sync_key_state<>'error'
+ AND (t.routing_key_id=0 OR t.remote_key_id=t.routing_key_id))`, account, base, groupID).Scan(&ready); readErr == nil && ready {
 			return nil
 		}
 		return errors.New("账号正在处理其他任务或分组已变化，请稍后重新提交指纹检测")
@@ -50,7 +51,7 @@ func (s *Service) subPrepareNewAPIFingerprintKey(ctx context.Context, account, b
 			}
 			var ready bool
 			var message string
-			if err := s.control.db.QueryRowContext(ctx, `SELECT encrypted_key<>'',message FROM console_sub_targets
+			if err := s.control.db.QueryRowContext(ctx, `SELECT encrypted_key<>'' AND sync_key_state='ready',message FROM console_sub_targets
  WHERE account_id=$1 AND group_id=$2 AND active`, account, groupID).Scan(&ready, &message); err == nil && ready {
 				return nil
 			}
@@ -69,7 +70,8 @@ func (s *Service) subPrepareNewAPIFingerprintKey(ctx context.Context, account, b
 func (s *Service) subPrepareNewAPIManualKeys(ctx context.Context, account, base, job, kind string) error {
 	rows, err := s.control.db.QueryContext(ctx, `SELECT t.group_id
  FROM console_sub_targets t JOIN console_sub_accounts a ON a.id=t.account_id
- WHERE a.id=$1 AND a.job_id=$2 AND a.provider_kind='newapi' AND t.active AND t.encrypted_key=''
+ WHERE a.id=$1 AND a.job_id=$2 AND a.provider_kind='newapi' AND t.active
+ AND (t.encrypted_key='' OR t.routing_key_id>0 AND t.remote_key_id<>t.routing_key_id OR t.sync_key_state='error')
  AND CASE $3 WHEN 'compaction' THEN t.compaction_state='queued'
  WHEN 'tool_use' THEN t.tool_use_state='queued' ELSE t.state='queued' END
  ORDER BY t.group_id`, account, job, kind)

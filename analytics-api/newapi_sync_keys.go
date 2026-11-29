@@ -11,6 +11,8 @@ type newSyncKeyGroup struct {
 	remote  string
 	savedID int64
 	saved   string
+	routeID int64
+	route   string
 	key     subRemoteKey
 	token   newAPIToken
 }
@@ -31,21 +33,22 @@ func (s *Service) subSyncNewAPIKeys(ctx context.Context, account, base, job stri
 	for _, group := range groups {
 		index[group.ID] = &newSyncKeyGroup{group: group}
 	}
-	rows, err := s.control.db.QueryContext(ctx, `SELECT t.group_id,g.remote_key,t.remote_key_id,t.encrypted_key
+	rows, err := s.control.db.QueryContext(ctx, `SELECT t.group_id,g.remote_key,t.remote_key_id,t.encrypted_key,t.routing_key_id,t.encrypted_routing_key
  FROM console_sub_targets t JOIN console_site_groups g ON g.account_id=t.account_id AND g.id=t.group_id
  WHERE t.account_id=$1 AND t.active`, account)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
-		var id, savedID int64
-		var remote, saved string
-		if err = rows.Scan(&id, &remote, &savedID, &saved); err != nil {
+		var id, savedID, routeID int64
+		var remote, saved, route string
+		if err = rows.Scan(&id, &remote, &savedID, &saved, &routeID, &route); err != nil {
 			rows.Close()
 			return err
 		}
 		if entry := index[id]; entry != nil {
 			entry.remote, entry.savedID, entry.saved = remote, savedID, saved
+			entry.routeID, entry.route = routeID, route
 		}
 	}
 	err = rows.Err()
@@ -58,14 +61,17 @@ func (s *Service) subSyncNewAPIKeys(ctx context.Context, account, base, job stri
 	if err != nil {
 		return err
 	}
+	var listedIDs map[int64]bool
 	read := func() (map[string][]newAPIToken, int, error) {
 		tokens, e := s.newAPIReadTokenInventory(ctx, account, base, true)
 		if e != nil {
 			return nil, 0, e
 		}
 		byName := map[string][]newAPIToken{}
+		listedIDs = make(map[int64]bool, len(tokens))
 		for _, token := range tokens {
 			byName[token.Name] = append(byName[token.Name], token)
+			listedIDs[token.ID] = true
 		}
 		return byName, len(tokens), nil
 	}
@@ -82,24 +88,36 @@ func (s *Service) subSyncNewAPIKeys(ctx context.Context, account, base, job stri
 		return s.subSyncKeyFailed(ctx, account, job, g.group.ID, e.Error())
 	}
 	save := func(g *newSyncKeyGroup) error {
-		if err := s.subSaveSyncKey(ctx, account, job, g.group.ID, g.key, syncGroupBilling(g.group, rates, ratesKnown)); err != nil {
+		if err := s.subSaveSyncKey(ctx, account, job, g.group.ID, g.key, syncGroupBilling(g.group, rates, ratesKnown), manual); err != nil {
 			return err
 		}
-		s.rememberNewAPITestKey(ctx, account, base, job, g.group.ID, g.token, auth.UserID)
+		s.rememberNewAPIGroupKey(ctx, account, base, job, g.group.ID, g.token, auth.UserID)
 		return nil
 	}
-	adopt := func(g *newSyncKeyGroup, found []newAPIToken) error {
-		if g.remote == "" || len(found) != 1 || found[0].Group != g.remote || found[0].ID <= 0 || (found[0].UserID != 0 && found[0].UserID != auth.UserID) {
-			return fail(g, errors.New("同名专用 key 的账号或分组不匹配，或存在重复"))
+	adopt := func(g *newSyncKeyGroup, token newAPIToken) error {
+		if token.Group == "" {
+			key, err := s.newAPINormalizeKey(ctx, account, base, token, false)
+			if err != nil {
+				return fail(g, err)
+			}
+			if key.GroupID != g.group.ID {
+				return fail(g, errors.New("分组 Key 的默认分组不匹配"))
+			}
 		}
-		token := found[0]
 		g.token = token
 		g.key = newAPIKeyMetadata(token, g.group.ID, newAPIKeyValue(token.Key), auth.QuotaPerUnit)
 		if err := subTestKeyStateError(g.key); err != nil {
 			return fail(g, err)
 		}
-		if g.key.Key == "" && g.savedID == token.ID && g.saved != "" {
-			plain, e := s.control.decrypt(g.saved)
+		cached := ""
+		if g.routeID == token.ID {
+			cached = g.route
+		}
+		if cached == "" && g.savedID == token.ID {
+			cached = g.saved
+		}
+		if g.key.Key == "" && cached != "" {
+			plain, e := s.control.decrypt(cached)
 			if e != nil {
 				return fail(g, errors.New("已保存测试密钥无法解密"))
 			}
@@ -111,14 +129,28 @@ func (s *Service) subSyncNewAPIKeys(ctx context.Context, account, base, job stri
 		reveal = append(reveal, g)
 		return nil
 	}
+	protected := make(map[string]bool, len(groups))
+	pick := func(g *newSyncKeyGroup) (newAPIToken, error) {
+		if g.remote == "" {
+			return newAPIToken{}, errors.New("分组不存在")
+		}
+		return pickNewAPIGroupKey(tokens, account, g.group.ID, g.remote, auth.UserID, g.routeID)
+	}
 	for _, group := range groups {
 		g := index[group.ID]
-		found := tokens[subKeyName(account, group.ID)]
-		if len(found) == 0 && g.remote != "" {
+		protected[g.remote] = true
+		token, e := pick(g)
+		if e != nil {
+			if err := fail(g, e); err != nil {
+				return err
+			}
+			continue
+		}
+		if token.ID == 0 {
 			missing = append(missing, g)
 			continue
 		}
-		if err := adopt(g, found); err != nil {
+		if err := adopt(g, token); err != nil {
 			return err
 		}
 	}
@@ -132,10 +164,6 @@ func (s *Service) subSyncNewAPIKeys(ctx context.Context, account, base, job stri
 		if profile.ID != auth.UserID {
 			return errors.New("站点会话身份变化，无法创建测试密钥")
 		}
-		capacity, err := s.readNewAPITokenCapacity(ctx, account, base, auth.UserID)
-		if err != nil {
-			return err
-		}
 		var capacityRejection error
 		attempted := false
 		for _, g := range missing {
@@ -143,26 +171,30 @@ func (s *Service) subSyncNewAPIKeys(ctx context.Context, account, base, job stri
 				return err
 			}
 			name := subKeyName(account, g.group.ID)
-			if capacityRejection == nil {
-				capacityRejection = capacity.detectionBlock(used)
-			}
 			if capacityRejection != nil {
 				rejections[g.group.ID] = capacityRejection
 				continue
 			}
-			e := s.newAPICreateOwnedKey(ctx, account, base, job, name, g.remote)
+			if _, err := s.newAPIGroupKeyCreateReady(ctx, account, base, job, g.group.ID, g.savedID, g.routeID, listedIDs); err != nil {
+				if errors.Is(err, errNewAPIKeyCreatePending) {
+					rejections[g.group.ID] = err
+					continue
+				}
+				return err
+			}
+			e := s.newAPIProvisionGroupKey(ctx, account, base, job, name, g.remote, auth.UserID, used, protected)
 			attempted = true
 			if createPause = syncRatePause(e, waitingKeyCreate); createPause != nil {
 				break
 			}
 			var remote *subRemoteError
+			if errors.Is(e, errNewAPIGroupKeyCapacity) || (errors.As(e, &remote) && remote.tokenLimitReached) {
+				capacityRejection = &subTestKeyError{"token_capacity", e.Error()}
+				rejections[g.group.ID] = capacityRejection
+				continue
+			}
 			if errors.As(e, &remote) && remote.Status >= 400 && remote.Status < 500 {
-				if s.rememberNewAPITokenCapacity(ctx, account, base, auth.UserID, used, e) {
-					capacityRejection = errNewAPITestKeyCapacity
-					rejections[g.group.ID] = capacityRejection
-					continue
-				}
-				rejections[g.group.ID] = &subTestKeyError{"create_failed", "创建专用测试 key 失败：" + e.Error()}
+				rejections[g.group.ID] = &subTestKeyError{"create_failed", "创建分组 Key 失败：" + e.Error()}
 				if remote.Status == 401 || remote.Status == 403 {
 					return e
 				}
@@ -179,8 +211,14 @@ func (s *Service) subSyncNewAPIKeys(ctx context.Context, account, base, job stri
 			}
 		}
 		for _, g := range missing {
-			found := tokens[subKeyName(account, g.group.ID)]
-			if len(found) == 0 {
+			token, e := pick(g)
+			if e != nil {
+				if err := fail(g, e); err != nil {
+					return err
+				}
+				continue
+			}
+			if token.ID == 0 {
 				e := rejections[g.group.ID]
 				if e == nil && createPause != nil {
 					continue
@@ -193,7 +231,7 @@ func (s *Service) subSyncNewAPIKeys(ctx context.Context, account, base, job stri
 				}
 				continue
 			}
-			if err := adopt(g, found); err != nil {
+			if err := adopt(g, token); err != nil {
 				return err
 			}
 		}

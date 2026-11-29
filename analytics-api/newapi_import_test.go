@@ -76,7 +76,7 @@ func TestNewAPIImportReportsTokenLimitThenAppliesExactlyOnce(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&created); err != nil {
 				t.Error(err)
 			}
-			if created.Name != routeName || created.Group != "中转pro分组" || !created.Unlimited {
+			if created.Name != subKeyName(account, group) || created.Group != "中转pro分组" || !created.Unlimited {
 				t.Error("wrong business key scope")
 			}
 			created.ID, created.UserID, created.Status, created.Key = int64(97+creates), 7, 1, "sk-****"
@@ -135,7 +135,7 @@ func TestNewAPIImportReportsTokenLimitThenAppliesExactlyOnce(t *testing.T) {
 		return w
 	}
 	w := submit()
-	if w.Code != 409 || !strings.Contains(w.Body.String(), "site_token_capacity") || !strings.Contains(w.Body.String(), "令牌数量上限") {
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "site_token_capacity") || !strings.Contains(w.Body.String(), "令牌已满") {
 		t.Fatalf("site token limit not explained: %d %s", w.Code, w.Body.String())
 	}
 	if creates != 1 || reveals != 0 || applies != 0 {
@@ -146,7 +146,7 @@ func TestNewAPIImportReportsTokenLimitThenAppliesExactlyOnce(t *testing.T) {
 		t.Fatalf("rejected creation retained a key: %t %v", retained, err)
 	}
 	capacity, err := s.readNewAPITokenCapacity(ctx, account, "https://usage.example", 7)
-	if err != nil || capacity.limit != 2 || capacity.reserve != 2 {
+	if err != nil || capacity.limit != 2 {
 		t.Fatalf("capacity=%+v err=%v", capacity, err)
 	}
 	if _, err := s.control.db.Exec(`UPDATE console_sub_models SET state='done',
@@ -168,20 +168,24 @@ func TestNewAPIImportReportsTokenLimitThenAppliesExactlyOnce(t *testing.T) {
 		t.Fatalf("groups=%d creates=%d confirmations=%d reveals=%d applies=%d", groupsRead, creates, afterCreateLists, reveals, applies)
 	}
 	var encrypted string
-	var key int64
-	if err = s.control.db.QueryRow(`SELECT routing_key_id,encrypted_routing_key FROM console_sub_targets WHERE account_id=$1 AND group_id=$2`, account, group).Scan(&key, &encrypted); err != nil {
+	var key, checkID int64
+	if err = s.control.db.QueryRow(`SELECT routing_key_id,remote_key_id,encrypted_routing_key FROM console_sub_targets WHERE account_id=$1 AND group_id=$2`, account, group).Scan(&key, &checkID, &encrypted); err != nil {
 		t.Fatal(err)
 	}
 	secret, err := s.control.decrypt(encrypted)
-	if err != nil || key != 99 || secret != "sk-dedicated-business-secret" || encrypted == secret {
+	if err != nil || key != 99 || key != checkID || secret != "sk-dedicated-business-secret" || encrypted == secret {
 		t.Fatal("business key not retained encrypted")
 	}
 	if applied["revision"] != "boot:1" {
 		t.Fatal("lost concurrency fence")
 	}
+	if _, err := s.control.db.Exec(`UPDATE console_sub_targets SET routing_key_id=0,encrypted_routing_key=''
+ WHERE account_id=$1 AND group_id=$2`, account, group); err != nil {
+		t.Fatal(err)
+	}
 	reused, err := s.newAPIEnsureKey(ctx, account, "https://usage.example", routeName, group)
 	if err != nil || reused.ID != 99 || creates != 2 || reveals != 2 || applies != 1 {
-		t.Fatalf("full inventory should reuse the saved business key: key=%d creates=%d reveals=%d applies=%d err=%v",
+		t.Fatalf("full inventory should adopt a previously saved probe key: key=%d creates=%d reveals=%d applies=%d err=%v",
 			reused.ID, creates, reveals, applies, err)
 	}
 	snapshot, _ := json.Marshal(applied["snapshot"])

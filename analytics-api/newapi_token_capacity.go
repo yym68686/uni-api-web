@@ -16,24 +16,18 @@ type newAPITokenCapacityObservation struct {
 }
 
 type newAPITokenCapacity struct {
-	limit, reserve int
-	fullAt         *int
+	limit  int
+	fullAt *int
 }
 
-var errNewAPITestKeyCapacity = &subTestKeyError{"token_capacity", "等待令牌名额：站点账号已达到令牌数量上限，请在原站核对"}
+var errNewAPIGroupKeyCapacity = &subTestKeyError{"token_capacity", "站点令牌已满，当前没有可回收的闲置检测 Key。请提高站点令牌上限。"}
 
-func (c newAPITokenCapacity) detectionBlock(used int) error {
-	if (c.fullAt != nil && used >= *c.fullAt) || (c.limit > 0 && used >= c.limit) {
-		return errNewAPITestKeyCapacity
-	}
-	if c.limit > 0 && used >= c.limit-c.reserve {
-		return &subTestKeyError{"token_capacity", "等待令牌名额：剩余令牌名额已预留给业务渠道，本次未创建测试 key"}
-	}
-	return nil
+func (c newAPITokenCapacity) full(used int) bool {
+	return (c.fullAt != nil && used >= *c.fullAt) || (c.limit > 0 && used >= c.limit)
 }
 
 func (s *Service) readNewAPITokenCapacity(ctx context.Context, account, base string, user int64) (newAPITokenCapacity, error) {
-	capacity := newAPITokenCapacity{reserve: 2}
+	var capacity newAPITokenCapacity
 	var raw []byte
 	err := s.control.db.QueryRowContext(ctx, `SELECT probe_limits FROM console_sub_accounts
  WHERE id=$1 AND base=$2 AND provider_kind='newapi'`, account, base).Scan(&raw)
@@ -46,9 +40,6 @@ func (s *Service) readNewAPITokenCapacity(ctx context.Context, account, base str
 	}
 	if err := json.Unmarshal(raw, &saved); err != nil {
 		return capacity, err
-	}
-	if saved.RoutingKeyReserve != nil {
-		capacity.reserve = *saved.RoutingKeyReserve
 	}
 	if saved.TokenLimit != nil {
 		capacity.limit = *saved.TokenLimit

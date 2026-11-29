@@ -84,17 +84,16 @@ func (s *Service) subAccountProbeLimits(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "检测限额必须为 1–480 RPM、1–8 并发；留空则自动设定", 400)
 		return
 	}
-	var tokenLimit, reserve *int
+	var tokenLimit *int
 	if (input.TokenLimit != nil && json.Unmarshal(input.TokenLimit, &tokenLimit) != nil) ||
-		(input.RoutingKeyReserve != nil && json.Unmarshal(input.RoutingKeyReserve, &reserve) != nil) ||
-		(tokenLimit != nil && (*tokenLimit < 1 || *tokenLimit > 1000000)) ||
-		(reserve != nil && (*reserve < 0 || *reserve > 1000000)) {
-		http.Error(w, "令牌上限必须为 1–1000000，业务预留必须为 0–1000000；留空则使用默认设置", 400)
+		(tokenLimit != nil && (*tokenLimit < 1 || *tokenLimit > 1000000)) {
+		http.Error(w, "令牌上限必须为 1–1000000；留空则使用站点反馈", 400)
 		return
 	}
+	input.RoutingKeyReserve = nil
 	res, err := s.control.db.ExecContext(r.Context(), `UPDATE console_sub_accounts SET probe_limits=jsonb_strip_nulls(
  (CASE WHEN $3::jsonb ? 'token_limit' AND probe_limits->'token_limit' IS DISTINCT FROM NULLIF($3::jsonb->'token_limit','null'::jsonb)
- THEN probe_limits-'newapi_token_capacity' ELSE probe_limits END) || $3::jsonb)
+ THEN probe_limits-'newapi_token_capacity' ELSE probe_limits END)-'routing_key_reserve' || $3::jsonb)
  WHERE id=$1 AND owner=$2`, r.PathValue("id"), owner, mustJSON(input))
 	if err != nil {
 		http.Error(w, "检测限额保存失败", 503)

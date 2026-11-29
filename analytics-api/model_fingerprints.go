@@ -298,13 +298,15 @@ func (s *Service) prepareFingerprint(ctx context.Context, t fingerprintTarget) (
 	client.Timeout = 250 * time.Second
 	if t.Account != "" {
 		var base, encrypted, kind string
+		var needsGroupKey bool
 		read := func() error {
-			return s.control.db.QueryRowContext(ctx, `SELECT a.base,t.encrypted_key,a.provider_kind FROM console_sub_targets t
+			return s.control.db.QueryRowContext(ctx, `SELECT a.base,t.encrypted_key,a.provider_kind,
+ (t.encrypted_key='' OR t.sync_key_state='error' OR (t.routing_key_id>0 AND t.remote_key_id<>t.routing_key_id)) FROM console_sub_targets t
  JOIN console_sub_accounts a ON a.id=t.account_id WHERE t.account_id=$1 AND t.group_id=$2 AND t.active`,
-				t.Account, t.Group).Scan(&base, &encrypted, &kind)
+				t.Account, t.Group).Scan(&base, &encrypted, &kind, &needsGroupKey)
 		}
 		err := read()
-		if err == nil && kind == "newapi" && encrypted == "" {
+		if err == nil && kind == "newapi" && needsGroupKey {
 			if err := s.subPrepareNewAPIFingerprintKey(ctx, t.Account, base, t.Group); err != nil {
 				return plan, err
 			}

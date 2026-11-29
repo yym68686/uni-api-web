@@ -7,16 +7,16 @@ import (
 	"testing"
 )
 
-func TestNewAPISyncReservesBusinessSlotsAndAdoptsExistingTestKeys(t *testing.T) {
+func TestNewAPISyncUsesExistingBusinessKeyAndDoesNotReserveSlots(t *testing.T) {
 	s, account, _ := newAPITestService(t)
 	ctx := context.Background()
 	const base = "https://usage.example"
 	if _, err := s.control.db.Exec(`UPDATE console_sub_accounts SET state='running',job_id='sync-keys',
- probe_limits='{"token_limit":5}' WHERE id=$1`, account); err != nil {
+ probe_limits='{"token_limit":4,"routing_key_reserve":2}' WHERE id=$1`, account); err != nil {
 		t.Fatal(err)
 	}
 	var groups []subRemoteGroup
-	for _, remote := range []string{"existing", "new", "reserved"} {
+	for _, remote := range []string{"existing", "new", "last"} {
 		group, err := s.newAPIGroupID(ctx, account, remote)
 		if err != nil {
 			t.Fatal(err)
@@ -27,9 +27,12 @@ func TestNewAPISyncReservesBusinessSlotsAndAdoptsExistingTestKeys(t *testing.T) 
 		}
 		groups = append(groups, subRemoteGroup{ID: group})
 	}
+	if _, err := s.control.db.Exec(`UPDATE console_sub_targets SET routing_key_id=2 WHERE account_id=$1 AND group_id=$2`, account, groups[0].ID); err != nil {
+		t.Fatal(err)
+	}
 	tokens := []newAPIToken{
 		{ID: 1, UserID: 7, Name: "disabled", Status: 2},
-		{ID: 2, UserID: 7, Name: subKeyName(account, groups[0].ID), Group: "existing", Status: 1, Unlimited: true, Key: "sk-existing"},
+		{ID: 2, UserID: 7, Name: subRouteKeyName(account, groups[0].ID), Group: "existing", Status: 1, Unlimited: true, Key: "sk-existing"},
 	}
 	creates := 0
 	withSpendUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,8 +46,8 @@ func TestNewAPISyncReservesBusinessSlotsAndAdoptsExistingTestKeys(t *testing.T) 
 			if err := json.NewDecoder(r.Body).Decode(&token); err != nil {
 				t.Error(err)
 			}
-			if token.Group != "new" {
-				t.Errorf("created a key for %q in the business reserve", token.Group)
+			if token.Group != "new" && token.Group != "last" {
+				t.Errorf("created a key for an unexpected group %q", token.Group)
 			}
 			creates++
 			token.ID, token.UserID, token.Status, token.Key = int64(len(tokens)+1), 7, 1, "sk-new"
@@ -62,10 +65,10 @@ func TestNewAPISyncReservesBusinessSlotsAndAdoptsExistingTestKeys(t *testing.T) 
 	}
 	var ready, waiting int
 	if err := s.control.db.QueryRow(`SELECT count(*) FILTER(WHERE encrypted_key<>''),
- count(*) FILTER(WHERE message LIKE '%预留给业务渠道%') FROM console_sub_targets WHERE account_id=$1`, account).Scan(&ready, &waiting); err != nil {
+ count(*) FILTER(WHERE state='error') FROM console_sub_targets WHERE account_id=$1`, account).Scan(&ready, &waiting); err != nil {
 		t.Fatal(err)
 	}
-	if creates != 1 || ready != 2 || waiting != 1 {
+	if creates != 2 || ready != 3 || waiting != 0 {
 		t.Fatalf("creates=%d ready=%d waiting=%d", creates, ready, waiting)
 	}
 }
@@ -78,11 +81,11 @@ func TestNewAPIUnknownTokenCapacityPersistsUntilInventoryShrinks(t *testing.T) {
 		t.Fatal("unformatted upstream token limit was ignored")
 	}
 	capacity, err := s.readNewAPITokenCapacity(ctx, account, base, 7)
-	if err != nil || capacity.limit != 0 || capacity.detectionBlock(50) == nil || capacity.detectionBlock(49) != nil {
+	if err != nil || capacity.limit != 0 || !capacity.full(50) || capacity.full(49) {
 		t.Fatalf("capacity=%+v err=%v", capacity, err)
 	}
 	other, err := s.readNewAPITokenCapacity(ctx, account, base, 8)
-	if err != nil || other.detectionBlock(50) != nil {
+	if err != nil || other.full(50) {
 		t.Fatalf("capacity leaked across remote users: %+v err=%v", other, err)
 	}
 }

@@ -21,7 +21,6 @@ type subProbeLimits struct {
 	RPM                  *int   `json:"rpm_limit,omitempty"`
 	Concurrency          *int   `json:"concurrency,omitempty"`
 	TokenLimit           *int   `json:"token_limit,omitempty"`
-	RoutingKeyReserve    *int   `json:"routing_key_reserve,omitempty"`
 	DeclaredRPM          *int   `json:"declared_rpm,omitempty"`
 	DeclaredConcurrency  *int   `json:"declared_concurrency,omitempty"`
 	EffectiveRPM         int    `json:"effective_rpm,omitempty"`

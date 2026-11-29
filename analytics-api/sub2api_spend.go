@@ -28,8 +28,6 @@ type subSpend struct {
 	Refreshing      bool     `json:"refreshing"`
 }
 
-// The dedicated business key is authoritative. Never use the dedicated
-// probe key, a wallet balance delta, or the caller's uni-api key for this total.
 func (s *Service) subChannelSpend(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	owner, _ := s.controlUser(r)
@@ -161,7 +159,8 @@ func (s *Service) subSpendForKey(w http.ResponseWriter, r *http.Request, account
 	}
 	var amount float64
 	var count int64
-	err = s.control.db.QueryRowContext(ctx, `SELECT coalesce(sum(actual_cost),0)::double precision,count(*) FROM console_sub_spend_logs WHERE account_id=$1 AND key_id=$2 AND at_ms>=$3 AND at_ms<$4`, account, key, from.UnixMilli(), wantedTo).Scan(&amount, &count)
+	err = s.control.db.QueryRowContext(ctx, `SELECT coalesce(sum(actual_cost),0)::double precision,count(*)
+ FROM console_sub_spend_logs l WHERE account_id=$1 AND key_id=$2 AND at_ms>=$3 AND at_ms<$4 AND NOT `+subSpendDetectionReceipt, account, key, from.UnixMilli(), wantedTo).Scan(&amount, &count)
 	if err != nil {
 		http.Error(w, "账单统计暂不可用", 503)
 		return

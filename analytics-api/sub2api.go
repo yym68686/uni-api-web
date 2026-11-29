@@ -1193,7 +1193,7 @@ func (s *Service) subSynchronize(ctx context.Context, id, base, job, encrypted s
 		if !newAPI {
 			billing = subKeyBilling(ctx, subHTTP, base, key.Key, billing)
 		}
-		if err := s.subSaveSyncKey(ctx, id, job, g.ID, key, billing); err != nil {
+		if err := s.subSaveSyncKey(ctx, id, job, g.ID, key, billing, false); err != nil {
 			return err
 		}
 	}
