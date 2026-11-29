@@ -114,8 +114,8 @@ it.each([[.98, "healthy"], [.87, "warning"], [.55, "critical"], [0, "critical"]]
   },
 );
 
-it("places total-time p50/p95 immediately after first-token latency with aligned cells", () => {
-  const row = { provider: "channel", eligible: true, stats: { ...emptyStats(), started: 5, duration } } as Channel;
+it("places success-only total-time p50/p95 immediately after first-token latency with aligned cells", () => {
+  const row = { provider: "channel", eligible: true, stats: { ...emptyStats(), started: 5, success: 4, duration } } as Channel;
   render(<Tooltip.Provider><table>
     <thead><tr><ChannelMetricHeaders /></tr></thead>
     <tbody><tr><ChannelMetricCells row={row} actualRange={{ supported: false }} /></tr></tbody>
@@ -130,14 +130,19 @@ it("places total-time p50/p95 immediately after first-token latency with aligned
   expect(within(cells[index + 1]).getByLabelText("总时间 p95 10.00 s")).toBeVisible();
 });
 
-it("explains that attempts, not end-to-end requests or only successful attempts, own the clock", async () => {
-  render(<Tooltip.Provider delayDuration={0}><TotalTiming value={duration} attempts={5} /></Tooltip.Provider>);
+it("explains that only successful attempts, not failures or end-to-end requests, own the clock", async () => {
+  const view = render(<Tooltip.Provider delayDuration={0}><TotalTiming value={duration} successfulAttempts={4} /></Tooltip.Provider>);
   fireEvent.focus(screen.getByLabelText("渠道总时间"));
-  const tip = await screen.findByRole("tooltip");
-  expect(tip).toHaveTextContent("包含成功、失败和取消的已结束尝试");
+  let tip = await screen.findByRole("tooltip");
+  expect(tip).toHaveTextContent("仅统计成功结束的渠道尝试");
+  expect(tip).toHaveTextContent("失败、取消、跳过及进行中的尝试不计入");
   expect(tip).toHaveTextContent("不包含尝试此渠道之前");
   expect(tip).toHaveTextContent("直方图上界估计");
-  expect(tip).toHaveTextContent("部分尝试未记录耗时");
+  expect(tip).not.toHaveTextContent("部分成功尝试未记录耗时");
+  view.rerender(<Tooltip.Provider delayDuration={0}><TotalTiming value={{ ...duration, sample_count: 3 }} successfulAttempts={4} /></Tooltip.Provider>);
+  fireEvent.focus(screen.getByLabelText("渠道总时间"));
+  tip = await screen.findByRole("tooltip");
+  expect(tip).toHaveTextContent("部分成功尝试未记录耗时");
 });
 
 it("keeps zero valid and does not fabricate missing or old-server measurements", () => {
@@ -145,6 +150,8 @@ it("keeps zero valid and does not fabricate missing or old-server measurements",
   expect(screen.getByLabelText("渠道总时间")).toHaveTextContent("未记录");
   app.rerender(<Tooltip.Provider><TotalTiming value={{ ...duration, sample_count: 0, p50_ms: null, p95_ms: null }} /></Tooltip.Provider>);
   expect(screen.getByLabelText("渠道总时间")).toHaveTextContent("未记录");
+  app.rerender(<Tooltip.Provider><TotalTiming value={noCreated} successfulAttempts={0} /></Tooltip.Provider>);
+  expect(screen.getByLabelText("渠道总时间")).toHaveTextContent("无成功样本");
   app.rerender(<Tooltip.Provider><TotalTiming value={{ ...duration, p50_ms: 0, p95_ms: 0 }} /></Tooltip.Provider>);
   expect(screen.getByLabelText("总时间 p50 0 ms")).toBeVisible();
   expect(screen.getByLabelText("总时间 p95 0 ms")).toBeVisible();

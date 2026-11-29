@@ -64,7 +64,7 @@ func TestChannelModelStatsScopeAndTimings(t *testing.T) {
 	if value.FirstText.Samples != 2 || *value.FirstText.P50 != 40 || *value.FirstText.P95 != 58 || *value.FirstText.Mean != 40 {
 		t.Fatal(value.FirstText)
 	}
-	if value.Duration.Samples != 3 || *value.Duration.P50 != 400 || *value.Duration.Mean != 1600.0/3 {
+	if value.Duration.Samples != 2 || *value.Duration.P50 != 300 || *value.Duration.P95 != 390 || *value.Duration.Mean != 300 {
 		t.Fatal(value.Duration)
 	}
 	if got.From != (now.Add(-24*time.Hour).Unix()/60)*60 || got.To != now.Unix() {
@@ -91,7 +91,8 @@ func TestChannelModelStatsScopeAndTimings(t *testing.T) {
 
 func TestChannelModelStatsNoSamplesAndValidation(t *testing.T) {
 	e := stateTestEngine(t)
-	f := Fact{Schema: 1, EventID: "null", Kind: "attempt", Outcome: "failed/other", AtMS: time.Now().Add(-time.Minute).UnixMilli(), Provider: "p", Model: "m"}
+	duration := 100.0
+	f := Fact{Schema: 1, EventID: "failed-timing", Kind: "attempt", Outcome: "failed/other", AtMS: time.Now().Add(-time.Minute).UnixMilli(), Provider: "p", Model: "m", DurationMS: &duration}
 	if err := e.Import(context.Background(), "empty-times", "1", []Fact{f}); err != nil {
 		t.Fatal(err)
 	}

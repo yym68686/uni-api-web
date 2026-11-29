@@ -166,23 +166,24 @@ export function Status({ row, upstreamGroup }: { row: Channel; upstreamGroup?: G
     </span>
   );
 }
-export function TotalTiming({ value, attempts = 0 }: { value?: Distribution; attempts?: number }) {
+export function TotalTiming({ value, successfulAttempts }: { value?: Distribution; successfulAttempts?: number }) {
   const samples = value?.sample_count || 0;
   const recorded = samples > 0;
+  const missingLabel = value && successfulAttempts === 0 ? "无成功样本" : "未记录";
   return (
     <Tip keyboard={false} text={<>
       <strong>当前渠道尝试开始 → 离开当前渠道</strong><br />
-      包含成功、失败和取消的已结束尝试；流式请求计到流结束。
-      不包含尝试此渠道之前的排队、前序重试，也不包含后续渠道耗时；跳过和进行中的尝试不计入。<br />
+      仅统计成功结束的渠道尝试；流式请求计到流结束。失败、取消、跳过及进行中的尝试不计入。
+      不包含尝试此渠道之前的排队、前序重试，也不包含后续渠道耗时。<br />
       p50 {ms(value?.p50_ms)} · p95 {ms(value?.p95_ms)} · 最近 {ms(value?.last_ms)}<br />
       {count(samples)} 次耗时样本 · 分位值为直方图上界估计
-      {!recorded ? <><br />当前范围未记录总时间，不从首字延迟或成功率推算。</> : attempts > samples && <><br />部分尝试未记录耗时或历史摘要尚未补齐，仅统计已有耗时样本。</>}
+      {!recorded ? <><br />当前范围未记录成功尝试的总时间。</> : (successfulAttempts ?? 0) > samples && <><br />部分成功尝试未记录耗时或历史摘要尚未补齐，仅统计已有耗时样本。</>}
     </>}>
       <div className="dual-metric" aria-label="渠道总时间">
         {recorded ? <>
           <span className="mono" aria-label={`总时间 p50 ${ms(value?.p50_ms)}`}>{ms(value?.p50_ms)}</span>
           <span className="muted mono" aria-label={`总时间 p95 ${ms(value?.p95_ms)}`}>{ms(value?.p95_ms)}</span>
-        </> : <span className="muted">未记录</span>}
+        </> : <span className="muted">{missingLabel}</span>}
       </div>
     </Tip>
   );
@@ -222,7 +223,7 @@ export function ChannelMetricHeaders({
         <Tip keyboard={false} text="仅统计成功完成的渠道尝试。优先使用首个 response.created；无创建事件样本时，显示首个上游正文片段的延迟。">首字 <small>p50 / p95</small></Tip>
       </th>;
       case "duration": return <th className="column-quality">
-        <Tip text="当前渠道单次尝试从开始到离开的总时间，包含成功、失败和取消；流式请求计到流结束。不包含前序重试和后续渠道耗时，跳过及进行中的尝试不计入。p50 / p95 为直方图上界估计。">
+        <Tip text="当前渠道单次成功尝试从开始到离开的总时间；流式请求计到流结束。失败、取消、跳过及进行中的尝试不计入。不包含前序重试和后续渠道耗时。p50 / p95 为直方图上界估计。">
           总时间 <small>p50 / p95</small>
         </Tip>
       </th>;
@@ -321,7 +322,7 @@ export function ChannelMetricCells({
         <ChannelFirstResponse stats={row.stats} showP95 />
       </td>;
       case "duration": return <td className="column-quality">
-        <TotalTiming value={row.stats?.duration} attempts={row.stats?.started} />
+        <TotalTiming value={row.stats?.duration} successfulAttempts={row.stats?.success} />
       </td>;
       case "usage": return <td className="mono column-finance">
         {row.stats?.usage_samples

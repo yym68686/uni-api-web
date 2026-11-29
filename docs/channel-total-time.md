@@ -3,18 +3,21 @@
 The channel observation table shows **总时间 p50 / p95** immediately after first
 token latency. It uses the gateway's existing `attempt.duration_ms`: the elapsed
 time from starting that particular channel attempt until leaving it. Streaming
-attempts end when the stream finishes. Successes, failures and cancellations with
-valid durations are included; skipped, still-running and missing/invalid samples
-are excluded. Earlier retries, pre-attempt queue time, later channels and the
-end-to-end request duration are not substituted.
+attempts end when the stream finishes. Only successfully completed attempts with
+valid durations are included; failures, cancellations, skipped, still-running
+and missing/invalid samples are excluded. Earlier retries, pre-attempt queue
+time, later channels and the end-to-end request duration are not substituted.
 
 The API adds `stats.duration` with `sample_count`, `mean_ms`, `p50_ms`, `p95_ms`
 and `last_ms`. As with existing timing statistics, quantiles merge histogram
 populations before taking bucket upper bounds, not averages of quantiles. The
 finite buckets end at 1,200,000 ms; a quantile in the overflow bucket is null.
-No samples show **未记录**; partial samples remain labelled in the tooltip.
+Rows with zero successful attempts show **无成功样本**. Missing timing data
+shows **未记录**, and partial sample coverage is labelled in the tooltip.
 Source, calling key, provider, requested/upstream model, endpoint, stream and
-time-range filters retain the existing analytics scope.
+time-range filters retain the existing analytics scope. Outcome is retained as
+a rollup dimension, so reads select successful outcomes from live and retained
+rollups. The change takes effect for existing duration samples on deployment.
 
 ## Additive deployment and retained history
 

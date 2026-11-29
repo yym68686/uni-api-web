@@ -11,7 +11,7 @@ import (
 )
 
 func TestChannelTotalTimeUsesScopedAttemptDurations(t *testing.T) {
-	for _, age := range []time.Duration{2 * time.Minute, 72 * time.Hour} {
+	for _, age := range []time.Duration{2 * time.Minute, 2 * time.Hour, 72 * time.Hour} {
 		t.Run(age.String(), func(t *testing.T) {
 			e := stateTestEngine(t)
 			ctx := context.Background()
@@ -36,6 +36,9 @@ func TestChannelTotalTimeUsesScopedAttemptDurations(t *testing.T) {
 			f.EventID, f.Outcome, f.DurationMS = "skipped", "skipped", &high
 			facts = append(facts, f)
 			f.EventID, f.Outcome, f.DurationMS = "missing-clock", "success", nil
+			facts = append(facts, f)
+			f = base
+			f.EventID, f.Provider, f.Outcome, f.DurationMS = "failure-only", "failure-only", "failed", &high
 			facts = append(facts, f)
 			for _, dimension := range []string{"source", "key", "provider", "model", "upstream", "endpoint", "stream"} {
 				f = base
@@ -71,17 +74,18 @@ func TestChannelTotalTimeUsesScopedAttemptDurations(t *testing.T) {
 					t.Fatal(result, err)
 				}
 				got := result.Data[0].Stats["duration"].(map[string]any)
-				if got["sample_count"] != int64(4) || got["p50_ms"] != 3000.0 || got["p95_ms"] != 10000.0 || got["mean_ms"] != 4500.0 || *got["last_ms"].(*float64) != 9000 {
+				if got["sample_count"] != int64(1) || got["p50_ms"] != 1000.0 || got["p95_ms"] != 1000.0 || got["mean_ms"] != 1000.0 || *got["last_ms"].(*float64) != 1000 {
 					t.Fatalf("%s duration mixed populations or quantiles: %#v", window, got)
 				}
-				if result.Data[0].Stats["started"] != int64(5) {
-					t.Fatal("missing duration changed attempt counts", result.Data[0].Stats)
+				stats := result.Data[0].Stats
+				if stats["started"] != int64(5) || stats["success_rate_denominator"] != int64(3) || stats["success_rate"] != 2.0/3 {
+					t.Fatal("duration eligibility changed attempt counts", stats)
 				}
 			}
 			if age < time.Hour {
 				filter.Range = "15m"
 				result, err := e.Query(ctx, filter)
-				if err != nil || result.Data[0].Stats["duration"].(map[string]any)["sample_count"] != int64(4) {
+				if err != nil || result.Data[0].Stats["duration"].(map[string]any)["sample_count"] != int64(1) {
 					t.Fatal(result, err)
 				}
 			}
@@ -93,8 +97,18 @@ func TestChannelTotalTimeUsesScopedAttemptDurations(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := merged.Data[0].Stats["duration"].(map[string]any)
-			if got["sample_count"] != int64(6) || got["p50_ms"] != 5000.0 || got["p95_ms"] != 1200000.0 {
+			if got["sample_count"] != int64(3) || got["mean_ms"] != 2000998.0/3 || got["p50_ms"] != 1200000.0 || got["p95_ms"] != 1200000.0 {
 				t.Fatal("merged quantiles averaged separate populations", got)
+			}
+			filter.Provider = "failure-only"
+			failed, err := e.Query(ctx, filter)
+			if err != nil || len(failed.Data) != 1 {
+				t.Fatal(failed, err)
+			}
+			stats := failed.Data[0].Stats
+			got = stats["duration"].(map[string]any)
+			if stats["success_rate"] != 0.0 || got["sample_count"] != int64(0) || got["p50_ms"] != nil || got["p95_ms"] != nil || got["mean_ms"] != nil || got["last_ms"] != (*float64)(nil) {
+				t.Fatalf("failure-only channels must have no duration measurements: %#v", got)
 			}
 		})
 	}

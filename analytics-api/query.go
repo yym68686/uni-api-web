@@ -46,13 +46,8 @@ type Summary struct {
 	CreatedSum, TextSum       float64          `json:"-"`
 	LastCreated, LastText     *float64         `json:"-"`
 	LastCreatedMS, LastTextMS int64            `json:"-"`
-	DurationBins              []int64          `json:"-"`
-	DurationCount             int64            `json:"-"`
-	DurationSum               float64          `json:"-"`
-	LastDuration              *float64         `json:"-"`
-	LastDurationMS            int64            `json:"-"`
 
-	SuccessCreated, FailedCreated, SuccessText timingSamples `json:"-"`
+	SuccessCreated, FailedCreated, SuccessText, SuccessDuration timingSamples `json:"-"`
 }
 
 // The rollup rows already retain kind and normalized outcome. Partition the
@@ -120,8 +115,6 @@ func (s *Summary) merge(x Summary) {
 	s.TextCount += x.TextCount
 	s.CreatedSum += x.CreatedSum
 	s.TextSum += x.TextSum
-	s.DurationCount += x.DurationCount
-	s.DurationSum += x.DurationSum
 	mergeBins := func(dst *[]int64, src []int64) {
 		if len(*dst) == 0 {
 			*dst = make([]int64, len(histogramBounds))
@@ -136,14 +129,10 @@ func (s *Summary) merge(x Summary) {
 	mergeBins(&s.DispatchBins, x.DispatchBins)
 	mergeBins(&s.CreatedBins, x.CreatedBins)
 	mergeBins(&s.TextBins, x.TextBins)
-	mergeBins(&s.DurationBins, x.DurationBins)
 	s.SuccessCreated.merge(x.SuccessCreated)
 	s.FailedCreated.merge(x.FailedCreated)
 	s.SuccessText.merge(x.SuccessText)
-	if x.LastDuration != nil && (x.LastDurationMS > s.LastDurationMS || (x.LastDurationMS == s.LastDurationMS && (s.LastDuration == nil || *x.LastDuration > *s.LastDuration))) {
-		s.LastDuration = x.LastDuration
-		s.LastDurationMS = x.LastDurationMS
-	}
+	s.SuccessDuration.merge(x.SuccessDuration)
 	if x.LastCreated != nil && x.LastCreatedMS > s.LastCreatedMS {
 		s.LastCreated = x.LastCreated
 		s.LastCreatedMS = x.LastCreatedMS
@@ -210,7 +199,7 @@ func (s Summary) JSON() map[string]any {
 	out["first_text"] = distribution(s.TextBins, s.TextCount, s.TextSum, s.LastText)
 	out["successful_first_text"] = s.SuccessText.distribution()
 	out["request_to_dispatch"] = distribution(s.DispatchBins, s.DispatchCount, s.DispatchSum, s.LastDispatch)
-	out["duration"] = distribution(s.DurationBins, s.DurationCount, s.DurationSum, s.LastDuration)
+	out["duration"] = s.SuccessDuration.distribution()
 	out["last_success_at"] = nil
 	out["inflight"] = nil
 	out["client_cancelled"] = s.Cancelled
@@ -382,14 +371,14 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 		var n int64
 		var longInput, longOutput, longCacheRead, longCacheWrite, longCacheWrite1h int64
 		var s Summary
-		if err = rows.Scan(&sourceID, &kind, &provider, &model, &upstream, &endpoint, &stream, &outcome, &n, &s.Input, &s.Output, &s.CacheRead, &s.CacheWrite, &s.CacheWrite1h, &s.UsageSamples, &s.CacheSamples, &s.ActualUSD, &s.ActualSamples, &firstValue, &dispatchValue, &s.FirstCount, &s.DispatchCount, &s.FirstSum, &s.DispatchSum, &s.LastMS, &s.LastFirst, &s.LastDispatch, &createdValue, &s.CreatedCount, &s.CreatedSum, &s.LastCreated, &textValue, &s.TextCount, &s.TextSum, &s.LastText, &s.LastCreatedMS, &s.LastTextMS, &s.DurationCount, &s.DurationSum, &durationValue, &s.LastDuration, &s.LastDurationMS, &longInput, &longOutput, &longCacheRead, &longCacheWrite, &longCacheWrite1h); err != nil {
+		var duration timingSamples
+		if err = rows.Scan(&sourceID, &kind, &provider, &model, &upstream, &endpoint, &stream, &outcome, &n, &s.Input, &s.Output, &s.CacheRead, &s.CacheWrite, &s.CacheWrite1h, &s.UsageSamples, &s.CacheSamples, &s.ActualUSD, &s.ActualSamples, &firstValue, &dispatchValue, &s.FirstCount, &s.DispatchCount, &s.FirstSum, &s.DispatchSum, &s.LastMS, &s.LastFirst, &s.LastDispatch, &createdValue, &s.CreatedCount, &s.CreatedSum, &s.LastCreated, &textValue, &s.TextCount, &s.TextSum, &s.LastText, &s.LastCreatedMS, &s.LastTextMS, &duration.n, &duration.sum, &durationValue, &duration.last, &duration.lastAt, &longInput, &longOutput, &longCacheRead, &longCacheWrite, &longCacheWrite1h); err != nil {
 			return QueryResult{}, err
 		}
 		s.FirstBins = histogramValues(firstValue)
 		s.DispatchBins = histogramValues(dispatchValue)
 		s.CreatedBins = histogramValues(createdValue)
 		s.TextBins = histogramValues(textValue)
-		s.DurationBins = histogramValues(durationValue)
 		if _, p := lookupUsagePrice(priceMap, model, upstream); p.Verified && s.UsageSamples > 0 {
 			ordinary := max(0, s.Input-s.CacheRead-s.CacheWrite)
 			write5 := max(0, s.CacheWrite-s.CacheWrite1h)
@@ -450,6 +439,8 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 				s.Success = n
 				s.SuccessCreated = created
 				s.SuccessText = timingSamples{bins: s.TextBins, n: s.TextCount, sum: s.TextSum, last: s.LastText, lastAt: s.LastTextMS}
+				duration.bins = histogramValues(durationValue)
+				s.SuccessDuration = duration
 			case "skipped":
 				s.Skipped = n
 			case "cancelled", "client_cancelled", "hedge_cancelled":
