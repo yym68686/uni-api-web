@@ -240,9 +240,9 @@ it("validates and saves Codex context by model while preserving other base value
   expect(window).toHaveValue("250000");
   await user.selectOptions(model, neon);
   await user.click(screen.getByRole("button", { name: "校验与预览" }));
+  await user.click(await screen.findByRole("button", { name: "查看校验结果" }));
   const save = screen.getByRole("button", { name: "保存并应用" });
   await waitFor(() => expect(save).toBeEnabled());
-  await user.click(screen.getByRole("button", { name: "查看校验结果" }));
   expect(
     screen.getByRole("heading", { name: "校验与影响范围" }).closest("section"),
   ).toHaveFocus();
