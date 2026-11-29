@@ -104,6 +104,7 @@ func subPlanRateLimit(err error) bool {
 func subTestKeyFailureSummary(failures map[string]int) string {
 	parts := []string{}
 	for _, item := range []struct{ kind, label string }{
+		{"token_capacity", "等待令牌名额"},
 		{"create_failed", "创建测试 key 失败"},
 		{"quota_update_failed", "测试 key 额度更新未完成"},
 		{"quota_exhausted", "测试 key 额度耗尽"},

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
@@ -298,6 +299,12 @@ func (s *Service) newAPIEnsureKey(ctx context.Context, account, base, name strin
 	if err := s.control.db.QueryRowContext(ctx, `SELECT remote_key FROM console_site_groups WHERE account_id=$1 AND id=$2`, account, group).Scan(&remote); err != nil {
 		return subRemoteKey{}, errors.New("分组不存在")
 	}
+	auth, _, err := s.newAPIAuthAt(ctx, account, base)
+	if err != nil {
+		return subRemoteKey{}, err
+	}
+	var used int
+	var listedIDs map[int64]bool
 	find := func(readCtx context.Context) (newAPIToken, error) {
 		// A prefix match can be a different group's key (e.g. -4 vs -42).
 		// Decide existence and uniqueness from a complete metadata inventory
@@ -306,13 +313,16 @@ func (s *Service) newAPIEnsureKey(ctx context.Context, account, base, name strin
 		if err != nil {
 			return newAPIToken{}, err
 		}
+		used = len(tokens)
+		listedIDs = make(map[int64]bool, len(tokens))
 		var found newAPIToken
 		for _, token := range tokens {
+			listedIDs[token.ID] = true
 			if token.Name != name {
 				continue
 			}
-			if found.ID != 0 || (token.Group != "" && token.Group != remote) {
-				return newAPIToken{}, errors.New("同名专用 key 的分组不匹配或重复，请在原站核对")
+			if found.ID != 0 || (token.Group != "" && token.Group != remote) || (token.UserID != 0 && token.UserID != auth.UserID) {
+				return newAPIToken{}, errors.New("同名专用 key 的账号或分组不匹配，或存在重复，请在原站核对")
 			}
 			found = token
 		}
@@ -345,25 +355,61 @@ func (s *Service) newAPIEnsureKey(ctx context.Context, account, base, name strin
 		return readKey(token)
 	}
 
-	// A prior attempt needs only verification, not a new write reservation.
-	// The INSERT in newAPICreateOwnedKey still fences simultaneous attempts.
 	var acknowledged bool
-	err := s.control.db.QueryRowContext(ctx, `SELECT acknowledged_at IS NOT NULL AND acknowledged_base=$3
- FROM console_site_key_creates WHERE account_id=$1 AND name=$2`, account, name, base).Scan(&acknowledged)
-	if err == nil {
+	var previousID int64
+	err = s.control.db.QueryRowContext(ctx, `SELECT c.acknowledged_at IS NOT NULL AND c.acknowledged_base=$3,
+ COALESCE((SELECT t.routing_key_id FROM console_sub_targets t WHERE t.account_id=$1 AND t.group_id=$4),0)
+ FROM console_site_key_creates c WHERE c.account_id=$1 AND c.name=$2`, account, name, base, group).Scan(&acknowledged, &previousID)
+	job, _ := ctx.Value(newAPIKeyJobContext{}).(string)
+	replacingRemoved := err == nil && routing && acknowledged && previousID > 0 && !listedIDs[previousID] && job != ""
+	if err == nil && !replacingRemoved {
 		return subRemoteKey{}, newAPIDedicatedKeyPending(routing, acknowledged, errNewAPIKeyCreatePending)
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return subRemoteKey{}, err
 	}
-	// Refresh/validate before mutation; never retry a POST on authentication or
-	// network uncertainty. Persist intent first, so crashes cannot duplicate keys.
 	var profile newAPIUser
 	if err := s.newAPICall(ctx, account, base, "GET", "/api/user/self", nil, &profile); err != nil {
 		return subRemoteKey{}, err
 	}
-	job, _ := ctx.Value(newAPIKeyJobContext{}).(string)
-	err = s.newAPICreateWithReclaim(ctx, account, base, job, name, remote)
+	if profile.ID <= 0 || profile.ID != auth.UserID {
+		return subRemoteKey{}, errors.New("站点会话身份变化，无法创建专用 key")
+	}
+	if replacingRemoved {
+		err := s.newAPICall(ctx, account, base, "GET", fmt.Sprintf("/api/token/%d", previousID), nil, nil)
+		var remote *subRemoteError
+		if !errors.As(err, &remote) || remote.upstreamHTTPStatus != http.StatusNotFound {
+			return subRemoteKey{}, newAPIDedicatedKeyPending(true, true, errNewAPIKeyCreatePending)
+		}
+		res, err := s.control.db.ExecContext(ctx, `WITH claimed AS MATERIALIZED (
+ SELECT id FROM console_sub_accounts WHERE id=$1 AND base=$3 AND job_id=$4 AND state='running'
+ AND lease_until>clock_timestamp() FOR UPDATE), removed AS (
+ DELETE FROM console_site_key_creates c USING claimed a,console_sub_targets t
+ WHERE c.account_id=a.id AND c.name=$2 AND c.acknowledged_base=$3 AND c.acknowledged_at IS NOT NULL
+ AND t.account_id=a.id AND t.group_id=$5 AND t.routing_key_id=$6 RETURNING c.account_id)
+ UPDATE console_sub_targets t SET routing_key_id=0,encrypted_routing_key=''
+ FROM removed r WHERE t.account_id=r.account_id AND t.group_id=$5 AND t.routing_key_id=$6`, account, name, base, job, group, previousID)
+		if err != nil {
+			return subRemoteKey{}, err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return subRemoteKey{}, newAPIDedicatedKeyPending(true, false, errNewAPIKeyCreatePending)
+		}
+	}
+	if !routing {
+		capacity, capacityErr := s.readNewAPITokenCapacity(ctx, account, base, auth.UserID)
+		if capacityErr != nil {
+			return subRemoteKey{}, capacityErr
+		}
+		if blocked := capacity.detectionBlock(used); blocked != nil {
+			return subRemoteKey{}, blocked
+		}
+	}
+	err = s.newAPICreateOwnedKey(ctx, account, base, job, name, remote)
+	s.rememberNewAPITokenCapacity(ctx, account, base, auth.UserID, used, err)
+	if routing && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+		return subRemoteKey{}, newAPIDedicatedKeyPending(true, false, err)
+	}
 	if err != nil && !errors.Is(err, errNewAPIKeyCreateUnconfirmed) && !errors.Is(err, errNewAPIKeyCreatePending) {
 		// Confirmed rejections (including limits) should keep their own error.
 		return subRemoteKey{}, err
@@ -397,11 +443,7 @@ func (s *Service) newAPIEnsureKey(ctx context.Context, account, base, name strin
 	}
 	if inventoryErr != nil {
 		if routing {
-			state := "专用业务 key 的创建结果尚未确认"
-			if acknowledged {
-				state = "站点已确认创建专用业务 key"
-			}
-			return subRemoteKey{}, fmt.Errorf("%s，但核对令牌列表失败：%w；重新提交会先核对，不会重复创建", state, inventoryErr)
+			return subRemoteKey{}, newAPIDedicatedKeyPending(true, acknowledged, inventoryErr)
 		}
 		return subRemoteKey{}, inventoryErr
 	}

@@ -3,9 +3,11 @@ import { rememberManagementReadTrace } from "./managementReadTrace";
 import type { Connection } from "./types";
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  code?: string;
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 export class AnalyticsInitializingError extends ApiError {
@@ -201,7 +203,17 @@ export async function controlRequest<T>(path:string,init:RequestInit={}, { backg
  phase="response_status";
  status=response.status;
  responseReceived();
- if(!response.ok){const message=await response.text();throw new ApiError(message||`HTTP ${response.status}`,response.status)}
+ if(!response.ok){
+   const message=await response.text();
+   if(response.headers.get("Content-Type")?.startsWith("application/json")) {
+     let error: unknown;
+     try { error = JSON.parse(message); } catch { error = null; }
+     if (error && typeof error === "object" && "message" in error && typeof error.message === "string") {
+       throw new ApiError(error.message,response.status,"code" in error && typeof error.code === "string" ? error.code : undefined);
+     }
+   }
+   throw new ApiError(message||`HTTP ${response.status}`,response.status);
+ }
  const impact = read || (localCheckRefresh && method === "POST" && /^\/v1\/(?:channel-management\/checks|sub2api\/(?:checks|quality-checks|compaction-checks|tool-use-checks))$/.test(path))
    ? "none" : managementWriteImpact(path, method, backgroundChannelAdd);
  if(impact !== "none" && typeof window !== "undefined") {

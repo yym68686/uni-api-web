@@ -9,7 +9,7 @@ export function probeHasWarning(probe?: Probe): boolean {
 
 // Selectable warnings require an explicit user choice when creating routes.
 export function modelIsDefaultSelected(check?: SubModelCheck): boolean {
-  return check?.state === "done" && check.result?.availability.status === "success" && !probeHasWarning(check.result.availability);
+  return check?.result?.availability.status === "success" && !probeHasWarning(check.result.availability);
 }
 
 // Each result belongs to one model. Only Astra had a legacy group-level result;
@@ -32,7 +32,7 @@ export function modelChecks(target: SubTarget): SubModelCheck[] {
 export function availableModelChecks(target: SubTarget): SubModelCheck[] {
   return modelChecks(target).filter(
     (check) =>
-      check.state === "done" && check.result?.availability.status === "success",
+      check.result?.availability.status === "success",
   );
 }
 

@@ -29,8 +29,12 @@ export function SiteAccountSettings({
   const [section, setSection] = useState<"rate" | "recharge" | "probe">(initialSection);
   const [probeRPM, setProbeRPM] = useState(String(account.probe_limits?.rpm_limit ?? ""));
   const [probeConcurrency, setProbeConcurrency] = useState(String(account.probe_limits?.concurrency ?? ""));
-  const validLimit = (input: string, max: number) => input === "" || (Number.isInteger(Number(input)) && Number(input) >= 1 && Number(input) <= max);
-  const validProbe = validLimit(probeRPM,480) && validLimit(probeConcurrency,8);
+  const [tokenLimit, setTokenLimit] = useState(String(account.probe_limits?.token_limit ?? ""));
+  const [routingKeyReserve, setRoutingKeyReserve] = useState(String(account.probe_limits?.routing_key_reserve ?? ""));
+  const newAPI = account.provider_kind === "newapi";
+  const validLimit = (input: string, max: number, min = 1) => input === "" || (Number.isInteger(Number(input)) && Number(input) >= min && Number(input) <= max);
+  const validProbe = validLimit(probeRPM,480) && validLimit(probeConcurrency,8) &&
+    (!newAPI || (validLimit(tokenLimit,1000000) && validLimit(routingKeyReserve,1000000,0)));
   const coefficient = Number(value);
   const valid =
     value.trim() !== "" &&
@@ -51,7 +55,11 @@ export function SiteAccountSettings({
         `/v1/sub2api/accounts/${encodeURIComponent(account.id)}/${probe ? "probe-limits" : "settings"}`,
         {
           method: probe ? "PUT" : "PATCH",
-          body: JSON.stringify(probe ? {rpm_limit:probeRPM ? Number(probeRPM) : null, concurrency:probeConcurrency ? Number(probeConcurrency) : null} : { rate_coefficient: coefficient }),
+          body: JSON.stringify(probe ? {
+            rpm_limit: probeRPM ? Number(probeRPM) : null,
+            concurrency: probeConcurrency ? Number(probeConcurrency) : null,
+            ...(newAPI ? { token_limit: tokenLimit ? Number(tokenLimit) : null, routing_key_reserve: routingKeyReserve ? Number(routingKeyReserve) : null } : {}),
+          } : { rate_coefficient: coefficient }),
         },
       );
       saved();
@@ -115,7 +123,7 @@ export function SiteAccountSettings({
             </button>
             <button type="button" className="button small" aria-pressed={section === "probe"} disabled={dialogBusy}
               onClick={() => {setError("");setSection("probe");}}>
-              检测速率
+              {newAPI ? "检测限额" : "检测速率"}
             </button>
           </div>
           {section === "recharge" ? (
@@ -133,6 +141,16 @@ export function SiteAccountSettings({
                       <input type="number" min="1" max="8" step="1" value={probeConcurrency} disabled={busy}
                         placeholder="自动" onChange={e => setProbeConcurrency(e.target.value)} />
                     </label>
+                    {newAPI && <>
+                      <label className="dialog-field">站点令牌数量上限
+                        <input type="number" min="1" max="1000000" step="1" value={tokenLimit} disabled={busy}
+                          placeholder="从原站响应获取" onChange={e => setTokenLimit(e.target.value)} />
+                      </label>
+                      <label className="dialog-field">业务渠道预留名额
+                        <input type="number" min="0" max="1000000" step="1" value={routingKeyReserve} disabled={busy}
+                          placeholder="默认 2" onChange={e => setRoutingKeyReserve(e.target.value)} />
+                      </label>
+                    </>}
                   </div>
                 </> : <>
                   <label className="dialog-field">

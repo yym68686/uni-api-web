@@ -1363,6 +1363,8 @@ func (s *Service) subTestTargets(ctx context.Context, id, base, job string, qual
 					result = subRunProbes(probeCtx, clients[t.id], base, key, t.model)
 				}
 				cancel()
+				result.Availability.Text = strings.ReplaceAll(result.Availability.Text, key, "[redacted]")
+				result.Quality.Text = strings.ReplaceAll(result.Quality.Text, key, "[redacted]")
 				blocked := siteBlockedProbe(result)
 				if blocked != nil {
 					if blocked.pause != nil {
@@ -1380,8 +1382,6 @@ func (s *Service) subTestTargets(ctx context.Context, id, base, job string, qual
 						}
 					}
 				}
-				result.Availability.Text = strings.ReplaceAll(result.Availability.Text, key, "[redacted]")
-				result.Quality.Text = strings.ReplaceAll(result.Quality.Text, key, "[redacted]")
 				if t.model == checkModel {
 					verdict := result.Verdict
 					if result.Quality.Status == "skipped" {

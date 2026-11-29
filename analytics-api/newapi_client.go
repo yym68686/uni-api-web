@@ -132,8 +132,9 @@ func newAPIJSON(ctx context.Context, base, method, path string, auth *subAuth, b
 			// creation-intent cleanup, without claiming that the site sent 400.
 			remote.Status = http.StatusBadRequest
 		}
-		remote.tokenLimitReached = parsed == nil && remote.Status == http.StatusBadRequest &&
-			method == http.MethodPost && path == "/api/token/" && newAPITokenLimitRejected(envelope.Message)
+		if parsed == nil && remote.Status == http.StatusBadRequest && method == http.MethodPost && path == "/api/token/" {
+			remote.tokenLimit, remote.tokenLimitReached = newAPITokenLimitRejected(envelope.Message)
+		}
 		return remote
 	}
 	if parsed != nil || envelope.Success == nil {
@@ -163,16 +164,24 @@ func newAPIJSON(ctx context.Context, base, method, path string, auth *subAuth, b
 	return nil
 }
 
-var newAPITokenLimitMessage = regexp.MustCompile(`^Maximum number of tokens reached \((?:[0-9]{1,19}|\{\{max\}\})\)$`)
+var newAPITokenLimitMessage = regexp.MustCompile(`^Maximum number of tokens reached \(([0-9]{1,19}|\{\{max\}\})\)$`)
 
-func newAPITokenLimitRejected(message string) bool {
+func newAPITokenLimitRejected(message string) (int, bool) {
 	// New API can append an English translation after " / ". Never forward
 	// the original message or interpolate site-supplied content into our error.
 	_, english, bilingual := strings.Cut(message, " / ")
 	if bilingual {
 		message = english
 	}
-	return newAPITokenLimitMessage.MatchString(strings.TrimSpace(message))
+	match := newAPITokenLimitMessage.FindStringSubmatch(strings.TrimSpace(message))
+	if match == nil {
+		return 0, false
+	}
+	limit, err := strconv.Atoi(match[1])
+	if err != nil {
+		return 0, true
+	}
+	return limit, true
 }
 
 func newAPIUserMatches(input string, user newAPIUser) bool {

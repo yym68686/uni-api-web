@@ -197,14 +197,15 @@ it("shows all tested available models in the drawer and isolates same-name provi
     await detail.findByRole("region", { name: "可用模型" }),
   );
   await section.findByText("gpt-5.6-sol");
-  expect(section.getAllByRole("listitem")).toHaveLength(2);
+  expect(section.getAllByRole("listitem")).toHaveLength(3);
   expect(section.getByText("gpt-6-astra").closest("li")).toHaveTextContent(
     "已添加",
   );
   expect(section.getByText("gpt-5.6-sol").closest("li")).toHaveTextContent(
     "未添加",
   );
-  for (const model of ["gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"])
+  expect(section.getByText("gpt-5.6-luna").closest("li")).toHaveTextContent("未添加");
+  for (const model of ["gpt-5.6-terra", "gpt-5.5"])
     expect(section.queryByText(model)).not.toBeInTheDocument();
   await app.user.click(detail.getByRole("button", { name: "关闭详情" }));
   detail = await openDetail(app, 1);

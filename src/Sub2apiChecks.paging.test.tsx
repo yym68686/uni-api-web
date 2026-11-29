@@ -1513,7 +1513,7 @@ it("updates selected-model rows independently during a mixed batch larger than t
 // to finish the entire interaction.
 }, 20_000);
 
-it.each(["success","conflict","unknown"])("closes the page-two import immediately and preserves other actions (%s)",async outcome=>{
+it.each(["success","conflict","unknown","capacity"])("closes the page-two import immediately and preserves other actions (%s)",async outcome=>{
  const patience={timeout:7000};
  const probe={status:"success",text:"fixture",ttft_ms:1,duration_ms:2,protocol:"responses" as const};
  const result={model:"gpt-5.5",checked_at:1,availability:probe,quality:probe,verdict:"not_applicable"};
@@ -1567,7 +1567,7 @@ it.each(["success","conflict","unknown"])("closes the page-two import immediatel
  expect(bindingReads).toBe(1);
  expect(source).toHaveValue("fixture");
  await waitFor(()=>expect(d.getByLabelText("添加到 API key")).toHaveValue("fixture-key"),patience);
- if(outcome==="conflict") await user.selectOptions(d.getByLabelText("添加到 API key"),"second-key");
+ if(outcome!=="success") await user.selectOptions(d.getByLabelText("添加到 API key"),"second-key");
  await waitFor(()=>expect(d.getByRole("button",{name:"添加到渠道"})).toBeEnabled(),patience);
  await user.click(d.getByRole("button",{name:"添加到渠道"}));
  await waitFor(()=>expect(posts).toBe(1));
@@ -1582,20 +1582,23 @@ it.each(["success","conflict","unknown"])("closes the page-two import immediatel
  const otherDialog=await screen.findByRole("dialog",{name:"添加到渠道"},patience);
  await user.click(within(otherDialog).getByRole("button",{name:"关闭添加渠道"}));
  if(outcome!=="success"){
-  await act(async()=>finishPost(new Response("渠道状态已变化",{status:outcome==="conflict"?409:502})));
+  await act(async()=>finishPost(outcome==="capacity"
+   ? Response.json({code:"site_token_capacity",message:"原站令牌已满"}, {status:409})
+   : new Response("渠道状态已变化",{status:outcome==="conflict"?409:502})));
   expect(screen.queryByRole("dialog",{name:"添加到渠道"})).not.toBeInTheDocument();
   expect(otherAdd).toBeEnabled();
   await user.click(await screen.findByRole("button",{name:"查看回执"},patience));
   const receipt=within(screen.getByRole("dialog",{name:"渠道添加回执"}));
-  expect(receipt.getByText(outcome==="conflict"?/添加失败：渠道状态已变化/:/添加结果未确认：渠道状态已变化/)).toBeVisible();
-  expect(receipt.getByText(/操作编号/)).toBeVisible();
-  if(outcome==="conflict"){
-   await user.click(screen.getByRole("button",{name:"恢复添加配置"}));
-   const restored=within(await screen.findByRole("dialog",{name:"添加到渠道"},patience));
-   expect(restored.getByLabelText("添加到 uni-api 来源")).toHaveValue("fixture");
-   await waitFor(()=>expect(restored.getByLabelText("添加到 API key")).toHaveValue("second-key"),patience);
-   expect(restored.getByRole("checkbox",{name:"gpt-5.5"})).toBeChecked();
-  }else expect(screen.queryByRole("button",{name:"恢复添加配置"})).not.toBeInTheDocument();
+  expect(receipt.getByText(outcome==="capacity" ? /原站令牌已满/ : outcome==="conflict"?/添加失败：渠道状态已变化/:/添加结果未确认：渠道状态已变化/)).toBeVisible();
+  if(outcome==="capacity"){
+   expect(screen.getByText(/等待令牌名额/)).toBeInTheDocument();
+   expect(receipt.getByRole("link",{name:"前往原站令牌管理"})).toHaveAttribute("href",expect.stringMatching(/\/console\/token$/));
+  }else expect(receipt.getByText(/操作编号/)).toBeVisible();
+  await user.click(screen.getByRole("button",{name:outcome==="conflict"?"恢复添加配置":"重新核对并继续"}));
+  const restored=within(await screen.findByRole("dialog",{name:"添加到渠道"},patience));
+  expect(restored.getByLabelText("添加到 uni-api 来源")).toHaveValue("fixture");
+  await waitFor(()=>expect(restored.getByLabelText("添加到 API key")).toHaveValue("second-key"),patience);
+  expect(restored.getByRole("checkbox",{name:"gpt-5.5"})).toBeChecked();
   expect(posts).toBe(1);
   return;
  }

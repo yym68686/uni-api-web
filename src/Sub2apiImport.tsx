@@ -1301,7 +1301,9 @@ function Sub2apiImportForm({
                                 : undefined
                             }
                           >
-                            {importModelLabel(check)}
+                            {available.includes(model)
+                              ? importModelLabel({ ...check, state: "done" })
+                              : importModelLabel(check)}
                           </small>
                         )}
                       </>

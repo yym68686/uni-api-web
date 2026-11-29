@@ -58,18 +58,18 @@ func (s *Service) subSyncNewAPIKeys(ctx context.Context, account, base, job stri
 	if err != nil {
 		return err
 	}
-	read := func() (map[string][]newAPIToken, error) {
-		tokens, e := s.newAPIListTokens(ctx, account, base)
+	read := func() (map[string][]newAPIToken, int, error) {
+		tokens, e := s.newAPIReadTokenInventory(ctx, account, base, true)
 		if e != nil {
-			return nil, e
+			return nil, 0, e
 		}
 		byName := map[string][]newAPIToken{}
 		for _, token := range tokens {
 			byName[token.Name] = append(byName[token.Name], token)
 		}
-		return byName, nil
+		return byName, len(tokens), nil
 	}
-	tokens, err := read()
+	tokens, used, err := read()
 	if err != nil {
 		return err
 	}
@@ -132,23 +132,35 @@ func (s *Service) subSyncNewAPIKeys(ctx context.Context, account, base, job stri
 		if profile.ID != auth.UserID {
 			return errors.New("站点会话身份变化，无法创建测试密钥")
 		}
+		capacity, err := s.readNewAPITokenCapacity(ctx, account, base, auth.UserID)
+		if err != nil {
+			return err
+		}
 		var capacityRejection error
+		attempted := false
 		for _, g := range missing {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			name := subKeyName(account, g.group.ID)
-			e := capacityRejection
-			if e == nil {
-				e = s.newAPICreateWithReclaim(ctx, account, base, job, name, g.remote)
+			if capacityRejection == nil {
+				capacityRejection = capacity.detectionBlock(used)
 			}
+			if capacityRejection != nil {
+				rejections[g.group.ID] = capacityRejection
+				continue
+			}
+			e := s.newAPICreateOwnedKey(ctx, account, base, job, name, g.remote)
+			attempted = true
 			if createPause = syncRatePause(e, waitingKeyCreate); createPause != nil {
 				break
 			}
 			var remote *subRemoteError
 			if errors.As(e, &remote) && remote.Status >= 400 && remote.Status < 500 {
-				if remote.tokenLimitReached {
-					capacityRejection = e // Don't keep hitting the same confirmed capacity limit for every group.
+				if s.rememberNewAPITokenCapacity(ctx, account, base, auth.UserID, used, e) {
+					capacityRejection = errNewAPITestKeyCapacity
+					rejections[g.group.ID] = capacityRejection
+					continue
 				}
 				rejections[g.group.ID] = &subTestKeyError{"create_failed", "创建专用测试 key 失败：" + e.Error()}
 				if remote.Status == 401 || remote.Status == 403 {
@@ -156,11 +168,15 @@ func (s *Service) subSyncNewAPIKeys(ctx context.Context, account, base, job stri
 				}
 			} else if e != nil && !errors.Is(e, errNewAPIKeyCreatePending) && !errors.Is(e, errNewAPIKeyCreateUnconfirmed) {
 				return e
+			} else {
+				used++
 			}
 		}
-		tokens, err = read()
-		if err != nil {
-			return err
+		if attempted {
+			tokens, _, err = read()
+			if err != nil {
+				return err
+			}
 		}
 		for _, g := range missing {
 			found := tokens[subKeyName(account, g.group.ID)]

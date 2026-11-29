@@ -77,6 +77,7 @@ type subRemoteError struct {
 	// the effective status for callers; preserve the wire status separately.
 	upstreamHTTPStatus int
 	tokenLimitReached  bool
+	tokenLimit         int
 }
 
 const subSessionExpiredMessage = "站点保存的登录会话已失效，请重新登录站点后继续"

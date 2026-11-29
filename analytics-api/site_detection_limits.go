@@ -20,6 +20,8 @@ const newAPIBatchKeyPath = "/api/token/batch/keys"
 type subProbeLimits struct {
 	RPM                  *int   `json:"rpm_limit,omitempty"`
 	Concurrency          *int   `json:"concurrency,omitempty"`
+	TokenLimit           *int   `json:"token_limit,omitempty"`
+	RoutingKeyReserve    *int   `json:"routing_key_reserve,omitempty"`
 	DeclaredRPM          *int   `json:"declared_rpm,omitempty"`
 	DeclaredConcurrency  *int   `json:"declared_concurrency,omitempty"`
 	EffectiveRPM         int    `json:"effective_rpm,omitempty"`
@@ -440,6 +442,9 @@ func isSiteBlockedProbe(p subProbe) bool {
 }
 
 func siteBlockedProbe(result subResult) *subProbe {
+	if result.Availability.Status == "error" && result.Availability.HTTPStatus == 0 {
+		return &result.Availability
+	}
 	for _, p := range []subProbe{result.Availability, result.Quality} {
 		if isSiteBlockedProbe(p) {
 			return &p
@@ -455,11 +460,13 @@ func (s *Service) recordSiteBlockedModel(ctx context.Context, id, job string, gr
 		// cooldown). Do not attribute another item's upstream status to it.
 		state = "interrupted"
 	}
-	// If availability already ran, replaying the combined item would repeat
-	// a paid request. Keep it in receipts, and leave the prior outcome intact.
+	var evidence any
 	if result.Availability.Status == "success" {
 		result.Quality.ID, result.Quality.RequestIDs = "", nil
 		_ = s.subQueueUsage(ctx, id, group, keyID, &result)
+		evidence = mustJSON(map[string]any{
+			"model": model, "checked_at": result.CheckedAt, "availability": result.Availability,
+		})
 	} else if resumable && blocked.pause != nil {
 		state = "queued"
 	}
@@ -468,10 +475,11 @@ func (s *Service) recordSiteBlockedModel(ctx context.Context, id, job string, gr
 			return err
 		}
 	}
-	_, err := s.subProbeWrite(ctx, `UPDATE console_sub_models SET state=$5,message=$6
+	_, err := s.subProbeWrite(ctx, `UPDATE console_sub_models SET state=$5,message=$6,
+ result=CASE WHEN $7::jsonb IS NULL THEN result ELSE COALESCE(NULLIF(result,'null'::jsonb),'{}'::jsonb)||$7::jsonb END
  WHERE account_id=$1 AND group_id=$2 AND model=$3 AND state='running'
  AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$4 AND state='running'
- AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()))`, id, group, model, job, state, blocked.Message)
+ AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()))`, id, group, model, job, state, blocked.Message, evidence)
 	if err != nil {
 		return err
 	}

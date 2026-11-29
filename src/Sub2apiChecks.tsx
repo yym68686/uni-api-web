@@ -211,7 +211,7 @@ export interface SubAccount {
   sync_only?: boolean;
   sync_phase?: string;
   sync_retry_at?: number;
-  probe_limits?: {rpm_limit?: number; concurrency?: number; declared_rpm?: number; declared_concurrency?: number; effective_rpm?: number; effective_concurrency?: number; source?: string};
+  probe_limits?: {rpm_limit?: number; concurrency?: number; token_limit?: number; routing_key_reserve?: number; declared_rpm?: number; declared_concurrency?: number; effective_rpm?: number; effective_concurrency?: number; source?: string};
   progress?: SyncProgress;
   message: string;
   synced_at: number;
@@ -341,6 +341,10 @@ function GroupAvailability({ checks, scope, overview }: { checks: SubModelCheck[
     {counts.success}/{total} 可用
   </span>;
   return details ? <Tip text={details}>{summary}</Tip> : summary;
+}
+
+function waitingForTokenCapacity(target: SubTarget) {
+  return target.state === "error" && target.message?.startsWith("等待令牌名额：");
 }
 
 function ModelMatch({ check }: { check: SubModelCheck }) {
@@ -732,9 +736,11 @@ function ManagementChannelDrawer({
           </Dialog.Description>
           <FingerprintPanel onlySupported targets={fingerprintTargets(row, selected ? [selected.model] : supportedModels)} revisions={configured ? Object.fromEntries(channelMembers(configured).map(m => [JSON.stringify([m.source_id,m.provider]),m.probe_fingerprint || ""])) : undefined}/>
           <div className="detail-channel-actions">
-            <span className={`check-status ${target.state === "error" ? "fail" : "pass"}`}>
-              {target.state === "error" ? <X size={15} /> : <Check size={15} />}
-              {target.state === "error" ? "同步失败" : target.active ? "可检测" : "未激活"}
+            <span className={`check-status ${waitingForTokenCapacity(target) ? "inconclusive" : target.state === "error" ? "fail" : "pass"}`}>
+              {waitingForTokenCapacity(target) ? "等待令牌名额" : <>
+                {target.state === "error" ? <X size={15} /> : <Check size={15} />}
+                {target.state === "error" ? "同步失败" : target.active ? "可检测" : "未激活"}
+              </>}
             </span>
             <div className="sub-management-channel-actions">
               {!account.id && configuredMembers.map(member => (
@@ -876,7 +882,9 @@ type ChannelAddReceipt = {
   id: string;
   label: string;
   message: string;
-  state: "pending" | "success" | "error";
+  state: "pending" | "success" | "error" | "waiting";
+  waitFor?: "capacity" | "key";
+  verifyBeforeRetry?: boolean;
   action?: "save";
   recovery?: { site: SiteImportDialog } | { configured: ConfiguredImportDialog };
 };
@@ -1037,10 +1045,13 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
   // navigation. They contain identifiers only, never credentials.
   const receiptKey = ["channel-add-receipts", user];
   const { data: addReceipts = noAddReceipts } = useQuery<ChannelAddReceipt[]>({
-    queryKey: receiptKey, queryFn: async () => noAddReceipts, enabled: false,
+    queryKey: receiptKey, queryFn: async () => noAddReceipts, enabled: false, gcTime: Infinity,
   });
   const [receiptDetails, setReceiptDetails] = useState<string | null>(null);
-  const activeReceipt = addReceipts.find(receipt => receipt.id === receiptDetails && receipt.state === "error");
+  const activeReceipt = addReceipts.find(receipt => receipt.id === receiptDetails && (receipt.state === "error" || receipt.state === "waiting"));
+  const receiptSite = activeReceipt?.recovery && "site" in activeReceipt.recovery ? activeReceipt.recovery.site.account.base : "";
+  const tokenDirectory = activeReceipt?.waitFor === "capacity" && /^https?:\/\//i.test(receiptSite)
+    ? receiptSite.replace(/\/+$/, "") + "/console/token" : "";
   const dismissReceipt = (id: string) => client.setQueryData<ChannelAddReceipt[]>(receiptKey, (previous = []) => previous.filter(item => item.id !== id));
   useEffect(() => {
     const ids = addReceipts.filter(receipt => receipt.state === "success").map(receipt => receipt.id);
@@ -1073,10 +1084,15 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
         report({ ...base, state: "success", message: result?.message || `渠道${verb}成功。` });
       } catch (error) {
         const message = error instanceof Error ? error.message : "未收到服务端回执。";
+        const waitFor = error instanceof ApiError && error.code === "site_token_capacity" ? "capacity"
+          : error instanceof ApiError && error.code === "site_route_key_pending" ? "key" : undefined;
         const rejected = error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
+        const verifyBeforeRetry = !rejected && request.path.startsWith("/v1/sub2api/");
         report({
-          ...base, state: "error", message: rejected ? `${verb}失败：${message}` : `${verb}结果未确认：${message} 请先核对接入状态。`,
-          recovery: rejected ? recovery({ ...request.draft, error: message }) : undefined,
+          ...base, waitFor, verifyBeforeRetry, state: waitFor ? "waiting" : "error",
+          message: waitFor ? message : rejected ? `${verb}失败：${message}` : `${verb}结果未确认：${message} 请先核对接入状态。`,
+          recovery: waitFor || verifyBeforeRetry ? recovery(request.draft)
+            : rejected ? recovery({ ...request.draft, error: message }) : undefined,
         });
       } finally {
         request.refresh();
@@ -1490,9 +1506,11 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
       {!!addReceipts.length && <aside className="channel-add-receipts" aria-label="渠道添加回执">
         {addReceipts.map(receipt => <div key={receipt.id} className="channel-add-receipt">
           <span role={receipt.state === "error" ? "alert" : "status"}>
-            <strong>{receipt.label}</strong> · {receipt.state === "error" ? "请核对添加回执" : receipt.message}
+            <strong>{receipt.label}</strong> · {receipt.state === "waiting"
+              ? receipt.waitFor === "capacity" ? "等待令牌名额" : "等待确认业务 key"
+              : receipt.state === "error" ? "请核对添加回执" : receipt.message}
           </span>
-          {receipt.state === "error" && <button type="button" className="button small" onClick={() => setReceiptDetails(receipt.id)}>查看回执</button>}
+          {(receipt.state === "error" || receipt.state === "waiting") && <button type="button" className="button small" onClick={() => setReceiptDetails(receipt.id)}>查看回执</button>}
           {receipt.state !== "pending" && <button type="button" className="icon-button" aria-label={`关闭 ${receipt.label} 的添加回执`} onClick={() => dismissReceipt(receipt.id)}><X /></button>}
         </div>)}
       </aside>}
@@ -1501,7 +1519,8 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
           <CompactDialogHeader context={activeReceipt.label}>渠道添加回执</CompactDialogHeader>
           <div className="compact-dialog-scroll receipt-diagnostic">
             <Dialog.Description>{activeReceipt.message}</Dialog.Description>
-            <small>操作编号：{activeReceipt.id}</small>
+            {tokenDirectory && <a href={tokenDirectory} target="_blank" rel="noopener noreferrer">前往原站令牌管理</a>}
+            {activeReceipt.state === "error" && <small>操作编号：{activeReceipt.id}</small>}
           </div>
           <div className="compact-dialog-footer">
             {activeReceipt.recovery && <button type="button" className="button" onClick={() => {
@@ -1509,7 +1528,8 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
               setReceiptDetails(null);
               if ("site" in recovery) setImporting(recovery.site);
               else setConfiguredDialog(recovery.configured);
-            }}>{activeReceipt.action === "save" ? "恢复编辑草稿" : "恢复添加配置"}</button>}
+            }}>{activeReceipt.state === "waiting" || activeReceipt.verifyBeforeRetry ? "重新核对并继续"
+              : activeReceipt.action === "save" ? "恢复编辑草稿" : "恢复添加配置"}</button>}
             <Dialog.Close className="button">关闭回执</Dialog.Close>
           </div>
         </Dialog.Content></Dialog.Portal>
@@ -2222,6 +2242,8 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                               case "rate": return <BillingRate target={t} model={tableModel} configured={configured} compact />;
                               case "availability": return !(selected && pending(selected.state)) && (sendingModelCheck || verifyingModelCheck) ? (
                             <span className="check-status" role="status"><Spinner small />{sendingModelCheck ? "提交中" : "核对检测状态"}</span>
+                          ) : waitingForTokenCapacity(t) ? (
+                            <span className="check-status inconclusive" title={t.message}>等待令牌名额</span>
                           ) : t.state === "error" ? (
                             <span className="check-status error">同步失败</span>
                           ) : selected ? (

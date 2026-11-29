@@ -10,6 +10,9 @@ import (
 	"strings"
 )
 
+const siteModelAvailableSQL = `SELECT COALESCE(result->'availability'->>'status'='success',false)
+ FROM console_sub_models WHERE account_id=$1 AND group_id=$2 AND model=$3`
+
 // Retaining an exact saved public/upstream pair is not a new selection. Never
 // delete serving routes simply because a retest failed; aliases that change
 // their upstream or name still require successful evidence.
@@ -36,7 +39,7 @@ func (s *Service) validateSiteModelChanges(ctx context.Context, account string, 
 	unavailable := []string{}
 	for model := range newChannelModels(current, desired) {
 		var available bool
-		err := s.control.db.QueryRowContext(ctx, `SELECT state='done' AND result->'availability'->>'status'='success' FROM console_sub_models WHERE account_id=$1 AND group_id=$2 AND model=$3`, account, group, model).Scan(&available)
+		err := s.control.db.QueryRowContext(ctx, siteModelAvailableSQL, account, group, model).Scan(&available)
 		if err != nil || !available {
 			unavailable = append(unavailable, model)
 		}
@@ -191,12 +194,11 @@ func (s *Service) validateConfiguredModelChanges(ctx context.Context, src contro
 			var all, failed modelEvidence
 			allPass := true
 			for i, g := range groups {
-				var state string
 				var raw []byte
-				e := s.control.db.QueryRowContext(ctx, `SELECT state,result FROM console_sub_models WHERE account_id=$1 AND group_id=$2 AND model=$3`, g.account, g.id, model).Scan(&state, &raw)
+				e := s.control.db.QueryRowContext(ctx, `SELECT result FROM console_sub_models WHERE account_id=$1 AND group_id=$2 AND model=$3`, g.account, g.id, model).Scan(&raw)
 				var result *subResult
 				_ = json.Unmarshal(raw, &result)
-				v := modelEvidence{state, result}
+				v := modelEvidence{"done", result}
 				if e != nil || !v.available() {
 					if allPass {
 						failed = v

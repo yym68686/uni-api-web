@@ -284,12 +284,6 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "来源尚不支持仅 Ultrafast 压缩，请更新 uni-api", http.StatusConflict)
 		return
 	}
-	protocols, protocolErr := s.importProtocols(ctx, in.AccountID, in.GroupID, importUpstreamModels(in.Models, in.ModelMappings), in.Protocols)
-	if protocolErr != nil {
-		http.Error(w, protocolErr.Error(), 400)
-		return
-	}
-	in.Protocols = protocols
 	// Claim account to serialize refresh-token rotation, key creation and stop.
 	job := randomID()
 	var base, auth, providerKind string
@@ -320,22 +314,32 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 	}()
 	var active bool
 	var storedKey string
-	var testKey int64
-	err = s.control.db.QueryRowContext(ctx, `SELECT active,encrypted_routing_key,remote_key_id FROM console_sub_targets WHERE account_id=$1 AND group_id=$2`, in.AccountID, in.GroupID).Scan(&active, &storedKey, &testKey)
+	var testKey, storedRouteID int64
+	err = s.control.db.QueryRowContext(ctx, `SELECT active,encrypted_routing_key,remote_key_id,routing_key_id FROM console_sub_targets WHERE account_id=$1 AND group_id=$2`, in.AccountID, in.GroupID).Scan(&active, &storedKey, &testKey, &storedRouteID)
 	if err != nil || !active {
 		http.Error(w, "分组不可用，请同步后重试", 400)
 		return
 	}
 	for _, model := range importUpstreamModels(in.Models, in.ModelMappings) {
 		var success bool
-		err = s.control.db.QueryRowContext(ctx, `SELECT state='done' AND result->'availability'->>'status'='success' FROM console_sub_models WHERE account_id=$1 AND group_id=$2 AND model=$3`, in.AccountID, in.GroupID, model).Scan(&success)
-		if err != nil || !success {
-			http.Error(w, "只能添加最近检测可用的模型，请重新检测", 400)
+		err = s.control.db.QueryRowContext(ctx, siteModelAvailableSQL, in.AccountID, in.GroupID, model).Scan(&success)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "模型检测结果暂时无法读取，请稍后重试", 503)
+			return
+		}
+		if !success {
+			http.Error(w, "所选模型需要该分组已有的可用检测结果", 400)
 			return
 		}
 	}
+	protocols, protocolErr := s.importProtocols(ctx, in.AccountID, in.GroupID, importUpstreamModels(in.Models, in.ModelMappings), in.Protocols)
+	if protocolErr != nil {
+		http.Error(w, protocolErr.Error(), 400)
+		return
+	}
+	in.Protocols = protocols
 	// A separate business key keeps production traffic and detection usage isolated.
-	call, groups, err := s.subPanel(context.WithValue(ctx, newAPIImportSourceContext{}, src.ID), in.AccountID, base, job, auth)
+	call, groups, err := s.subPanel(ctx, in.AccountID, base, job, auth)
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
@@ -358,15 +362,11 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 	ensureRouteKey := func() error {
 		return call("POST", "/api/v1/keys", map[string]any{"name": routeName, "group_id": in.GroupID}, &routeKey, "route-"+in.AccountID+"-"+strconv.FormatInt(in.GroupID, 10))
 	}
-	if storedKey != "" {
-		// Read the dedicated upstream record, so revoked/disabled keys cannot be silently imported.
-		var remoteID int64
-		s.control.db.QueryRowContext(ctx, `SELECT routing_key_id FROM console_sub_targets WHERE account_id=$1 AND group_id=$2`, in.AccountID, in.GroupID).Scan(&remoteID)
-		err = call("GET", "/api/v1/keys/"+strconv.FormatInt(remoteID, 10), nil, &routeKey, "")
-	} else if providerKind == "newapi" {
-		// New API's adapter atomically fences creation and looks up the exact
-		// business key first; a prefix search needlessly reveals sibling keys.
+	if providerKind == "newapi" {
 		err = ensureRouteKey()
+	} else if storedKey != "" {
+		// Read the dedicated upstream record, so revoked/disabled keys cannot be silently imported.
+		err = call("GET", "/api/v1/keys/"+strconv.FormatInt(storedRouteID, 10), nil, &routeKey, "")
 	} else {
 		progress := keyPageProgress{}
 		for page := 1; ; page++ {
@@ -396,6 +396,18 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
+		var remote *subRemoteError
+		var pending *newAPIRouteKeyPending
+		if errors.As(err, &remote) && remote.tokenLimitReached {
+			writeJSON(w, http.StatusConflict, map[string]string{
+				"code": "site_token_capacity", "message": "站点账号已达到令牌数量上限。请在原站释放名额或提高上限，再继续添加。",
+			})
+			return
+		}
+		if errors.As(err, &pending) {
+			writeJSON(w, http.StatusConflict, map[string]string{"code": "site_route_key_pending", "message": pending.Error()})
+			return
+		}
 		http.Error(w, err.Error(), 400)
 		return
 	}
