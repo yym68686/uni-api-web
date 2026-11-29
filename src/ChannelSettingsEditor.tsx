@@ -49,6 +49,7 @@ import { CodexContextSettings, type CodexContextDefaults } from "./CodexContextS
 type Document = Record<string, unknown>;
 const upstream400RetriesPath = "/preferences/unknown_upstream_400_retries";
 const codexContextPath = "/preferences/codex_model_context_overrides";
+const codexContextGroup = "Codex 默认上下文";
 type TierRoutingView = {
   scope: string;
   routing?: InstalledChannel["service_tier_routing"];
@@ -166,7 +167,7 @@ const categories: Record<string, typeof Settings2> = {
   密钥: KeyRound,
   并行请求: Layers,
   重试保护: ShieldCheck,
-  "Codex 默认上下文": Layers,
+  [codexContextGroup]: Layers,
   超时与冷却: Timer,
   请求规则: Filter,
   请求改写: Braces,
@@ -616,6 +617,7 @@ export function Editor({
   const [modelVisited, setModelVisited] = useState(!isGlobal && !!initialModelTab);
   const bodyRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLElement>(null);
+  const contextPreviewRef = useRef<HTMLElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -1498,7 +1500,9 @@ export function Editor({
             </details>
           )}
           {preview && (
-            <section className="settings-preview" ref={previewRef}>
+            <section className="settings-preview"
+              ref={tab === codexContextGroup ? contextPreviewRef : previewRef}
+              tabIndex={tab === codexContextGroup ? -1 : undefined}>
               <h4>校验与影响范围</h4>
               {preview.previews?.map((p) => (
                 <details key={p.provider} open>
@@ -1547,6 +1551,12 @@ export function Editor({
         </div>
       <div className="settings-feedback-slot">
         {error && <p role="alert" className="settings-feedback is-error">{error}</p>}
+        {tab === codexContextGroup && preview?.status === "validated" && (
+          <button type="button" className="button small" onClick={() => {
+            contextPreviewRef.current?.focus({ preventScroll: true });
+            contextPreviewRef.current?.scrollIntoView?.({ block: "nearest" });
+          }}>查看校验结果</button>
+        )}
         {operation && preview?.status !== "validated" && (
           <button className="button small" disabled={busy} onClick={() => void reconcile()}>核对操作状态</button>
         )}
