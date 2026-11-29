@@ -44,9 +44,11 @@ import { serviceTierFilterLabels, serviceTierName, serviceTiers, type ServiceTie
 import { siteTierStatus } from "./serviceTierTable";
 import type { InstalledChannel } from "./sub2apiImports";
 import { WorkbenchNotice } from "./Workbench";
+import { CodexContextSettings, type CodexContextDefaults } from "./CodexContextSettings";
 
 type Document = Record<string, unknown>;
 const upstream400RetriesPath = "/preferences/unknown_upstream_400_retries";
+const codexContextPath = "/preferences/codex_model_context_overrides";
 type TierRoutingView = {
   scope: string;
   routing?: InstalledChannel["service_tier_routing"];
@@ -73,6 +75,7 @@ interface SettingsView {
   api_key_id?: string;
   available_keys: { key_id: string; position: number }[];
   global_preferences: Document;
+  codex_model_context_defaults?: CodexContextDefaults;
   resolved_fields?: Record<
     string,
     {
@@ -124,6 +127,7 @@ const labels: Record<string, string> = {
   model_timeout: "模型超时（秒）",
   hedging: "Hedging 并行请求",
   unknown_upstream_400_retries: "所有上游400换渠道次数",
+  codex_model_context_overrides: "模型目录默认值",
   service_tier_routing: "Fast / Ultrafast 路由",
   timeout_policy: "条件超时策略",
   keepalive_interval: "心跳间隔（秒）",
@@ -162,6 +166,7 @@ const categories: Record<string, typeof Settings2> = {
   密钥: KeyRound,
   并行请求: Layers,
   重试保护: ShieldCheck,
+  "Codex 默认上下文": Layers,
   超时与冷却: Timer,
   请求规则: Filter,
   请求改写: Braces,
@@ -746,7 +751,7 @@ export function Editor({
     if (
       bodyRef.current?.querySelector('[aria-invalid="true"]')
     ) {
-      setError("请先修正无效的 JSON 字段");
+      setError("请先修正无效的设置字段");
       return;
     }
     setBusy(true);
@@ -885,6 +890,7 @@ export function Editor({
   const visibleFields = view.schema.fields.filter(
     (f) =>
       f.path !== "/model" &&
+      (f.path !== codexContextPath || (isGlobal && view.codex_model_context_defaults !== undefined)) &&
       (f.path !== upstream400RetriesPath ||
         view.schema.all_upstream_400_retries === true),
   );
@@ -940,7 +946,7 @@ export function Editor({
                         '[aria-invalid="true"]',
                       )
                     ) {
-                      setError("请先修正无效的 JSON 字段");
+                      setError("请先修正无效的设置字段");
                       return;
                     }
                     if (group === "模型与接入" && dirty) {
@@ -1054,7 +1060,7 @@ export function Editor({
                     <h4>{label}</h4>
                     {resolved && <small className="settings-field-origin">{inherited ? (isGlobal ? "运行时默认" : "继承全局") : (isGlobal ? "全局配置" : "渠道覆盖")}</small>}
                     <div className="settings-field-actions">
-                    {resolved?.can_inherit && (
+                    {resolved?.can_inherit && f.path !== codexContextPath && (
                       <button
                         type="button"
                         className="settings-icon-button settings-reset-field"
@@ -1081,7 +1087,12 @@ export function Editor({
                     </div>
                   </header>
                   <div className="settings-field-control">
-                    {resolved?.read_only ? (
+                    {f.path === codexContextPath && view.codex_model_context_defaults ? (
+                      <CodexContextSettings defaults={view.codex_model_context_defaults}
+                        saved={get(view.effective, f.path)} base={get(view.base, f.path)}
+                        draft={ownValue} busy={busy}
+                        onChange={(next) => edit(set(draft, f.path, next))} />
+                    ) : resolved?.read_only ? (
                       <p>{String(resolved.value)}</p>
                     ) : !isGlobal &&
                       f.path ===

@@ -2630,6 +2630,13 @@ nav > button.active > svg {
 .settings-reset-field {width:26px;height:26px;}
 .settings-reset-field[hidden] {visibility:hidden;}
 .settings-field-control {min-width:0;}
+.settings-codex-context {display:grid;gap:8px;min-width:0;}
+.settings-codex-context-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:12px;}
+.settings-codex-context-field {display:grid;gap:4px;min-width:0;}
+.settings-codex-context-fields small {min-height:2.7em;overflow-wrap:anywhere;}
+.settings-codex-context-fields input[aria-invalid=true] {border-color:var(--warning);}
+.settings-codex-context-summary {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;}
+.settings-codex-context-summary .button {white-space:normal;}
 .settings-field-wide {grid-template-columns:minmax(0,1fr);gap:12px;}
 .settings-field-wide .settings-field-heading {min-height:28px;}
 .settings-field input,.settings-field select,.setting-json textarea,.settings-utilities input:not([type=checkbox]),.settings-utilities select,.settings-format select {width:100%;min-width:0;min-height:40px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font-size:13px;line-height:1.5;box-shadow:none;}
