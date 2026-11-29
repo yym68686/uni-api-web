@@ -58,6 +58,7 @@ type newAPIReclaimCandidate struct {
 	remote, encrypted        string
 	idleSince                time.Time
 	active                   bool
+	legacy                   bool
 	routingID                int64
 	lastUsed                 int64
 }
@@ -65,31 +66,40 @@ type newAPIReclaimCandidate struct {
 // The same predicates apply both during selection and with the account row
 // fenced immediately before sending DELETE. Historical facts are only read.
 const newAPICleanupCandidates = `
- SELECT t.group_id,c.owned_key_id,c.owned_user_id,c.owned_created_at,g.remote_key,
- CASE WHEN t.remote_key_id=c.owned_key_id THEN t.encrypted_key ELSE '' END,
+ WITH usage AS MATERIALIZED (
+ SELECT key_id,max(started_at) AS last_used,
+ bool_or(status IN ('pending','missing') AND started_at>=extract(epoch FROM now()-interval '7 days')) AS unsettled
+ FROM console_sub_usage WHERE account_id=$1 AND ($3::bigint=0 OR key_id=$3) GROUP BY key_id
+ )
+ SELECT t.group_id,binding.key_id,c.owned_user_id,
+ CASE WHEN binding.legacy THEN floor(extract(epoch FROM c.created_at))::bigint ELSE c.owned_created_at END,g.remote_key,
+ CASE WHEN t.remote_key_id=binding.key_id THEN t.encrypted_key ELSE '' END,
  CASE WHEN NOT t.active THEN t.newapi_missing_since
       WHEN t.routing_key_id>0 AND t.routing_key_id=t.remote_key_id THEN date_trunc('minute',now())-interval '1 hour'
       ELSE date_trunc('hour',now())-interval '24 hours' END,
- t.active,t.routing_key_id,
- GREATEST(COALESCE((SELECT max(u.started_at) FROM console_sub_usage u WHERE u.account_id=$1 AND u.key_id=c.owned_key_id),0),
-          COALESCE((SELECT max(l.at_ms)/1000 FROM console_sub_spend_logs l WHERE l.account_id=$1 AND l.key_id=c.owned_key_id),0))
+ t.active,binding.legacy,t.routing_key_id,
+ GREATEST(COALESCE(u.last_used,0),COALESCE((SELECT l.at_ms/1000 FROM console_sub_spend_logs l
+   WHERE l.account_id=$1 AND l.key_id=binding.key_id ORDER BY l.at_ms DESC LIMIT 1),0))
  FROM console_sub_targets t JOIN console_site_groups g ON g.account_id=t.account_id AND g.id=t.group_id
  JOIN console_site_key_creates c ON c.account_id=t.account_id AND c.name='uni-console-check-'||t.account_id||'-'||t.group_id
- WHERE t.account_id=$1 AND c.acknowledged_base=$2 AND c.owned_key_id>0
- AND c.owned_user_id>0 AND c.owned_created_at>0 AND c.acknowledged_at IS NOT NULL
- AND (t.active OR t.newapi_last_missing_at >= t.newapi_missing_since+interval '7 days')
- AND (c.owned_key_id=t.remote_key_id OR t.routing_key_id>0)
+ CROSS JOIN LATERAL (SELECT CASE WHEN c.owned_key_id>0 THEN c.owned_key_id ELSE t.remote_key_id END AS key_id,
+ (c.owned_key_id=0 AND c.acknowledged_at IS NULL AND c.created_at < (
+   SELECT applied_at FROM console_schema_migrations WHERE version='0036_newapi_test_key_reclamation')) AS legacy) binding
+ LEFT JOIN usage u ON u.key_id=binding.key_id
+ WHERE t.account_id=$1 AND binding.key_id>0 AND (binding.legacy AND t.encrypted_key<>'' OR
+   c.acknowledged_base=$2 AND c.owned_key_id>0 AND c.owned_user_id>0 AND c.owned_created_at>0 AND c.acknowledged_at IS NOT NULL)
+ AND (t.active OR t.newapi_last_missing_at >= t.newapi_missing_since+interval '72 hours')
+ AND (binding.key_id=t.remote_key_id OR t.routing_key_id>0)
  AND t.state NOT IN ('queued','running') AND t.compaction_state NOT IN ('queued','running') AND t.tool_use_state NOT IN ('queued','running')
  AND NOT EXISTS(SELECT 1 FROM console_sub_targets r WHERE r.account_id=$1 AND
-   (r.routing_key_id=c.owned_key_id OR r.group_id<>t.group_id AND r.remote_key_id=c.owned_key_id))
+   (r.routing_key_id=binding.key_id OR r.group_id<>t.group_id AND r.remote_key_id=binding.key_id))
  AND NOT EXISTS(SELECT 1 FROM console_sub_models m WHERE m.account_id=$1 AND m.group_id=t.group_id AND m.state IN ('queued','running'))
  AND NOT EXISTS(SELECT 1 FROM console_sub_check_queue q WHERE q.account_id=$1 AND q.group_id=t.group_id)
  AND NOT EXISTS(SELECT 1 FROM console_model_fingerprints f WHERE f.account_id=$1 AND f.group_id=t.group_id AND f.state IN ('queued','running'))
- AND NOT EXISTS(SELECT 1 FROM console_sub_usage u WHERE u.account_id=$1 AND u.key_id=c.owned_key_id
-   AND (u.status='pending' OR u.status='missing' AND u.started_at>=extract(epoch FROM now()-interval '7 days')))
- AND NOT EXISTS(SELECT 1 FROM console_newapi_key_reclaims r WHERE r.account_id=$1 AND r.base=$2 AND r.remote_key_id=c.owned_key_id
+ AND NOT COALESCE(u.unsettled,false)
+ AND NOT EXISTS(SELECT 1 FROM console_newapi_key_reclaims r WHERE r.account_id=$1 AND r.base=$2 AND r.remote_key_id=binding.key_id
    AND r.state IN ('deleted','rejected'))
- AND ($3::bigint=0 OR c.owned_key_id=$3)`
+ AND ($3::bigint=0 OR binding.key_id=$3)`
 
 func readNewAPIReclaimCandidates(ctx context.Context, db controlQueryDB, account, base string, key int64) ([]newAPIReclaimCandidate, error) {
 	rows, err := db.QueryContext(ctx, newAPICleanupCandidates, account, base, key)
@@ -100,7 +110,7 @@ func readNewAPIReclaimCandidates(ctx context.Context, db controlQueryDB, account
 	var candidates []newAPIReclaimCandidate
 	for rows.Next() {
 		var c newAPIReclaimCandidate
-		if err := rows.Scan(&c.group, &c.id, &c.user, &c.created, &c.remote, &c.encrypted, &c.idleSince, &c.active, &c.routingID, &c.lastUsed); err != nil {
+		if err := rows.Scan(&c.group, &c.id, &c.user, &c.created, &c.remote, &c.encrypted, &c.idleSince, &c.active, &c.legacy, &c.routingID, &c.lastUsed); err != nil {
 			return nil, err
 		}
 		if c.lastUsed < c.idleSince.Unix() {
@@ -110,9 +120,18 @@ func readNewAPIReclaimCandidates(ctx context.Context, db controlQueryDB, account
 	return candidates, rows.Err()
 }
 
-func (c newAPIReclaimCandidate) matches(account string, token newAPIToken) bool {
-	return token.ID == c.id && token.UserID == c.user && token.Name == subKeyName(account, c.group) &&
-		token.Group == c.remote && token.Created == c.created && token.Accessed >= token.Created && token.Accessed < c.idleSince.Unix()
+func (c newAPIReclaimCandidate) matches(account string, user int64, token newAPIToken) bool {
+	if token.ID != c.id || token.UserID != user || token.Name != subKeyName(account, c.group) ||
+		token.Group != c.remote || token.Created <= 0 || token.Accessed < token.Created || token.Accessed >= c.idleSince.Unix() {
+		return false
+	}
+	if c.legacy {
+		// Older rows from before ownership receipts must match the local
+		// create window and the saved key's ID and secret. The latter is
+		// compared to the unmasked upstream credential before DELETE.
+		return c.encrypted != "" && token.Created >= c.created-10 && token.Created <= c.created+10
+	}
+	return token.UserID == c.user && token.Created == c.created
 }
 
 // An inventory hit anywhere is a veto, even for a locally disabled channel.
@@ -342,7 +361,7 @@ func (s *Service) newAPIReclaimOne(parent context.Context, account, base, job, s
 		_, available := groups[c.remote]
 		if (c.remote == wantedGroup || protected[c.remote] || c.encrypted == "") && !dedicated ||
 			(available && !c.active) ||
-			c.user != auth.UserID || !c.matches(account, token) || names[token.Name] != 1 {
+			!c.matches(account, auth.UserID, token) || names[token.Name] != 1 {
 			continue
 		}
 		secret, err := s.newAPIReclaimSecret(ctx, account, base, c)
@@ -388,7 +407,7 @@ func (s *Service) sendNewAPIReclaim(ctx context.Context, account, base, job, sco
 	if err := newAPIJSON(ctx, base, http.MethodGet, path, &auth, nil, &fresh); err != nil {
 		return false, errors.New("检测 Key 的远端身份或使用记录已变动，未删除")
 	}
-	if !c.matches(account, fresh) {
+	if !c.matches(account, auth.UserID, fresh) {
 		return false, errNewAPIReclaimCandidateChanged
 	}
 	actual := newAPIKeyValue(fresh.Key)
@@ -499,7 +518,7 @@ func (s *Service) sendNewAPIReclaim(ctx context.Context, account, base, job, sco
 func (c newAPIReclaimCandidate) same(other newAPIReclaimCandidate) bool {
 	return c.group == other.group && c.id == other.id && c.user == other.user && c.created == other.created &&
 		c.encrypted == other.encrypted && c.remote == other.remote && c.idleSince.Equal(other.idleSince) &&
-		c.active == other.active && c.routingID == other.routingID && c.lastUsed == other.lastUsed
+		c.active == other.active && c.legacy == other.legacy && c.routingID == other.routingID && c.lastUsed == other.lastUsed
 }
 
 func (s *Service) setNewAPIReclaimState(account, scope, state string) {
@@ -523,7 +542,8 @@ func (s *Service) finishNewAPIReclaim(ctx context.Context, account, base, scope 
  AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND base=$2)
  ), released_name AS (
  DELETE FROM console_site_key_creates WHERE account_id IN (SELECT account_id FROM completed)
- AND name=$6 AND acknowledged_base=$2 AND owned_key_id=$5
+ AND name=$6 AND (acknowledged_base=$2 AND owned_key_id=$5 OR owned_key_id=0 AND acknowledged_at IS NULL
+   AND created_at<(SELECT applied_at FROM console_schema_migrations WHERE version='0036_newapi_test_key_reclamation'))
  ) SELECT 1 FROM completed`, account, base, scope, group, key, subKeyName(account, group)).Scan(&saved)
 	if err != nil {
 		return errors.New("清理结果保存失败，未重试创建")

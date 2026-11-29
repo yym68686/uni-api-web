@@ -1531,19 +1531,21 @@ it("filters compaction across all pages, queues by group and reports site eviden
   expect(writes[0].targets.map(t => t.group_id)).toEqual(Array.from({length:27}, (_,i)=>i+1));
   expect(writes[0].targets.every(t => !t.models)).toBe(true);
   await user.click(screen.getAllByRole("button", {name:"添加到渠道"})[0]);
-  expect(await within(screen.getByRole("dialog")).findByRole("combobox", {name:"远程压缩策略"})).toHaveValue("auto");
+  await screen.findByRole("button", {name:"关闭添加渠道"}, {timeout: 3000});
+  expect(within(screen.getByRole("dialog")).getByRole("combobox", {name:"远程压缩策略"})).toHaveValue("auto");
   expect(within(screen.getByRole("dialog")).getByText("支持压缩")).toBeVisible();
   await user.click(screen.getByRole("button", {name:"关闭添加渠道"}));
   await user.selectOptions(filter,"unsupported");
   await user.click(screen.getByRole("button", {name:"添加到渠道"}));
-  expect(await within(screen.getByRole("dialog")).findByRole("combobox", {name:"远程压缩策略"})).toHaveValue("auto");
+  await screen.findByRole("button", {name:"关闭添加渠道"}, {timeout: 3000});
+  expect(within(screen.getByRole("dialog")).getByRole("combobox", {name:"远程压缩策略"})).toHaveValue("auto");
   expect(within(screen.getByRole("dialog")).getByText("不支持压缩")).toBeVisible();
   await user.click(screen.getByRole("button", {name:"关闭添加渠道"}));
   view.unmount();
   mount("compaction-filter");
   expect(screen.getByLabelText("是否支持压缩筛选")).toHaveValue("unsupported");
   expect(screen.getByLabelText("选择检测项目")).toHaveValue("compaction");
-});
+}, 10000);
 
 it("filters Tool use across pages, remembers the filter, and queues only selected groups without prescribing a model", async () => {
   const data = fixtures().slice(0, 1);

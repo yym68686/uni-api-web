@@ -24,6 +24,10 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 		{"only oldest proven test key is retired", "", false, 1, 2},
 		{"active idle group relinquishes its key", "idle_active", false, 1, 2},
 		{"recent remote receipt falls through to the next candidate", "skip_used", false, 1, 2},
+		{"pre-migration binding proves ownership with upstream identity", "legacy_match", false, 1, 2},
+		{"pre-migration create outside the token creation window is refused", "legacy_time", false, 0, 1},
+		{"pre-migration binding still requires the same secret", "legacy_wrong_secret", false, 0, 1},
+		{"an old pending receipt survives key cleanup", "old_pending", false, 1, 2},
 		{"ambiguous failure is not capacity", "generic", false, 0, 1},
 		{"old intents are not evidence", "legacy", false, 0, 1},
 		{"one successful observation is insufficient", "recent", false, 0, 1},
@@ -82,7 +86,7 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 				tokens = append(tokens, newAPIToken{ID: id, UserID: 7, Name: subKeyName(account, group), Group: remote, Status: 1, Key: "sk-****", Created: created, Accessed: accessed})
 				return group
 			}
-			retired := add("old", 51, created+1, tc.block != "legacy")
+			retired := add("old", 51, created+1, !strings.HasPrefix(tc.block, "legacy"))
 			candidateID, candidateName, candidateGroup := int64(51), "old", retired
 			// False look-alikes and business keys are never candidates even when
 			// they have older last-used timestamps.
@@ -91,6 +95,13 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 				add("less-old", 52, created+2, true)
 			}
 			switch tc.block {
+			case "legacy_match", "legacy_wrong_secret", "legacy_time":
+				intentTime := created
+				if tc.block == "legacy_time" {
+					intentTime -= 15
+				}
+				exec(`UPDATE console_site_key_creates SET created_at=to_timestamp($3::bigint) WHERE account_id=$1 AND name=$2`,
+					account, subKeyName(account, retired), intentTime)
 			case "idle_active", "skip_used":
 				exec(`UPDATE console_sub_targets SET active=true WHERE account_id=$1 AND group_id=$2`, account, retired)
 				groups["old"] = map[string]any{"ratio": 1}
@@ -101,8 +112,12 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 				}
 			case "recent":
 				exec(`UPDATE console_sub_targets SET newapi_last_missing_at=newapi_missing_since WHERE account_id=$1 AND group_id=$2`, account, retired)
-			case "receipt":
-				exec(`INSERT INTO console_sub_usage(id,account_id,group_id,key_id,model,started_at,request_ids) VALUES($1,$2,$3,51,'fixture',$4,'[]')`, account+"-pending", account, retired, created)
+			case "receipt", "old_pending":
+				started := created
+				if tc.block == "receipt" {
+					started = time.Now().Add(-48 * time.Hour).Unix()
+				}
+				exec(`INSERT INTO console_sub_usage(id,account_id,group_id,key_id,model,started_at,request_ids) VALUES($1,$2,$3,51,'fixture',$4,'[]')`, account+"-pending", account, retired, started)
 			case "running":
 				exec(`INSERT INTO console_sub_models(account_id,group_id,model,state) VALUES($1,$2,'fixture','running')`, account, retired)
 			case "route":
@@ -174,13 +189,14 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 					if tc.block == "skip_used" && r.URL.Path == "/api/token/51/key" {
 						key = "fixture-old"
 					}
-					if tc.block == "secret" {
+					if tc.block == "secret" || tc.block == "legacy_wrong_secret" {
 						key = "not-the-saved-secret"
 					}
 					newAPIOK(w, map[string]string{"key": key})
 				case r.URL.Path == "/api/log/self":
 					usedCandidate := tc.block == "skip_used" && r.URL.Query().Get("token_name") == subKeyName(account, retired)
-					if !usedCandidate && r.URL.Query().Get("token_name") != subKeyName(account, candidateGroup) || r.URL.Query().Get("start_timestamp") == "" {
+					if (!usedCandidate && r.URL.Query().Get("token_name") != subKeyName(account, candidateGroup)) ||
+						(r.URL.Query().Get("start_timestamp") == "" && tc.block != "old_pending") {
 						t.Error("recent usage must be scoped to the candidate and observation window")
 					}
 					items := []newAPILog{}
@@ -231,6 +247,19 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 				}
 				if err := s.newAPIProvisionGroupKey(ctx, account, base, job, subKeyName(account, want), "wanted", 7, 2, nil); !errors.Is(err, errNewAPIKeyCreatePending) || deletes != 1 || creates != 2 {
 					t.Fatalf("replayed a successful create: %d %d %v", deletes, creates, err)
+				}
+				if tc.block == "legacy_match" {
+					if err := db.QueryRow(`SELECT count(*) FROM console_site_key_creates WHERE account_id=$1 AND name=$2`, account, subKeyName(account, retired)).Scan(&facts); err != nil || facts != 0 {
+						t.Fatalf("confirmed cleanup did not release the legacy name: %d %v", facts, err)
+					}
+				}
+				if tc.block == "old_pending" {
+					if err := db.QueryRow(`SELECT count(*) FROM console_sub_usage WHERE id=$1 AND status='pending'`, account+"-pending").Scan(&facts); err != nil || facts != 1 {
+						t.Fatalf("cleanup removed or altered a pending receipt: %d %v", facts, err)
+					}
+					if err := s.newAPIUsage(ctx, account, base, mapValues("api_key_id", "51"), &subSpendPage{}); err != nil {
+						t.Fatalf("retired token receipts are no longer readable: %v", err)
+					}
 				}
 				if tc.block == "idle_active" {
 					if err := db.QueryRow(`SELECT count(*) FROM console_sub_models WHERE account_id=$1 AND group_id=$2 AND state='done'`, account, retired).Scan(&facts); err != nil || facts != 1 {

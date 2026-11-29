@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -318,8 +319,19 @@ func (s *Service) newAPIUsage(ctx context.Context, account, base string, q url.V
 	// Preserve the full remote page for account scans. Probe lookups filter by
 	// token name at the server and still validate its immutable token_id locally.
 	if key := q.Get("api_key_id"); key != "" {
+		id, parseErr := strconv.ParseInt(key, 10, 64)
+		if parseErr != nil || id <= 0 {
+			return errors.New("账单令牌标识无效")
+		}
 		var token newAPIToken
-		if err = s.newAPICall(ctx, account, base, "GET", "/api/token/"+url.PathEscape(key), nil, &token); err != nil {
+		var retiredGroup int64
+		err := s.control.db.QueryRowContext(ctx, `SELECT group_id FROM console_newapi_key_reclaims
+ WHERE account_id=$1 AND base=$2 AND remote_key_id=$3 AND state='deleted'`, account, base, id).Scan(&retiredGroup)
+		if err == nil {
+			token.Name = subKeyName(account, retiredGroup)
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		} else if err := s.newAPICall(ctx, account, base, "GET", "/api/token/"+url.PathEscape(key), nil, &token); err != nil {
 			return err
 		}
 		params.Set("token_name", token.Name)
