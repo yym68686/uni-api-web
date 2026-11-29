@@ -10,7 +10,7 @@ import (
 
 func (s *controlStore) prepareDetectionReceiptIndexLoop(ctx context.Context) {
 	for ctx.Err() == nil {
-		build, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		build, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		ready, err := s.prepareDetectionReceiptIndex(build)
 		cancel()
 		if ready {
@@ -47,7 +47,10 @@ func (s *controlStore) prepareDetectionReceiptIndex(ctx context.Context) (bool, 
 	if err = conn.QueryRowContext(ctx, indexState).Scan(&index); err != nil || index.Bool {
 		return index.Bool, err
 	}
-	if _, err = conn.ExecContext(ctx, "SET lock_timeout='30s'"); err != nil {
+	// DROP and CREATE CONCURRENTLY can wait on existing billing transactions
+	// without blocking normal writes. Let each wait out the two-minute spend
+	// worker so an old receipt scan cannot force us to discard each build.
+	if _, err = conn.ExecContext(ctx, "SET lock_timeout='3min'"); err != nil {
 		return false, err
 	}
 	if index.Valid {
