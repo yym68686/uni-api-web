@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQueryClient } from "@tanstack/react-query";
-import { Sparkles, X } from "./icons";
+import { RefreshCw, Sparkles, X } from "./icons";
 import { Spinner } from "./ui";
 import { rate } from "./format";
 import { channelEngineLabel, channelProtocolLabel } from "./channelProtocol";
@@ -196,7 +196,7 @@ export function ChannelOptimization({
           aria-label="优化渠道模型"
           aria-busy={reading}
         >
-          {reading ? <Spinner small /> : <Sparkles size={15} />}
+          {reading ? <RefreshCw className="spin" /> : <Sparkles size={15} />}
           优化
         </button>
       </Dialog.Trigger>

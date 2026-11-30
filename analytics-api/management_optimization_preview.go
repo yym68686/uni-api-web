@@ -114,6 +114,29 @@ func managementOptimizationPriceProbes(accounts []subAccount, prices []Price, pr
 func compactManagementOptimization(preview managementOptimizationResponse) managementOptimizationCompactResponse {
 	in := preview.Input
 	bound := managementOptimizationBoundGroups(in, preview.Rows)
+	var models map[string]bool
+	if model := preview.Filters.Model; model != "" {
+		// The planner only evaluates the selected model and its upstream aliases.
+		// It also uses Astra's quality verdict independently of the model filter.
+		models = map[string]bool{model: true, checkModel: true}
+		for _, channel := range in.Channels {
+			models[channel.ModelMappings[model]] = true
+		}
+		for _, row := range preview.Rows {
+			if row.Configured != nil {
+				for _, member := range row.Configured.Members {
+					models[member.ModelMappings[model]] = true
+				}
+			}
+		}
+		for _, source := range in.Routes {
+			for _, route := range source.Data {
+				if route.Model == model {
+					models[route.Upstream] = true
+				}
+			}
+		}
+	}
 	rows := make([]managementOptimizationRow, len(preview.Rows))
 	for i, row := range preview.Rows {
 		out := &rows[i]
@@ -133,6 +156,15 @@ func compactManagementOptimization(preview managementOptimizationResponse) manag
 		for _, target := range targets {
 			id := qualityGroupID(account.ID, target.GroupID)
 			if bound[id] {
+				if models != nil {
+					selected := make([]subModelResult, 0, len(models))
+					for _, check := range target.Models {
+						if models[check.Model] {
+							selected = append(selected, check)
+						}
+					}
+					target.Models = selected
+				}
 				account.Targets = append(account.Targets, target)
 			} else if labels[id] {
 				account.Targets = append(account.Targets, subTarget{GroupID: target.GroupID, Name: target.Name})
@@ -182,6 +214,7 @@ func (s *Service) managementOptimizationPreview(w http.ResponseWriter, r *http.R
 		// group. Leave headroom for a cold read while keeping the same deadline
 		// for the much smaller single-model scope.
 		timeout = 35 * time.Second
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()

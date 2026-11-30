@@ -85,7 +85,7 @@ func (s *Service) readManagementDatabaseModeWithReceiptsFrom(ctx context.Context
 		for _, key := range source.Keys {
 			keys = append(keys, key.ID)
 		}
-		labels, err := readManagementCopyLabels(ctx, db, source.Source, managementSnapshotFromFacts(source), keys)
+		labels, err := readManagementProviderLabels(ctx, db, source.Source, managementSnapshotFromFacts(source), keys, out.References)
 		if err != nil {
 			return out, err
 		}

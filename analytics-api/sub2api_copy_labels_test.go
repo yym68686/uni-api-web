@@ -266,7 +266,7 @@ func TestManagementCopyNameUsesLiveIdentityAndRetiredOriginWithoutBinding(t *tes
 				facts.Keys = []managementGatewayKey{{ID: caller, Position: 1}}
 				facts.Routes = map[string][]managementModel{caller: facts.Catalog}
 			}
-			labels, err := readManagementCopyLabels(ctx, s.control.db, src, managementSnapshotFromFacts(facts), keys)
+			labels, err := readManagementProviderLabels(ctx, s.control.db, src, managementSnapshotFromFacts(facts), keys, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

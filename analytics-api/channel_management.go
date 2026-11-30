@@ -156,6 +156,7 @@ func (s *Service) channelManagement(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "账号读取失败", 503)
 		return
 	}
+	refs, _ := s.control.subChannelRefs(r.Context(), owner)
 	sources, err := s.control.listSources(r.Context())
 	if err != nil {
 		http.Error(w, "来源读取失败", 503)
@@ -204,7 +205,7 @@ func (s *Service) channelManagement(w http.ResponseWriter, r *http.Request) {
 			if e == nil {
 				var keys []string
 				for _, row := range snapshot.Rows {
-					if !snapshot.Copies[row.Provider] && isConfiguredCopyID(row.Provider) {
+					if !snapshot.Copies[row.Provider] && generatedSubProvider(row.Provider) {
 						directory, _ := s.savedImportKeys(ctx, src)
 						for _, key := range directory {
 							keys = append(keys, key.ID)
@@ -212,7 +213,7 @@ func (s *Service) channelManagement(w http.ResponseWriter, r *http.Request) {
 						break
 					}
 				}
-				copyLabels, _ = readManagementCopyLabels(ctx, s.control.db, src, snapshot, keys)
+				copyLabels, _ = readManagementProviderLabels(ctx, s.control.db, src, snapshot, keys, refs)
 			}
 			mu.Lock()
 			defer mu.Unlock()

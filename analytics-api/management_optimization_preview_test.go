@@ -328,6 +328,26 @@ func TestCompactManagementOptimizationKeepsAllBoundAndFingerprintGroups(t *testi
 	}
 }
 
+func TestCompactOptimizationKeepsSelectedModelEvidenceAndUpstreamAliases(t *testing.T) {
+	models := []subModelResult{{Model: "selected"}, {Model: "native-alias"}, {Model: "caller-alias"}, {Model: checkModel}, {Model: "unrelated"}}
+	member := managementChannel{subInstalledChannel: subInstalledChannel{AccountID: "a", GroupID: 1, ModelMappings: map[string]string{"selected": "native-alias"}}}
+	in := managementQueryInput{
+		Accounts: []subAccount{{ID: "a", Targets: []subTarget{{GroupID: 1, Models: models}}}},
+		Channels: []managementChannel{member},
+		Routes: map[string]managementQueryRoutes{"source": {Data: []channelRoute{
+			{Model: "selected", Upstream: "caller-alias"},
+			{Model: "different", Upstream: "unrelated"},
+		}}},
+	}
+	preview := compactManagementOptimization(managementOptimizationResponse{
+		Filters:                     managementQueryFilters{Model: "selected"},
+		managementSelectionResponse: managementSelectionResponse{Input: in},
+	})
+	if got := preview.Input.Accounts[0].Targets[0].Models; !reflect.DeepEqual(got, models[:4]) || models[4].Model != "unrelated" {
+		t.Fatal("compact preview lost scoped evidence or changed the source snapshot", got)
+	}
+}
+
 func TestManagementOptimizationPreviewDoesNotFallBackForUnrelatedLegacyEvidence(t *testing.T) {
 	s := managementHydrationFixture(t)
 	prepareManagementRevisionsForTest(t, s.control.db)

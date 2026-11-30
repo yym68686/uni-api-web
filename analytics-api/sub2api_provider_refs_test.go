@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -47,6 +48,36 @@ func TestProviderRefIndexPreservesNamesSitesAndCandidateOrder(t *testing.T) {
 	}
 	if got := newSubProviderRefIndex(nil).matches("unknown", "key", "https://example.test"); len(got) != 0 {
 		t.Fatal(got)
+	}
+}
+
+func TestGeneratedImportDisplayNameSurvivesSiteChangeWithoutBinding(t *testing.T) {
+	const caller = "caller"
+	ref := subChannelRef{Account: "account", Group: 3, AccountName: "foyego", Base: "https://site.example"}
+	provider := subProviderName(ref.Account, ref.Group, caller) + "--responses"
+	other := subProviderName(ref.Account, ref.Group, "other-caller")
+	src := controlSource{sourceView: sourceView{ID: "source"}}
+	snapshot := managementSnapshot{
+		Rows:      []managementModel{{Provider: provider, Model: "gemini-4-hydrogen"}},
+		Providers: map[string]managementProvider{provider: {Base: "https://different.example"}},
+	}
+	labels, err := readManagementProviderLabels(t.Context(), nil, src, snapshot, []string{caller}, []subChannelRef{ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	channels := assembleManagementChannels(src, snapshot, nil, nil, "owner", labels)
+	if len(channels) != 1 || channels[0].Name != ref.AccountName || channels[0].Provider != provider ||
+		channels[0].AccountID != "" || len(channels[0].BoundKeys) != 0 || channels[0].GroupID != 0 {
+		t.Fatal("display metadata changed the channel identity or binding", channels)
+	}
+	if labels := subImportDisplayLabels(slices.Values([]string{other}), []string{caller}, []subChannelRef{ref}); len(labels) != 0 {
+		t.Fatal("resolved a different caller's import", labels)
+	}
+	if labels := subImportDisplayLabels(slices.Values([]string{provider}), []string{caller}, []subChannelRef{ref, ref}); len(labels) != 0 {
+		t.Fatal("resolved an ambiguous import", labels)
+	}
+	if matches := newSubProviderRefIndex([]subChannelRef{ref}).matches(provider, caller, snapshot.Providers[provider].Base); len(matches) != 0 {
+		t.Fatal("bound the import to a different site", matches)
 	}
 }
 

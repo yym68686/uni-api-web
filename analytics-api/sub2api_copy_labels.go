@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/url"
 	"slices"
@@ -92,10 +93,14 @@ func configuredCopyCallers(state subGatewayControls, callers map[string]bool) ma
 	return wanted
 }
 
-func readManagementCopyLabels(ctx context.Context, db controlQueryDB, src controlSource, snapshot managementSnapshot, keys []string) (map[string]string, error) {
+func readManagementProviderLabels(ctx context.Context, db controlQueryDB, src controlSource, snapshot managementSnapshot, keys []string, refs []subChannelRef) (map[string]string, error) {
 	wanted := map[string][]string{}
+	providers := make(map[string]bool)
 	for _, row := range snapshot.Rows {
 		provider := row.Provider
+		if generatedSubProvider(provider) && !snapshot.Copies[provider] {
+			providers[provider] = true
+		}
 		if !isConfiguredCopyID(provider) || snapshot.Copies[provider] || snapshot.Providers[provider].Fingerprint == "" {
 			continue
 		}
@@ -109,7 +114,10 @@ func readManagementCopyLabels(ctx context.Context, db controlQueryDB, src contro
 			wanted[provider] = keys
 		}
 	}
-	return readConfiguredCopyLabels(ctx, db, src, wanted, snapshot.Providers)
+	labels := subImportDisplayLabels(maps.Keys(providers), keys, refs)
+	copies, err := readConfiguredCopyLabels(ctx, db, src, wanted, snapshot.Providers)
+	maps.Copy(labels, copies)
+	return labels, err
 }
 
 func readConfiguredCopyLabels(ctx context.Context, db controlQueryDB, src controlSource, wanted map[string][]string, live map[string]managementProvider) (map[string]string, error) {
