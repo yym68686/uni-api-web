@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -336,47 +335,6 @@ func (s *Service) subReadUsageByIDsUncachedFrom(ctx context.Context, db controlQ
 	return nil
 }
 
-// Free account-API reads have a durable queue and separate leases. Slow log
-// ingestion cannot occupy either of the two paid probe workers per account.
-func (s *Service) subUsageLoop(ctx context.Context) {
-	// The control pool is also used by session checks and interactive reads.
-	// Limit in-flight account leases, not just goroutines doing HTTP, so a
-	// burst of slow receipt reads cannot queue work for every pool slot.
-	const usageWorkers = 2
-	slots := make(chan struct{}, usageWorkers)
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	for ctx.Err() == nil {
-		for ctx.Err() == nil {
-			select {
-			case slots <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
-			id, base, token, err := s.subClaimUsage(ctx)
-			if err != nil {
-				<-slots
-				break
-			}
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				defer func() { <-slots }()
-				s.subReadUsage(ctx, id, base, token)
-			}()
-		}
-		if !waitStartup(ctx, 2*time.Second) {
-			return
-		}
-	}
-}
-
-func (s *Service) subClaimUsage(ctx context.Context) (id, base, token string, err error) {
-	token = randomID()
-	err = s.control.db.QueryRowContext(ctx, `UPDATE console_sub_accounts SET usage_lease_token=$1,usage_lease_until=now()+interval '30 seconds' WHERE id=(SELECT a.id FROM console_sub_accounts a WHERE (a.usage_lease_until IS NULL OR a.usage_lease_until<now()) AND EXISTS(SELECT 1 FROM console_sub_usage u WHERE u.account_id=a.id AND u.status='pending' AND u.next_attempt<=now()) ORDER BY a.created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id,base`, token).Scan(&id, &base)
-	return
-}
-
 func (s *Service) subUsageAuth(ctx context.Context, account, base, rejected string) (string, error) {
 	var encrypted string
 	var email, encryptedPassword string
@@ -485,7 +443,7 @@ func subMatchUsage(task subUsageTask, logs []subUsageLog) *subUsage {
 	return subUsageReceipt(*match)
 }
 
-func (s *Service) subReadUsage(parent context.Context, account, base, lease string) {
+func (s *Service) subReadUsage(parent context.Context, account, base, lease string, lane receiptLane) {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	defer func() {
@@ -503,7 +461,7 @@ func (s *Service) subReadUsage(parent context.Context, account, base, lease stri
 	tasks := []pendingReceipt{}
 	var page int
 	var previousFingerprint string
-	rows, err := s.control.db.QueryContext(ctx, `WITH first AS (SELECT key_id,started_at/86400 AS day,scan_page,scan_fingerprint FROM console_sub_usage WHERE account_id=$1 AND status='pending' AND next_attempt<=now() ORDER BY next_attempt,id LIMIT 1) SELECT u.id,u.group_id,u.key_id,u.model,u.started_at,u.request_ids,u.attempts,u.scan_page,u.scan_match,u.scan_fingerprint FROM console_sub_usage u CROSS JOIN first f WHERE u.account_id=$1 AND u.status='pending' AND u.next_attempt<=now() AND u.key_id=f.key_id AND u.started_at/86400=f.day AND u.scan_page=f.scan_page AND u.scan_fingerprint=f.scan_fingerprint ORDER BY u.next_attempt,u.id LIMIT 32`, account)
+	rows, err := s.control.db.QueryContext(ctx, lane.batchSQL(), account, lane.day)
 	if err != nil {
 		return
 	}
@@ -582,9 +540,11 @@ func (s *Service) subReadUsage(parent context.Context, account, base, lease stri
 	}
 	saveCtx, stop := context.WithTimeout(parent, 5*time.Second)
 	defer stop()
+	now := time.Now()
+	updates := make([]receiptWrite, 0, len(tasks))
 	for _, item := range tasks {
 		t, candidate := item.task, item.candidate
-		usage := &subUsage{Status: "pending", Message: "正在分页核对站点账单", CheckedAt: time.Now().Unix()}
+		usage := &subUsage{Status: "pending", Message: "正在分页核对站点账单", CheckedAt: now.Unix()}
 		attempts := t.attempts
 		delay := 1
 		if complete {
@@ -608,8 +568,12 @@ func (s *Service) subReadUsage(parent context.Context, account, base, lease stri
 				usage.Status, usage.Message = "unsupported", "站点未开放此账号的用量日志查询"
 			}
 		}
-		raw, _ := json.Marshal(usage)
-		candidateRaw, _ := json.Marshal(candidate)
-		_, _ = s.control.db.ExecContext(saveCtx, `UPDATE console_sub_usage SET status=$3,result=$4,attempts=$5,next_attempt=now()+$6*interval '1 second',scan_page=$8,scan_match=$9,scan_fingerprint=$10 WHERE id=$1 AND account_id=$2 AND status='pending' AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$2 AND usage_lease_token=$7 AND usage_lease_until>now())`, t.id, account, usage.Status, string(raw), attempts, delay, lease, page, string(candidateRaw), previousFingerprint)
+		if usage.Status == "pending" && (complete || err != nil || ctx.Err() != nil) {
+			delay = max(delay, receiptRetryFloor(now, t.started))
+		}
+		updates = append(updates, receiptWrite{t.id, usage, attempts, delay, page, candidate, previousFingerprint})
+	}
+	if err := s.saveReceiptBatch(saveCtx, account, lease, updates); err != nil && parent.Err() == nil {
+		log.Printf("event=receipt_batch_save_failed class=%s", databaseErrorClass(err))
 	}
 }

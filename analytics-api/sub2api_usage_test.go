@@ -175,14 +175,14 @@ func TestSubUsagePersistsRetriesRefreshesAndPagesWithoutReissuingProbe(t *testin
 	subHTTP = &http.Client{Transport: subTestTransport{u, http.DefaultTransport}}
 	defer func() { subHTTP = previous }()
 	run := func() {
-		id, base, lease, err := s.subClaimUsage(ctx)
+		id, base, lease, err := s.subClaimUsage(ctx, receiptLaneNow(false), "")
 		if err != nil || id != account {
 			t.Fatal(id, err)
 		}
-		if _, _, _, err := s.subClaimUsage(ctx); err == nil {
+		if _, _, _, err := s.subClaimUsage(ctx, receiptLaneNow(false), ""); err == nil {
 			t.Fatal("another replica claimed the same account")
 		}
-		s.subReadUsage(ctx, id, base, lease)
+		s.subReadUsage(ctx, id, base, lease, receiptLaneNow(false))
 	}
 	run()
 	accounts := []subAccount{{ID: account, Targets: []subTarget{{Result: &result}}}}
@@ -204,7 +204,7 @@ func TestSubUsagePersistsRetriesRefreshesAndPagesWithoutReissuingProbe(t *testin
 	if result.Availability.Usage != nil {
 		t.Fatal("receipt leaked to another account owner")
 	}
-	if _, _, _, err := s.subClaimUsage(ctx); err == nil {
+	if _, _, _, err := s.subClaimUsage(ctx, receiptLaneNow(false), ""); err == nil {
 		t.Fatal("completed receipts queried again")
 	}
 }
@@ -222,11 +222,11 @@ func TestSubUsageUnsupportedEndpointDoesNotChangeDetection(t *testing.T) {
 	u, _ := url.Parse(up.URL)
 	subHTTP = &http.Client{Transport: subTestTransport{u, http.DefaultTransport}}
 	defer func() { subHTTP = old }()
-	id, base, lease, err := s.subClaimUsage(ctx)
+	id, base, lease, err := s.subClaimUsage(ctx, receiptLaneNow(false), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.subReadUsage(ctx, id, base, lease)
+	s.subReadUsage(ctx, id, base, lease, receiptLaneNow(false))
 	var status string
 	s.control.db.QueryRow(`SELECT status FROM console_sub_usage WHERE account_id=$1`, account).Scan(&status)
 	if status != "unsupported" || result.Availability.Status != "success" {
@@ -275,11 +275,11 @@ func TestSubUsageResumesPastFivePagesAndSixRetries(t *testing.T) {
 	defer func() { subHTTP = old }()
 	run := func() {
 		s.control.db.Exec(`UPDATE console_sub_usage SET next_attempt=now() WHERE account_id=$1`, account)
-		id, base, lease, err := s.subClaimUsage(ctx)
+		id, base, lease, err := s.subClaimUsage(ctx, receiptLaneNow(false), "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		(&Service{control: s.control}).subReadUsage(ctx, id, base, lease)
+		(&Service{control: s.control}).subReadUsage(ctx, id, base, lease, receiptLaneNow(false))
 	}
 	for i := 0; i < 7; i++ {
 		run()

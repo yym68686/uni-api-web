@@ -283,7 +283,7 @@ func TestSubSpendAndReceiptReadersShareAccountLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	request("1h", time.Date(2026, 9, 17, 12, 0, 0, 0, time.UTC))
-	_, _, lease, err := s.subClaimUsage(ctx)
+	_, _, lease, err := s.subClaimUsage(ctx, receiptLaneNow(false), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +297,7 @@ func TestSubSpendAndReceiptReadersShareAccountLease(t *testing.T) {
 	}
 	// A stale release must not remove the replacement reader's lease.
 	s.control.db.Exec(`UPDATE console_sub_accounts SET usage_lease_token='',usage_lease_until=NULL WHERE id=$1 AND usage_lease_token=$2`, account, lease)
-	if _, _, _, err = s.subClaimUsage(ctx); err == nil {
+	if _, _, _, err = s.subClaimUsage(ctx, receiptLaneNow(false), ""); err == nil {
 		t.Fatal("stale worker unlocked replacement")
 	}
 }
