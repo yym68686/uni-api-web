@@ -6,6 +6,7 @@ dist/
 *.tsbuildinfo
 .DS_Store
 coverage/
+/analytics-api/analytics-api
 
 /public/uni-api-browser-helper.zip
 /public/uni-api-browser-helper-chrome.zip
