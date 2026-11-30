@@ -439,6 +439,38 @@ func (s *Service) newAPIReclaimSecret(ctx context.Context, account, base string,
 	return "", errors.New("无法核对待回收 Key")
 }
 
+// Some New API sites allow at most three days per account log query.
+// Check the full idle interval in adjacent inclusive Unix-second ranges,
+// newest first, and stop as soon as any event rules out this candidate.
+func (s *Service) newAPIReclaimUsageIdle(ctx context.Context, account, base, name string, since time.Time) (bool, error) {
+	const maxRange = int64(3 * 24 * time.Hour / time.Second)
+	first, end := since.Unix(), time.Now().Unix()
+	if first <= 0 || first > end {
+		return false, errors.New("无法确认站点用量，未删除")
+	}
+	for end >= first {
+		start := max(first, end-maxRange+1)
+		q := url.Values{"p": {"1"}, "page_size": {"1"}, "type": {"0"}, "token_name": {name},
+			"start_timestamp": {strconv.FormatInt(start, 10)}, "end_timestamp": {strconv.FormatInt(end, 10)}}
+		var usage struct {
+			Total *int              `json:"total"`
+			Items []json.RawMessage `json:"items"`
+		}
+		err := s.newAPICall(ctx, account, base, http.MethodGet, "/api/log/self?"+q.Encode(), nil, &usage)
+		if pause := syncRatePause(err, waitingKeyCreate); pause != nil {
+			return false, pause
+		}
+		if err != nil || usage.Total == nil || *usage.Total < 0 || usage.Items == nil {
+			return false, errors.New("无法确认站点用量，未删除")
+		}
+		if *usage.Total != 0 || len(usage.Items) != 0 {
+			return false, nil
+		}
+		end = start - 1
+	}
+	return true, nil
+}
+
 func (s *Service) sendNewAPIReclaim(ctx context.Context, account, base, job, scope string, c newAPIReclaimCandidate, auth subAuth, secret string) (bool, error) {
 	path := "/api/token/" + strconv.FormatInt(c.id, 10)
 	var fresh newAPIToken
@@ -464,17 +496,11 @@ func (s *Service) sendNewAPIReclaim(ctx context.Context, account, base, job, sco
 	}
 	// Some New API builds initialize accessed_time but do not update it on
 	// every model call. Require a clean upstream usage window as well.
-	q := url.Values{"p": {"1"}, "page_size": {"1"}, "token_name": {fresh.Name},
-		"start_timestamp": {strconv.FormatInt(c.idleSince.Unix(), 10)}}
-	var usage struct {
-		Total *int        `json:"total"`
-		Items []newAPILog `json:"items"`
+	idle, err := s.newAPIReclaimUsageIdle(ctx, account, base, fresh.Name, c.idleSince)
+	if err != nil {
+		return false, err
 	}
-	if err := s.newAPICall(ctx, account, base, http.MethodGet, "/api/log/self?"+q.Encode(), nil, &usage); err != nil ||
-		usage.Total == nil || usage.Items == nil {
-		return false, errors.New("无法确认站点用量，未删除")
-	}
-	if *usage.Total != 0 || len(usage.Items) != 0 {
+	if !idle {
 		return false, errNewAPIReclaimCandidateChanged
 	}
 	n, err := s.subProbeWrite(ctx, `INSERT INTO console_newapi_key_reclaims(account_id,base,attempt_scope,group_id,remote_key_id)

@@ -38,6 +38,8 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 		{"remote group recovery vetoes cleanup", "restored", false, 0, 1},
 		{"unexpected active upstream usage vetoes cleanup", "used", false, 0, 1},
 		{"recent upstream receipt vetoes cleanup", "upstream_log", false, 0, 1},
+		{"receipt in the oldest bounded window vetoes cleanup", "old_upstream_log", false, 0, 1},
+		{"an unreadable older window vetoes cleanup", "old_log_unreadable", false, 0, 1},
 		{"secret identity mismatch vetoes cleanup", "secret", false, 0, 1},
 		{"temporary channel vetoes cleanup", "live_route", false, 0, 1},
 		{"managed draft vetoes cleanup", "draft", false, 0, 1},
@@ -180,8 +182,17 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 				}
 			}
 			exec(`INSERT INTO console_sub_spend_logs(account_id,key_id,log_id,at_ms,actual_cost) VALUES($1,51,1,$2,0.1)`, account, (created+1)*1000)
+			var retiredSince int64
+			if err := db.QueryRow(`SELECT floor(extract(epoch FROM newapi_missing_since))::bigint
+ FROM console_sub_targets WHERE account_id=$1 AND group_id=$2`, account, retired).Scan(&retiredSince); err != nil {
+				t.Fatal(err)
+			}
 			deletes, creates, readInventory := 0, 0, 0
 			var liveChecks atomic.Int32
+			// Accessed only by the test server, except for the atomic proof
+			// that the original idle boundary was checked before DELETE.
+			lastWindow := map[string]int64{}
+			var fullWindowChecked atomic.Bool
 			candidatePath := "/api/token/" + strconv.FormatInt(candidateID, 10)
 			withSpendUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
@@ -228,13 +239,39 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 					}
 					newAPIOK(w, map[string]string{"key": key})
 				case r.URL.Path == "/api/log/self":
-					usedCandidate := tc.block == "skip_used" && r.URL.Query().Get("token_name") == subKeyName(account, retired)
-					if (!usedCandidate && r.URL.Query().Get("token_name") != subKeyName(account, candidateGroup)) ||
-						(r.URL.Query().Get("start_timestamp") == "" && tc.block != "old_pending") {
-						t.Error("recent usage must be scoped to the candidate and observation window")
+					q := r.URL.Query()
+					name := q.Get("token_name")
+					if tc.block == "old_pending" && deletes > 0 && (q.Get("type") == "2" || q.Get("type") == "6") {
+						if name != subKeyName(account, retired) {
+							t.Error("receipt lookup did not keep the retired token name")
+						}
+						newAPIOK(w, map[string]any{"total": 0, "items": []newAPILog{}})
+						return
+					}
+					usedCandidate := tc.block == "skip_used" && name == subKeyName(account, retired)
+					start, _ := strconv.ParseInt(q.Get("start_timestamp"), 10, 64)
+					end, _ := strconv.ParseInt(q.Get("end_timestamp"), 10, 64)
+					if !usedCandidate && name != subKeyName(account, candidateGroup) || q.Get("type") != "0" || q.Get("page_size") != "1" {
+						t.Error("usage must cover all event types for only the candidate")
+					}
+					if start <= 0 || start > end || end-start >= 3*86400 {
+						writeJSON(w, 200, map[string]any{"success": false, "message": "The time range cannot exceed 3 days"})
+						return
+					}
+					if previous := lastWindow[name]; previous > 0 && end+1 != previous {
+						t.Error("usage windows left a gap or overlap")
+					}
+					lastWindow[name] = start
+					oldest := start == retiredSince && candidateGroup == retired
+					if oldest && tc.block == "old_log_unreadable" {
+						newAPIOK(w, map[string]any{"total": 0})
+						return
+					}
+					if oldest {
+						fullWindowChecked.Store(true)
 					}
 					items := []newAPILog{}
-					if tc.block == "upstream_log" || usedCandidate {
+					if tc.block == "upstream_log" || usedCandidate || oldest && tc.block == "old_upstream_log" {
 						items = append(items, newAPILog{ID: 1, Key: 51})
 					}
 					newAPIOK(w, map[string]any{"total": len(items), "items": items})
@@ -270,6 +307,9 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 						writeJSON(w, 200, map[string]any{"providers": []configuredProvider{{Provider: "manual-test", API: "sk-fixture-old", Temporary: true}}})
 					}
 				case r.URL.Path == candidatePath && r.Method == http.MethodDelete:
+					if candidateGroup == retired && tc.block != "idle_active" && !fullWindowChecked.Load() {
+						t.Error("DELETE attempted without checking the whole idle window")
+					}
 					deletes++
 					if tc.deleteUnknown {
 						w.WriteHeader(502)
@@ -309,6 +349,12 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 				if !errors.Is(err, errNewAPIGroupKeyCapacity) || liveChecks.Load() != 0 {
 					t.Fatalf("a saved route should protect the key before checking live routes: %v", err)
 				}
+			}
+			if tc.block == "old_upstream_log" && (!fullWindowChecked.Load() || !errors.Is(err, errNewAPIGroupKeyCapacity)) {
+				t.Fatalf("the oldest window should veto deletion: %v", err)
+			}
+			if tc.block == "old_log_unreadable" && (err == nil || !strings.Contains(err.Error(), "无法确认站点用量，未删除")) {
+				t.Fatalf("an incomplete window must fail closed: %v", err)
 			}
 			if tc.block == "enabled_error" || tc.block == "managed_corrupt" {
 				if err == nil || !strings.Contains(err.Error(), "无法核对路由引用，未清理任何 Key") {
