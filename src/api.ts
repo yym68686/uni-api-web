@@ -227,7 +227,11 @@ export async function controlRequest<T>(path:string,init:RequestInit={}, { backg
  const method=init.method?.toUpperCase() || "GET";
  const read=method==="GET";
  const channelWrite=isChannelWrite(path, method);
- return withRequestDeadline(init.signal, read ? 30_000 : 120_000, !read, async (signal, requestId, responseReceived) => {
+ const optimizationPreview=read && path.startsWith("/v1/channel-management/optimization-preview?");
+ // The server has a 20-second budget to generate the preview. Allow time to
+ // download the complete response for large channel directories afterwards.
+ const deadline=optimizationPreview ? 60_000 : read ? 30_000 : 120_000;
+ return withRequestDeadline(init.signal, deadline, !read, async (signal, requestId, responseReceived) => {
  const currentManagement=read && path.startsWith("/v1/channel-management/query?") && init.cache==="no-cache" && new Headers(init.headers).get("X-Console-Current-Validation")==="1";
  const started=currentManagement?performance.now():0;
  let headers:number|undefined,phase="response_headers",status:number|null=null;

@@ -367,10 +367,16 @@ it("opens a fresh complete optimization preview independently of the old page re
     return Response.json({...optimizationPreview(),filters});
   });
   vi.stubGlobal("fetch",fetch);
-  const preview = await readManagementOptimizationPreview("owner",filters,new AbortController().signal);
-  expect(preview.revision).not.toBe(page().revision);
-  expect(managementOptimizationSnapshot(preview,filters).rows).toHaveLength(61);
-  expect(fetch).toHaveBeenCalledTimes(1);
+  const timeout = vi.spyOn(AbortSignal, "timeout");
+  try {
+    const preview = await readManagementOptimizationPreview("owner",filters,new AbortController().signal);
+    expect(preview.revision).not.toBe(page().revision);
+    expect(managementOptimizationSnapshot(preview,filters).rows).toHaveLength(61);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(timeout).toHaveBeenCalledWith(60_000);
+  } finally {
+    timeout.mockRestore();
+  }
 });
 
 it("uses compact scope rows with separate evidence and rejects a malformed scope", async () => {
