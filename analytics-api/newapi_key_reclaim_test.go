@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -40,6 +41,9 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 		{"secret identity mismatch vetoes cleanup", "secret", false, 0, 1},
 		{"temporary channel vetoes cleanup", "live_route", false, 0, 1},
 		{"managed draft vetoes cleanup", "draft", false, 0, 1},
+		{"disabled offline source does not prevent reclamation", "disabled_offline", false, 1, 2},
+		{"disabled source managed draft still vetoes cleanup", "disabled_draft", false, 0, 1},
+		{"enabled source without a readable provider inventory vetoes cleanup", "enabled_error", false, 0, 1},
 		{"a prior rejection does not hide other eligible keys", "previous_reject", false, 1, 2},
 		{"DELETE throttling ends the attempt and shares cooldown", "delete_429", false, 1, 1},
 		{"incomplete token inventory vetoes cleanup", "incomplete", false, 0, 1},
@@ -131,16 +135,24 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
  VALUES($1,$2,'earlier-job',$3,51,'rejected')`, account, base, retired)
 				candidateID, candidateName = 52, "next"
 				candidateGroup = add(candidateName, candidateID, created+2, true)
-			case "live_route", "draft":
-				source := account + "-source"
-				encrypted, _ := s.control.encrypt("fixture-gateway-administrator")
-				exec(`INSERT INTO console_sources(id,name,base,encrypted_key) VALUES($1,'fixture','https://usage.example',$2)`, source, encrypted)
-				t.Cleanup(func() {
-					db.Exec(`DELETE FROM console_managed_config_state WHERE source_id=$1`, source)
-					db.Exec(`DELETE FROM console_managed_config_versions WHERE source_id=$1`, source)
-					db.Exec(`DELETE FROM console_sources WHERE id=$1`, source)
-				})
-				if tc.block == "draft" {
+			case "live_route", "draft", "disabled_offline", "disabled_draft", "enabled_error":
+				addSource := func(suffix, credential string, enabled bool) string {
+					source := account + suffix
+					encrypted, _ := s.control.encrypt(credential)
+					exec(`INSERT INTO console_sources(id,name,base,encrypted_key,enabled) VALUES($1,'fixture','https://usage.example',$2,$3)`,
+						source, encrypted, enabled)
+					t.Cleanup(func() {
+						db.Exec(`DELETE FROM console_managed_config_state WHERE source_id=$1`, source)
+						db.Exec(`DELETE FROM console_managed_config_versions WHERE source_id=$1`, source)
+						db.Exec(`DELETE FROM console_sources WHERE id=$1`, source)
+					})
+					return source
+				}
+				source := addSource("-a-source", "fixture-gateway-administrator", tc.block != "disabled_draft" && tc.block != "disabled_offline")
+				if tc.block == "disabled_offline" {
+					addSource("-b-source", "fixture-live-gateway-administrator", true)
+				}
+				if tc.block == "draft" || tc.block == "disabled_draft" {
 					draft, _ := s.control.encrypt(`{"providers":[{"api":"fixture-old"}]}`)
 					exec(`WITH draft AS (INSERT INTO console_managed_config_versions(source_id,encrypted_bundle) VALUES($1,$2) RETURNING revision)
  INSERT INTO console_managed_config_state(source_id,draft_revision) SELECT $1,revision FROM draft`, source, draft)
@@ -148,6 +160,7 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 			}
 			exec(`INSERT INTO console_sub_spend_logs(account_id,key_id,log_id,at_ms,actual_cost) VALUES($1,51,1,$2,0.1)`, account, (created+1)*1000)
 			deletes, creates, readInventory := 0, 0, 0
+			var liveChecks atomic.Int32
 			candidatePath := "/api/token/" + strconv.FormatInt(candidateID, 10)
 			withSpendUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
@@ -205,7 +218,32 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 					}
 					newAPIOK(w, map[string]any{"total": len(items), "items": items})
 				case r.URL.Path == "/v1/channel-settings/providers":
-					writeJSON(w, 200, map[string]any{"providers": []configuredProvider{{Provider: "manual-test", API: "sk-fixture-old", Temporary: true}}})
+					liveChecks.Add(1)
+					switch tc.block {
+					case "enabled_error":
+						w.WriteHeader(http.StatusForbidden)
+					case "disabled_offline":
+						if r.Header.Get("Authorization") != "Bearer fixture-live-gateway-administrator" {
+							t.Error("cleanup requested live routes from the disabled source")
+							w.WriteHeader(http.StatusServiceUnavailable)
+							return
+						}
+						// SOURCE enablement must remain fenced between deciding
+						// which gateways to read and sending the deletion.
+						tx, err := db.BeginTx(r.Context(), nil)
+						if err != nil {
+							t.Error(err)
+						} else {
+							_, err := tx.ExecContext(r.Context(), `LOCK TABLE console_sources IN ROW EXCLUSIVE MODE NOWAIT`)
+							tx.Rollback()
+							if databaseErrorClass(err) != "database_lock_timeout" {
+								t.Errorf("source registry writes were not fenced: %v", err)
+							}
+						}
+						writeJSON(w, 200, map[string]any{"providers": []configuredProvider{}})
+					default:
+						writeJSON(w, 200, map[string]any{"providers": []configuredProvider{{Provider: "manual-test", API: "sk-fixture-old", Temporary: true}}})
+					}
 				case r.URL.Path == candidatePath && r.Method == http.MethodDelete:
 					deletes++
 					if tc.deleteUnknown {
@@ -236,6 +274,12 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 			}
 			if tc.block == "generic" && readInventory != 0 {
 				t.Fatal("a generic 400 started cleanup")
+			}
+			if (tc.block == "disabled_offline" || tc.block == "enabled_error") && liveChecks.Load() != 1 {
+				t.Fatalf("expected one live provider check, got %d", liveChecks.Load())
+			}
+			if tc.block == "enabled_error" && !strings.Contains(err.Error(), "无法核对路由引用，未清理任何 Key") {
+				t.Fatalf("missing route safety failure: %v", err)
 			}
 			if tc.creates == 2 {
 				var key, facts int64

@@ -134,33 +134,41 @@ func (c newAPIReclaimCandidate) matches(account string, user int64, token newAPI
 	return token.UserID == c.user && token.Created == c.created
 }
 
-// An inventory hit anywhere is a veto, even for a locally disabled channel.
-// Check live effective providers too, including temporary routes that the
-// configured-channel inventory intentionally filters out.
+func newAPIReclaimRouteFailure(ctx context.Context, stage, source string, status int, class string) error {
+	log.Printf("event=site_test_key_reclaim_route_check_failed stage=%s source_id=%q gateway_status=%d class=%s request_id=%q",
+		stage, source, status, class, consoleRequestID(ctx))
+	return errors.New("无法核对路由引用，未清理任何 Key")
+}
+
+// Saved routes can veto cleanup for any source. Enabled sources also require
+// a live check for temporary routes absent from the configured inventory.
 func (s *Service) newAPIReclaimRouteClear(ctx context.Context, tx *sql.Tx, sources []controlSource, secret string) (bool, error) {
 	var referenced bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM console_configured_channels WHERE key_hashes ? $1 OR key_hashes ? $2)`,
 		tokenHash(secret), tokenHash(strings.TrimPrefix(secret, "sk-"))).Scan(&referenced)
-	if err != nil || referenced {
-		return false, err
+	if err != nil {
+		return false, newAPIReclaimRouteFailure(ctx, "configured_channels", "", 0, databaseErrorClass(err))
+	}
+	if referenced {
+		return false, nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT encrypted_snapshot FROM console_control_snapshots WHERE encrypted_snapshot<>''
  UNION ALL SELECT encrypted_snapshot FROM console_control_bootstraps
  UNION ALL SELECT v.encrypted_bundle FROM console_managed_config_state s JOIN console_managed_config_versions v
  ON s.source_id=v.source_id AND v.revision IN (s.published_revision,s.draft_revision)`)
 	if err != nil {
-		return false, err
+		return false, newAPIReclaimRouteFailure(ctx, "saved_configuration", "", 0, databaseErrorClass(err))
 	}
 	for rows.Next() {
 		var encrypted string
 		if err := rows.Scan(&encrypted); err != nil {
 			rows.Close()
-			return false, err
+			return false, newAPIReclaimRouteFailure(ctx, "saved_configuration", "", 0, databaseErrorClass(err))
 		}
 		raw, err := s.control.decrypt(encrypted)
 		if err != nil || !json.Valid([]byte(raw)) {
 			rows.Close()
-			return false, errors.New("无法核对已保存的路由配置")
+			return false, newAPIReclaimRouteFailure(ctx, "saved_configuration", "", 0, "invalid_configuration")
 		}
 		if strings.Contains(raw, strings.TrimPrefix(secret, "sk-")) {
 			rows.Close()
@@ -170,20 +178,27 @@ func (s *Service) newAPIReclaimRouteClear(ctx context.Context, tx *sql.Tx, sourc
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return false, err
+		return false, newAPIReclaimRouteFailure(ctx, "saved_configuration", "", 0, databaseErrorClass(err))
 	}
 	for _, src := range sources {
 		if src.configKeyError != nil {
-			return false, src.configKeyError
+			return false, newAPIReclaimRouteFailure(ctx, "live_credentials", src.ID, 0, "invalid_configuration")
 		}
 		if src.ConfigKey != "" {
 			src.Key = src.ConfigKey
 		}
 		// A static config fallback cannot prove that temporary routes are absent.
-		res, _, err := subGateway(ctx, src, http.MethodGet, "/v1/channel-settings/providers", nil)
+		res, status, err := subGateway(ctx, src, http.MethodGet, "/v1/channel-settings/providers", nil)
+		if err != nil {
+			class := sourceTransportErrorClass(err)
+			if class == "" {
+				class = "gateway_error"
+			}
+			return false, newAPIReclaimRouteFailure(ctx, "live_providers", src.ID, status, class)
+		}
 		var providers []configuredProvider
-		if err != nil || decodeMap(res["providers"], &providers) != nil || providers == nil {
-			return false, errors.New("无法核对来源的实时路由引用")
+		if decodeMap(res["providers"], &providers) != nil || providers == nil {
+			return false, newAPIReclaimRouteFailure(ctx, "live_providers", src.ID, status, "invalid_response")
 		}
 		for _, provider := range providers {
 			for _, key := range providerKeys(provider.API) {
@@ -200,18 +215,27 @@ func (s *Service) newAPIReclaimRouteClear(ctx context.Context, tx *sql.Tx, sourc
 // the final route check and DELETE. All locks share one short transaction;
 // contention skips cleanup rather than waiting while another import is active.
 func (s *Service) newAPIReclaimRouteLocks(ctx context.Context, tx *sql.Tx) ([]controlSource, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM console_sources ORDER BY id`)
+	// Fence source registration, edits and enablement while using this
+	// enabled set to decide which gateways must be checked before DELETE.
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE console_sources IN SHARE MODE NOWAIT`); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id,enabled FROM console_sources ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	type sourceState struct {
+		id      string
+		enabled bool
+	}
+	var states []sourceState
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var state sourceState
+		if err := rows.Scan(&state.id, &state.enabled); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		ids = append(ids, id)
+		states = append(states, state)
 	}
 	err = rows.Err()
 	rows.Close()
@@ -219,17 +243,22 @@ func (s *Service) newAPIReclaimRouteLocks(ctx context.Context, tx *sql.Tx) ([]co
 		return nil, err
 	}
 	held, _ := ctx.Value(newAPIImportSourceContext{}).(string)
-	sources := make([]controlSource, 0, len(ids))
-	for _, id := range ids {
-		if id != held {
+	sources := make([]controlSource, 0, len(states))
+	for _, state := range states {
+		// A source disabled during an earlier write may still have that
+		// write in flight. Keep its advisory lock for the saved-route check.
+		if state.id != held {
 			var locked bool
-			if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock($1)`, controlLockID(id)).Scan(&locked); err != nil || !locked {
+			if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock($1)`, controlLockID(state.id)).Scan(&locked); err != nil || !locked {
 				return nil, errControlsBusy
 			}
 		}
-		src, err := s.control.scanControlSource(tx.QueryRowContext(ctx, `SELECT `+controlSourceColumns+` FROM console_sources WHERE id=$1`, id))
+		if !state.enabled {
+			continue
+		}
+		src, err := s.control.sourceFrom(ctx, tx, state.id)
 		if err != nil {
-			return nil, err
+			return nil, newAPIReclaimRouteFailure(ctx, "live_credentials", state.id, 0, "source_unavailable")
 		}
 		sources = append(sources, src)
 	}
@@ -370,7 +399,7 @@ func (s *Service) newAPIReclaimOne(parent context.Context, account, base, job, s
 		}
 		clear, err := s.newAPIReclaimRouteClear(ctx, routes, sources, secret)
 		if err != nil {
-			return false, errors.New("无法核对路由引用，未清理任何 Key")
+			return false, err
 		}
 		if clear {
 			deleted, err := s.sendNewAPIReclaim(ctx, account, base, job, scope, c, auth, secret)
