@@ -13,6 +13,8 @@ import {
 } from "./managementQuery";
 import type { ManagementPage, ManagementSelection, ManagementOptimizationPreview } from "./managementQuery";
 import { controlRequest } from "./api";
+import { optimizationFixture } from "./channelOptimization.test-data";
+import { buildOptimizationPlan } from "./channelOptimizationPlan";
 
 it("negotiates the lightweight view only for pages without live unit prices", async () => {
   const received: (string | null)[] = [];
@@ -361,6 +363,7 @@ it("opens a fresh complete optimization preview independently of the old page re
     expect([...url.searchParams.keys()]).toEqual(["filters"]);
     expect(JSON.parse(url.searchParams.get("filters")!)).toEqual(filters);
     expect(init.method).toBeUndefined(); expect(init.cache).toBe("no-store");
+    expect(new Headers(init.headers).get("X-Console-Optimization-View")).toBe("compact-v2");
     return Response.json({...optimizationPreview(),filters});
   });
   vi.stubGlobal("fetch",fetch);
@@ -368,6 +371,33 @@ it("opens a fresh complete optimization preview independently of the old page re
   expect(preview.revision).not.toBe(page().revision);
   expect(managementOptimizationSnapshot(preview,filters).rows).toHaveLength(61);
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("uses compact scope rows with separate evidence and rejects a malformed scope", async () => {
+  const snapshot = optimizationFixture();
+  const preview = {
+    format: "management-optimization-preview-v2",
+    owner: "owner", filters: snapshot.filters, revision: "current", read_at_ms: 100, total: 1,
+    rows: [{ id: "a:1", account: { id: "a" }, target: { group_id: 1 } }],
+    input: { accounts: snapshot.accounts, channels: snapshot.inventory, imports: snapshot.imports.data,
+      unavailable_imports: [], routes: snapshot.routes, checks: snapshot.checks },
+    prices: snapshot.prices,
+  };
+  const read = () => readManagementOptimizationPreview("owner", snapshot.filters, new AbortController().signal);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(preview)));
+  const original = buildOptimizationPlan(snapshot, ["add", "availability"]);
+  expect(original.changes.length).toBeGreaterThan(0);
+  expect(buildOptimizationPlan(managementOptimizationSnapshot(await read(), snapshot.filters), ["add", "availability"]))
+    .toEqual(original);
+
+  for (const invalid of [
+    { ...preview, total: 2 },
+    { ...preview, total: 2, rows: [...preview.rows, ...preview.rows] },
+    { ...preview, rows: [{ ...preview.rows[0], target: { group_id: 0 } }] },
+  ]) {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(invalid)));
+    await expect(read()).rejects.toThrow("优化预览读取不完整");
+  }
 });
 
 it("rejects incomplete, cross-owner and changed-filter previews instead of falling back to the old selection", async () => {

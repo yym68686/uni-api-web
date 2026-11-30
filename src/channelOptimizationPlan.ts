@@ -56,8 +56,13 @@ export const optimizationEvents = [
   ...tierOptimizationEvents,
 ] as const;
 export type OptimizationEvent = (typeof optimizationEvents)[number]["id"];
+export type OptimizationScopeRow = Pick<ManagementRow, "id" | "configured"> & {
+  account: Pick<SubAccount, "id">;
+  target: Pick<SubTarget, "group_id">;
+};
+
 export interface OptimizationSnapshot {
-  rows: ManagementRow[];
+  rows: OptimizationScopeRow[];
   accounts: SubAccount[];
   inventory: ManagedChannel[];
   imports: SubImports;
@@ -133,7 +138,7 @@ const protocolSibling = (provider: string, protocol: string) =>
 // A configured provider only counts as joined when an actual caller key routes
 // to it (or its key-owned copy). An unreadable source is never "not joined".
 export function managementJoinState(
-  row: ManagementRow,
+  row: OptimizationScopeRow,
   imports: SubImports | undefined,
   routes: Record<string, Routes>,
 ): "joined" | "unjoined" | "unknown" {

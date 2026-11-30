@@ -19,7 +19,7 @@ import type { SubFilters } from "./sub2apiPreferences";
 import type { InstalledChannel } from "./sub2apiImports";
 import type { Routes } from "./channelRouteData";
 import type { ModelPrice } from "./types";
-import type { OptimizationSnapshot } from "./channelOptimizationPlan";
+import type { OptimizationScopeRow, OptimizationSnapshot } from "./channelOptimizationPlan";
 import type { FingerprintTarget, FingerprintRecord } from "./ModelFingerprints";
 
 export interface ManagementPage {
@@ -110,6 +110,13 @@ export interface ManagementOptimizationPreview extends Omit<ManagementSelection,
   filters: SubFilters;
   fingerprint_reference?: string;
 }
+
+interface CompactManagementOptimizationPreview
+  extends Omit<ManagementOptimizationPreview, "format" | "eligible" | "eligible_count" | "rows"> {
+  format: "management-optimization-preview-v2";
+  rows: OptimizationScopeRow[];
+}
+type OptimizationPreview = ManagementOptimizationPreview | CompactManagementOptimizationPreview;
 
 export interface ManagementTierSelection extends Pick<ManagementSelection, "revision" | "read_at_ms" | "total" | "eligible_count" | "eligible"> {
   format: "management-tier-selection-v1";
@@ -541,18 +548,44 @@ function validateManagementSelection(selection: ManagementSelection | Management
     throw Error("检测选择与筛选结果不一致，请重新读取");
 }
 
+function validateCompactOptimizationPreview(preview: CompactManagementOptimizationPreview) {
+  if (
+    !preview.revision ||
+    !count(preview.read_at_ms) ||
+    !count(preview.total) ||
+    !Array.isArray(preview.rows) ||
+    preview.rows.length !== preview.total ||
+    !preview.rows.every(row => typeof row?.id === "string" && row.id &&
+      typeof row.account?.id === "string" && count(row.target?.group_id) &&
+      (row.configured == null
+        ? !!row.account.id && row.target.group_id > 0
+        : typeof row.configured.source_id === "string" && typeof row.configured.provider === "string" &&
+          Array.isArray(row.configured.members))) ||
+    new Set(preview.rows.map(row => row.id)).size !== preview.rows.length ||
+    !preview.input ||
+    !Array.isArray(preview.input.accounts) ||
+    !Array.isArray(preview.input.channels) ||
+    !Array.isArray(preview.input.imports) ||
+    !Array.isArray(preview.input.checks) ||
+    !preview.input.routes ||
+    !Array.isArray(preview.prices)
+  ) {
+    throw Error("优化预览读取不完整，请重新读取");
+  }
+}
+
 // Opening a preview starts a new review; it does not execute the old page's
 // selection. Never fall back to a stale page or weaken batch detection's fence.
 export async function readManagementOptimizationPreview(
   owner: string,
   filters: SubFilters,
   signal: AbortSignal,
-): Promise<ManagementOptimizationPreview> {
-  let preview: ManagementOptimizationPreview;
+): Promise<OptimizationPreview> {
+  let preview: OptimizationPreview;
   try {
-    preview = await controlRequest<ManagementOptimizationPreview>(
+    preview = await controlRequest<OptimizationPreview>(
       path(filters).replace("/query?", "/optimization-preview?"),
-      { signal, cache: "no-store" },
+      { signal, cache: "no-store", headers: { "X-Console-Optimization-View": "compact-v2" } },
     );
   } catch (error) {
     if (error instanceof ApiError && (error.status === 404 || error.status === 400 && error.message.trim() === "筛选参数无效"))
@@ -560,15 +593,17 @@ export async function readManagementOptimizationPreview(
     throw error;
   }
   signal.throwIfAborted();
-  if (preview.format !== "management-optimization-preview-v1" || preview.owner !== owner ||
+  if (!preview || preview.owner !== owner ||
     !preview.filters || Object.entries(filters).some(([key, value]) => (preview.filters[key as keyof SubFilters] || "") !== value))
     throw Error("优化预览范围不一致，请重新读取");
-  validateManagementSelection(preview);
+  if (preview.format === "management-optimization-preview-v2") validateCompactOptimizationPreview(preview);
+  else if (preview.format === "management-optimization-preview-v1") validateManagementSelection(preview);
+  else throw Error("优化预览数据格式不支持，请刷新后重试");
   return preview;
 }
 
 export function managementOptimizationSnapshot(
-  selection: Pick<ManagementSelection, "rows" | "input" | "prices"> & { fingerprint_reference?: string },
+  selection: Pick<OptimizationPreview, "rows" | "input" | "prices"> & { fingerprint_reference?: string },
   filters: SubFilters,
 ): OptimizationSnapshot {
   return {

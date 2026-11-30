@@ -16,6 +16,92 @@ type managementOptimizationResponse struct {
 	FingerprintReference string                 `json:"fingerprint_reference"`
 }
 
+const managementOptimizationViewHeader = "X-Console-Optimization-View"
+const managementOptimizationCompactView = "compact-v2"
+
+// The planner uses list rows only to select the bindings in scope. It reads
+// evidence from Input, so copying model checks into each row (and again into
+// an eligible list for a different action) only increases the response size.
+type managementOptimizationRow struct {
+	ID      string `json:"id"`
+	Account struct {
+		ID string `json:"id"`
+	} `json:"account"`
+	Target struct {
+		GroupID int64 `json:"group_id"`
+	} `json:"target"`
+	Configured *managementQueryChannel `json:"configured,omitempty"`
+}
+
+type managementOptimizationCompactResponse struct {
+	Format               string                      `json:"format"`
+	Owner                string                      `json:"owner"`
+	Filters              managementQueryFilters      `json:"filters"`
+	Revision             string                      `json:"revision"`
+	ReadAtMS             int64                       `json:"read_at_ms"`
+	Total                int                         `json:"total"`
+	Rows                 []managementOptimizationRow `json:"rows"`
+	Input                managementQueryInput        `json:"input"`
+	Prices               []Price                     `json:"prices"`
+	FingerprintReference string                      `json:"fingerprint_reference"`
+}
+
+func compactManagementOptimization(preview managementOptimizationResponse) managementOptimizationCompactResponse {
+	in := preview.Input
+	rows := make([]managementOptimizationRow, len(preview.Rows))
+	bound := make(map[string]bool)
+	include := func(channel managementChannel) {
+		for _, g := range managementBoundGroups(channel) {
+			if g.AccountID != "" && g.GroupID > 0 {
+				bound[qualityGroupID(g.AccountID, g.GroupID)] = true
+			}
+		}
+	}
+	// Keep all bound groups, including off-filter siblings of a multi-key
+	// provider. Missing one could change a recommendation about the binding.
+	for _, channel := range in.Channels {
+		include(channel)
+	}
+	for _, channel := range in.Imports {
+		include(managementChannel{subInstalledChannel: channel})
+	}
+	for i, row := range preview.Rows {
+		out := &rows[i]
+		out.ID, out.Account.ID, out.Target.GroupID, out.Configured = row.ID, row.Account.ID, row.Target.GroupID, row.Configured
+		if row.Configured != nil {
+			include(row.Configured.managementChannel)
+			for _, channel := range row.Configured.Members {
+				include(channel)
+			}
+		}
+	}
+	// A site fingerprint can be displayed by a configured provider. Preserve
+	// its display names even if no active binding reads that group's models.
+	labels := make(map[string]bool, len(in.Fingerprints))
+	for _, record := range in.Fingerprints {
+		labels[qualityGroupID(record.Account, record.Group)] = true
+	}
+	in.Accounts = append([]subAccount{}, in.Accounts...)
+	for i := range in.Accounts {
+		account := &in.Accounts[i]
+		targets := account.Targets
+		account.Targets = []subTarget{}
+		for _, target := range targets {
+			id := qualityGroupID(account.ID, target.GroupID)
+			if bound[id] {
+				account.Targets = append(account.Targets, target)
+			} else if labels[id] {
+				account.Targets = append(account.Targets, subTarget{GroupID: target.GroupID, Name: target.Name})
+			}
+		}
+	}
+	return managementOptimizationCompactResponse{
+		Format: "management-optimization-preview-v2", Owner: preview.Owner, Filters: preview.Filters,
+		Revision: preview.Revision, ReadAtMS: preview.ReadAtMS, Total: len(rows), Rows: rows,
+		Input: in, Prices: preview.Prices, FingerprintReference: preview.FingerprintReference,
+	}
+}
+
 type managementOptimizationPreviewKey struct{}
 type managementOptimizationTierFiltersKey struct{}
 
@@ -27,6 +113,7 @@ const managementOptimizationTimeoutMessage = "优化预览读取超时，请重�
 func (s *Service) managementOptimizationPreview(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(managementTraceContext(r.Context()))
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Add("Vary", managementOptimizationViewHeader)
 	owner, err := s.controlUser(r)
 	if err != nil {
 		http.Error(w, "请重新登录", http.StatusUnauthorized)
@@ -69,7 +156,6 @@ func (s *Service) managementOptimizationPreview(w http.ResponseWriter, r *http.R
 		http.Error(w, message, status)
 	} else {
 		page, view, rows := snapshot.Page, snapshot.View, snapshot.Rows
-		eligible := managementEligibleRows(rows)
 		response := r.WithContext(ctx)
 		// Preview bodies can contain hundreds of rows. Use the fast gzip
 		// encoder when negotiated instead of spending the remaining read
@@ -78,13 +164,21 @@ func (s *Service) managementOptimizationPreview(w http.ResponseWriter, r *http.R
 			response.Header = r.Header.Clone()
 			response.Header.Set("Accept-Encoding", "gzip")
 		}
-		err = writeManagementJSON(w, response, managementOptimizationResponse{
+		preview := managementOptimizationResponse{
 			managementSelectionResponse: managementSelectionResponse{
 				Format: "management-optimization-preview-v1", Revision: page.Revision, ReadAtMS: page.ReadAtMS,
-				Total: len(rows), EligibleCount: len(eligible), Rows: rows,
-				Eligible: eligible, Input: view.Input, Prices: view.Prices,
+				Total: len(rows), Rows: rows, Input: view.Input, Prices: view.Prices,
 			}, Owner: owner, Filters: filters, FingerprintReference: currentFingerprintCatalog().commit,
-		})
+		}
+		var payload any
+		if r.Header.Get(managementOptimizationViewHeader) == managementOptimizationCompactView {
+			payload = compactManagementOptimization(preview)
+		} else {
+			preview.Eligible = managementEligibleRows(rows)
+			preview.EligibleCount = len(preview.Eligible)
+			payload = preview
+		}
+		err = writeManagementJSON(w, response, payload)
 		if err != nil {
 			class = "management_response_write_failed"
 			if errors.Is(err, context.DeadlineExceeded) && w.Header().Get("Content-Length") == "" {

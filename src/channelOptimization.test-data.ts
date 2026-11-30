@@ -1,9 +1,10 @@
 import type { OptimizationSnapshot } from "./channelOptimizationPlan";
+import type { ManagementRow } from "./channelManagement";
 import type { SubAccount, SubTarget } from "./Sub2apiChecks";
 import type { SubModelCheck } from "./sub2apiResults";
 import type { InstalledChannel } from "./sub2apiImports";
 import { subFilterDefaults } from "./sub2apiPreferences";
-export function optimizationFixture(): OptimizationSnapshot {
+export function optimizationFixture(): OptimizationSnapshot & { rows: ManagementRow[] } {
   const target: SubTarget = {
     group_id: 1,
     name: "Group",

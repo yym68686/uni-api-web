@@ -126,6 +126,7 @@ func TestManagementOptimizationPreviewKeepsSelectedProjectionAcrossLargeDirector
 	r := httptest.NewRequest(http.MethodGet, "/v1/channel-management/optimization-preview?"+url.Values{"filters": {mustJSON(filters)}}.Encode(), nil)
 	r.AddCookie(&http.Cookie{Name: "uni_console_session", Value: session})
 	handler := s.Handler()
+	var legacyBytes int
 	call := func() managementOptimizationResponse {
 		t.Helper()
 		output.Reset()
@@ -150,6 +151,7 @@ func TestManagementOptimizationPreviewKeepsSelectedProjectionAcrossLargeDirector
 			}
 		}
 		t.Logf("large preview: groups=%d models>=%d bytes=%d elapsed=%s", len(preview.Rows), 842*242, w.Body.Len(), time.Since(started))
+		legacyBytes = w.Body.Len()
 		return preview
 	}
 	call()
@@ -171,6 +173,25 @@ func TestManagementOptimizationPreviewKeepsSelectedProjectionAcrossLargeDirector
 	if preview.Rows[0].Selected.Result.ServiceTiers["fast"].Status != "supported" {
 		t.Fatal("large preview lost service-tier evidence")
 	}
+	compact := r.Clone(r.Context())
+	compact.Header.Set(managementOptimizationViewHeader, managementOptimizationCompactView)
+	wCompact := httptest.NewRecorder()
+	compactAt := time.Now()
+	handler.ServeHTTP(wCompact, compact)
+	var slim managementOptimizationCompactResponse
+	if err := json.Unmarshal(wCompact.Body.Bytes(), &slim); err != nil || wCompact.Code != 200 ||
+		slim.Format != "management-optimization-preview-v2" || slim.Total != len(preview.Rows) ||
+		slim.Revision != preview.Revision || slim.Owner != preview.Owner || slim.Filters != filters ||
+		len(slim.Rows) != len(preview.Rows) || wCompact.Body.Len() >= legacyBytes/10 {
+		t.Fatalf("compact preview lost data or failed size budget: status=%d bytes=%d total=%d err=%v", wCompact.Code, wCompact.Body.Len(), slim.Total, err)
+	}
+	for i, row := range slim.Rows {
+		baseline := preview.Rows[i]
+		if row.ID != baseline.ID || row.Account.ID != baseline.Account.ID || row.Target.GroupID != baseline.Target.GroupID {
+			t.Fatal("compact preview lost ordered scope", row.ID)
+		}
+	}
+	t.Logf("large compact preview: groups=%d bytes=%d legacy_bytes=%d elapsed=%s", slim.Total, wCompact.Body.Len(), legacyBytes, time.Since(compactAt))
 	repairAt := time.Now()
 	if n, err := repairManagementTierSignals(context.Background(), s.control.db); err != nil || n != 204 {
 		t.Fatal("could not recover legacy tier rows at production cardinality", n, err)
@@ -194,6 +215,36 @@ func TestManagementOptimizationPreviewKeepsSelectedProjectionAcrossLargeDirector
 		t.Fatalf("large cold list did not match the filtered groups via the fast path: %d\n%s", w.Code, logs)
 	}
 	t.Logf("large cold availability page: groups=842 models>=%d elapsed=%s", 842*242, time.Since(refreshAt))
+}
+
+func TestCompactManagementOptimizationKeepsAllBoundAndFingerprintGroups(t *testing.T) {
+	targets := []subTarget{}
+	for i := int64(1); i <= 6; i++ {
+		targets = append(targets, subTarget{GroupID: i, Name: "group", Models: []subModelResult{{Model: "m", State: "done", Result: &subResult{CheckedAt: i}}}})
+	}
+	imported := subInstalledChannel{AccountID: "a", GroupID: 1}
+	native := managementChannel{subInstalledChannel: subInstalledChannel{Kind: "configured", BindingStatus: "matched",
+		BoundKeys: []subBoundKey{{AccountID: "a", GroupID: 2}, {AccountID: "a", GroupID: 3}}}}
+	rowMember := managementChannel{subInstalledChannel: subInstalledChannel{AccountID: "a", GroupID: 4}}
+	in := managementQueryInput{
+		Accounts: []subAccount{{ID: "a", Name: "Site", Targets: targets}}, Channels: []managementChannel{native},
+		Imports:      []subInstalledChannel{imported},
+		Fingerprints: []managementFingerprintRecord{{fingerprintRecord: fingerprintRecord{fingerprintTarget: fingerprintTarget{Account: "a", Group: 5}}}},
+	}
+	preview := compactManagementOptimization(managementOptimizationResponse{managementSelectionResponse: managementSelectionResponse{
+		Input: in, Rows: []managementQueryRow{
+			{ID: "a:1", Account: in.Accounts[0], Target: targets[0]},
+			{ID: "native", Configured: &managementQueryChannel{Members: []managementChannel{rowMember}}},
+		},
+	}})
+	want := append(append([]subTarget{}, targets[:4]...), subTarget{GroupID: 5, Name: "group"})
+	if !reflect.DeepEqual(preview.Input.Accounts[0].Targets, want) || len(in.Accounts[0].Targets) != 6 {
+		t.Fatal("compact preview lost bound evidence, fingerprint labels, or mutated its snapshot")
+	}
+	if preview.Rows[0].Account.ID != "a" || preview.Rows[0].Target.GroupID != 1 ||
+		!reflect.DeepEqual(preview.Rows[1].Configured.Members, []managementChannel{rowMember}) {
+		t.Fatal("compact preview lost a site or configured row")
+	}
 }
 
 func TestManagementOptimizationPreviewDoesNotFallBackForUnrelatedLegacyEvidence(t *testing.T) {
