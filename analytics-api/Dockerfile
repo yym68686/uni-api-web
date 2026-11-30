@@ -1,4 +1,4 @@
-FROM golang:1.26-bookworm AS build
+FROM public.ecr.aws/docker/library/golang:1.26-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -6,7 +6,7 @@ COPY . .
 ENV CGO_ENABLED=0
 RUN go build -trimpath -ldflags='-s -w' -o /out/analytics-api .
 
-FROM node:24-bookworm-slim
+FROM public.ecr.aws/docker/library/node:24-bookworm-slim
 ENV FINGERPRINT_CATALOG_SYNC=1
 # Bootstrap HTTPS on the slim image before installing its own CA package.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
