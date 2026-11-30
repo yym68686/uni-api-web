@@ -373,7 +373,7 @@ it("opens a fresh complete optimization preview independently of the old page re
     expect(preview.revision).not.toBe(page().revision);
     expect(managementOptimizationSnapshot(preview,filters).rows).toHaveLength(61);
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(timeout).toHaveBeenCalledWith(60_000);
+    expect(timeout).toHaveBeenCalledWith(90_000);
   } finally {
     timeout.mockRestore();
   }

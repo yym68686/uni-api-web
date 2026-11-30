@@ -251,22 +251,24 @@ func managementToolMatches(target subTarget, filter, model string) bool {
 	return false
 }
 
+func managementConfiguredPrice(canonical string, prices []Price) *Price {
+	for _, price := range prices {
+		if price.Model == canonical && subValidCost(&price.Input) != nil && subValidCost(&price.Output) != nil &&
+			(price.Verified || price.Source == "manual" || price.Input > 0 || price.Output > 0) {
+			return &price
+		}
+	}
+	return nil
+}
+
 func managementPriceAssessment(check managementQueryCheck, prices []Price) (status, comparison string) {
 	comparison = "unknown"
 	var usage *subUsage
 	if check.Result != nil {
 		usage = check.Result.Availability.Usage
 	}
-	var expected *Price
 	canonical := canonicalPriceModel(check.Model)
-	for _, price := range prices {
-		if price.Model == canonical && subValidCost(&price.Input) != nil && subValidCost(&price.Output) != nil &&
-			(price.Verified || price.Source == "manual" || price.Input > 0 || price.Output > 0) {
-			copy := price
-			expected = &copy
-			break
-		}
-	}
+	expected := managementConfiguredPrice(canonical, prices)
 	var tier *PromptPriceTier
 	for _, price := range modelCatalog {
 		if price.Model == canonical {

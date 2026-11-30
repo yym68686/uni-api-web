@@ -17,20 +17,26 @@ func (s *Service) attachManagementPageSummaryUsageFrom(ctx context.Context, db c
 }
 
 func (s *Service) attachManagementSummaryUsageFrom(ctx context.Context, db controlQueryDB, owner string, accounts []subAccount, reuse *managementReceiptReuse) error {
-	tx, pinned := db.(*sql.Tx)
-	if !pinned || tx == nil {
-		return s.attachManagementPageUsageFrom(ctx, db, owner, accounts, reuse)
-	}
-	probes := subUsageProbes(accounts)
+	return s.attachManagementSummaryProbesFrom(ctx, db, owner, subUsageProbes(accounts), reuse)
+}
+
+func (s *Service) attachManagementSummaryProbesFrom(ctx context.Context, db controlQueryDB, owner string, probes map[string][]*subProbe, reuse *managementReceiptReuse) error {
 	if len(probes) == 0 {
 		return ctx.Err()
+	}
+	raw := func() error {
+		return s.subAttachUsageProbesWithCurrentFrom(reuse.traceRawIDs(ctx, db, owner), db, owner, probes, reuse.current(db, owner))
+	}
+	tx, pinned := db.(*sql.Tx)
+	if !pinned || tx == nil {
+		return raw()
 	}
 	var complete bool
 	if err := tx.QueryRowContext(ctx, `SELECT complete FROM console_management_projection_state WHERE singleton`).Scan(&complete); err != nil {
 		return err
 	}
 	if !complete {
-		return s.attachManagementPageUsageFrom(ctx, db, owner, accounts, reuse)
+		return raw()
 	}
 	enableManagementReceiptSetScope(ctx, db, complete)
 	current := reuse.current(db, owner)

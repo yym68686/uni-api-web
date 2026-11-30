@@ -187,11 +187,17 @@ func (s *Service) hydrateManagementPageFrom(ctx context.Context, db controlQuery
 		}
 		if !managementListView(ctx) {
 			stages.next("hydrate_receipts")
-			usageAccounts := subset
-			if managementSelectedReceipts(ctx) && filters.Model != "" {
-				usageAccounts = managementPageUsageAccounts(subset, filters.Model, fullGroups)
+			var probes map[string][]*subProbe
+			if compact && filters.Model == "" {
+				probes = managementOptimizationPriceProbes(subset, view.Prices, filters.PriceStatus)
+			} else {
+				usageAccounts := subset
+				if managementSelectedReceipts(ctx) && filters.Model != "" {
+					usageAccounts = managementPageUsageAccounts(subset, filters.Model, fullGroups)
+				}
+				probes = subUsageProbes(usageAccounts)
 			}
-			if err := s.attachManagementPageSummaryUsageFrom(ctx, db, owner, usageAccounts, view.receiptReuse); err != nil {
+			if err := s.attachManagementSummaryProbesFrom(ctx, db, owner, probes, view.receiptReuse); err != nil {
 				return err
 			}
 		}

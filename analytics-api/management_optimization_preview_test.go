@@ -237,6 +237,7 @@ func TestManagementCompactOptimizationHydratesBoundGroupsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.Input.Imports = []subInstalledChannel{{AccountID: "a", GroupID: 1}}
+	view.Prices = []Price{{Model: "gpt-5.5", Input: 2, Output: 4, Verified: true}}
 	rows := []managementQueryRow{
 		{ID: "a:1", Account: subAccount{ID: "a"}, Target: subTarget{GroupID: 1}},
 		{ID: "a:2", Account: subAccount{ID: "a"}, Target: subTarget{GroupID: 2}},
@@ -255,9 +256,44 @@ func TestManagementCompactOptimizationHydratesBoundGroupsOnly(t *testing.T) {
 		t.Fatal("bound group lost its custom model evidence", len(checks))
 	}
 	for _, check := range checks {
-		if check.Result == nil || check.Result.Availability.TTFT == nil || *check.Result.Availability.TTFT != 123 ||
-			check.Result.Availability.Usage == nil || check.Result.Availability.Usage.InputPrice == nil || *check.Result.Availability.Usage.InputPrice != 2 {
-			t.Fatal("bound group did not retain its fresh diagnostics and receipt", check.Model)
+		if check.Result == nil || check.Result.Availability.TTFT == nil || *check.Result.Availability.TTFT != 123 {
+			t.Fatal("bound group lost fresh diagnostics", check.Model)
+		}
+		usage := check.Result.Availability.Usage
+		if check.Model == "gpt-5.5" && (usage == nil || usage.InputPrice == nil || *usage.InputPrice != 2) ||
+			check.Model != "gpt-5.5" && usage != nil || check.Result.Quality.Usage != nil {
+			t.Fatal("preview did not restrict receipt lookups to comparable availability checks", check.Model)
+		}
+	}
+}
+
+func TestManagementOptimizationPriceProbesPreserveComparisonFilters(t *testing.T) {
+	result := func(id string) *subResult {
+		return &subResult{Availability: subProbe{ID: id}, Quality: subProbe{ID: id + "-quality"}}
+	}
+	accounts := []subAccount{{Targets: []subTarget{
+		{Result: result("legacy-astra"), Models: []subModelResult{
+			{Model: "gpt-5.5-alias", Result: result("alias")},
+			{Model: "unconfirmed", Result: result("unconfirmed")},
+			{Model: "unpriced", Result: result("unpriced")},
+		}},
+		{Result: result("superseded-astra"), Models: []subModelResult{{Model: checkModel, State: "idle"}}},
+	}}}
+	prices := []Price{
+		{Model: "gpt-5.5", Input: 2, Output: 4, Verified: true},
+		{Model: checkModel, Input: 2, Output: 4, Verified: true},
+		{Model: "unconfirmed", Source: "manual"},
+		{Model: "unpriced", Source: "fact-discovered"},
+	}
+	for _, filter := range []string{"", "normal", "abnormal", "unconfirmed", "unconfirmed_match", "unconfirmed_mismatch"} {
+		probes := managementOptimizationPriceProbes(accounts, prices, filter)
+		unverified := filter == "unconfirmed_match" || filter == "unconfirmed_mismatch"
+		want := 2
+		if unverified {
+			want++
+		}
+		if len(probes) != want || len(probes["alias"]) != 1 || len(probes["legacy-astra"]) != 1 || (len(probes["unconfirmed"]) != 0) != unverified {
+			t.Fatalf("incorrect receipt scope for filter %q: %v", filter, probes)
 		}
 	}
 }

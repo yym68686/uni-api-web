@@ -74,6 +74,43 @@ func managementOptimizationBoundGroups(in managementQueryInput, rows []managemen
 	return bound
 }
 
+// The planner reads receipts only for availability unit-price comparisons.
+// Without a price filter, only a verified reference can produce a price fault.
+// The comparison subfilters also use unpublished but configured prices.
+func managementOptimizationPriceProbes(accounts []subAccount, prices []Price, priceFilter string) map[string][]*subProbe {
+	compareUnverified := priceFilter == "unconfirmed_match" || priceFilter == "unconfirmed_mismatch"
+	comparable := map[string]bool{}
+	probes := map[string][]*subProbe{}
+	include := func(model string, result *subResult) {
+		if result == nil || result.Availability.ID == "" {
+			return
+		}
+		match, known := comparable[model]
+		if !known {
+			price := managementConfiguredPrice(canonicalPriceModel(model), prices)
+			match = price != nil && (price.Verified || compareUnverified)
+			comparable[model] = match
+		}
+		if match {
+			probe := &result.Availability
+			probes[probe.ID] = append(probes[probe.ID], probe)
+		}
+	}
+	for _, account := range accounts {
+		for _, target := range account.Targets {
+			hasAstra := false
+			for _, check := range target.Models {
+				hasAstra = hasAstra || check.Model == checkModel
+				include(check.Model, check.Result)
+			}
+			if !hasAstra {
+				include(checkModel, target.Result)
+			}
+		}
+	}
+	return probes
+}
+
 func compactManagementOptimization(preview managementOptimizationResponse) managementOptimizationCompactResponse {
 	in := preview.Input
 	bound := managementOptimizationBoundGroups(in, preview.Rows)
@@ -137,9 +174,17 @@ func (s *Service) managementOptimizationPreview(w http.ResponseWriter, r *http.R
 		http.Error(w, "筛选参数无效", http.StatusBadRequest)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
 	compact := r.Header.Get(managementOptimizationViewHeader) == managementOptimizationCompactView
+	allModels := compact && filters.Model == ""
+	timeout := 20 * time.Second
+	if allModels {
+		// The all-model scope still needs complete evidence for every bound
+		// group. Leave headroom for a cold read while keeping the same deadline
+		// for the much smaller single-model scope.
+		timeout = 35 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
 	if compact {
 		ctx = context.WithValue(ctx, managementCompactOptimizationKey{}, true)
 	}
@@ -169,10 +214,9 @@ func (s *Service) managementOptimizationPreview(w http.ResponseWriter, r *http.R
 	} else {
 		page, view, rows := snapshot.Page, snapshot.View, snapshot.Rows
 		response := r.WithContext(ctx)
-		// Preview bodies can contain hundreds of rows. Use the fast gzip
-		// encoder when negotiated instead of spending the remaining read
-		// budget compressing the large, one-use response at Brotli level 5.
-		if managementAcceptsGzip(r.Header.Get("Accept-Encoding")) {
+		// Let the wide preview negotiate Brotli to limit transfer time on
+		// slower links. The smaller or legacy preview favors faster encoding.
+		if !allModels && managementAcceptsGzip(r.Header.Get("Accept-Encoding")) {
 			response.Header = r.Header.Clone()
 			response.Header.Set("Accept-Encoding", "gzip")
 		}
