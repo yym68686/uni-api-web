@@ -32,7 +32,9 @@ func (s *Service) observationCopyLabels(ctx context.Context, src controlSource, 
 	}
 	wanted := map[string][]string{}
 	for provider, key := range configuredCopyCallers(state, callers) {
-		wanted[provider] = []string{key}
+		if key != "" {
+			wanted[provider] = []string{key}
+		}
 	}
 	labels, _ := readConfiguredCopyLabels(ctx, s.control.db, src, wanted, nil)
 	// Promoted copies no longer have a temporary-channel record. Verify their
@@ -77,7 +79,13 @@ func (s *Service) observationCopyLabels(ctx context.Context, src controlSource, 
 func configuredCopyCallers(state subGatewayControls, callers map[string]bool) map[string]string {
 	wanted := map[string]string{}
 	for _, channel := range state.Temporary {
-		if !channel.IdentityChanged && channel.KeyID != "" && (callers == nil || callers[channel.KeyID]) && isConfiguredCopyID(channel.Provider) {
+		if !isConfiguredCopyID(channel.Provider) {
+			continue
+		}
+		// Keep the record even without a usable caller, so management will
+		// not try to label this channel as a promoted copy.
+		wanted[channel.Provider] = ""
+		if !channel.IdentityChanged && channel.KeyID != "" && (callers == nil || callers[channel.KeyID]) {
 			wanted[channel.Provider] = channel.KeyID
 		}
 	}
@@ -91,8 +99,10 @@ func readManagementCopyLabels(ctx context.Context, db controlQueryDB, src contro
 		if !isConfiguredCopyID(provider) || snapshot.Copies[provider] || snapshot.Providers[provider].Fingerprint == "" {
 			continue
 		}
-		if key := snapshot.CopyKeys[provider]; key != "" {
-			wanted[provider] = []string{key}
+		if key, temporary := snapshot.CopyKeys[provider]; temporary {
+			if key != "" {
+				wanted[provider] = []string{key}
+			}
 		} else if len(keys) > 0 {
 			// Promoted definitions no longer appear in temporary_channels.
 			// Their generated ID can still prove an origin for a source key.
@@ -143,66 +153,103 @@ func configuredCopyDisplayLabels(src controlSource, wanted map[string][]string, 
 			verified[item.Provider] = item
 		}
 	}
+	parentsByKey := map[string]map[string]string{}
 	labels := map[string]string{}
-	ambiguous := map[string]bool{}
-	add := func(provider, label string) {
-		if previous, exists := labels[provider]; exists && previous != label {
-			ambiguous[provider] = true
-		}
-		labels[provider] = label
-	}
-	matches := func(copyID, origin string, keys []string) bool {
-		return slices.ContainsFunc(keys, func(key string) bool {
-			return key != "" && copyID == configuredImportName(origin, key)
-		})
-	}
-	for _, origin := range verified {
-		if generatedSubProvider(origin.Provider) {
-			continue // Do not replace one generated ID with another.
-		}
-		for copyID, keys := range wanted {
-			if !matches(copyID, origin.Provider, keys) {
+	for provider, keys := range wanted {
+		name := ""
+		for _, key := range keys {
+			if key == "" {
 				continue
 			}
-			if live != nil {
-				// The periodic binding inventory excludes ordinary temporary
-				// copies. Use the management catalog's current fingerprint to
-				// prove the same site and credentials instead.
-				raw, _ := json.Marshal(origin.Hashes)
-				if live[copyID].Fingerprint != tokenHash(target+"\n"+copyID+"\n"+origin.Site+"\n"+string(raw)) {
+			parents := parentsByKey[key]
+			if parents == nil {
+				parents = map[string]string{}
+				for candidate := range verified {
+					child := configuredImportName(candidate, key)
+					if wanted[child] == nil && !isConfiguredCopyID(verified[child].Provider) {
+						continue
+					}
+					if _, exists := parents[child]; exists {
+						parents[child] = "" // Ambiguous hash; do not follow it.
+					} else {
+						parents[child] = candidate
+					}
+				}
+				parentsByKey[key] = parents
+			}
+			var candidate string
+			if parentID, exists := parents[provider]; exists {
+				if parentID == "" {
 					continue
 				}
-			} else {
-				copy, ok := verified[copyID]
-				if !ok || !copy.Active || copy.Site != origin.Site || !slices.Equal(copy.Hashes, origin.Hashes) {
-					continue
+				parent := verified[parentID]
+				if live != nil {
+					// The inventory can lag a temporary copy. Use its current
+					// fingerprint when the caller has live provider evidence.
+					raw, _ := json.Marshal(parent.Hashes)
+					if live[provider].Fingerprint != tokenHash(target+"\n"+provider+"\n"+parent.Site+"\n"+string(raw)) {
+						continue
+					}
+				} else {
+					copy := verified[provider]
+					if !copy.Active || copy.Site != parent.Site || !slices.Equal(copy.Hashes, parent.Hashes) {
+						continue
+					}
 				}
+				candidate = configuredCopyRoot(parent, parents, verified)
+			} else if live != nil {
+				candidate = configuredCopyDNSLabel(provider, key, live[provider].Base, known)
 			}
-			add(copyID, origin.Provider)
-		}
-	}
-	if live != nil {
-		for provider, keys := range wanted {
-			if labels[provider] != "" {
+			if candidate == "" {
 				continue
 			}
-			// Old copies may predate inventory. A DNS label is only evidence
-			// when it reproduces the exact ID with a key on this same source.
-			// Never use it to override contrary recorded credentials.
-			u, err := url.Parse(live[provider].Base)
-			if err != nil || net.ParseIP(u.Hostname()) != nil {
-				continue
+			if name != "" && name != candidate {
+				name = ""
+				break
 			}
-			parts := strings.Split(strings.TrimSuffix(strings.ToLower(u.Hostname()), "."), ".")
-			for _, name := range parts[:len(parts)-1] {
-				if name != "" && !known[name] && matches(provider, name, keys) {
-					add(provider, name)
-				}
-			}
+			name = candidate
 		}
-	}
-	for provider := range ambiguous {
-		delete(labels, provider)
+		if name != "" {
+			labels[provider] = name
+		}
 	}
 	return labels
+}
+
+// An optimization may have edited a key-owned copy into another copy. Each
+// intermediate must be recorded on this source, match the same caller and
+// carry the same site and credentials, even if it has since been retired.
+func configuredCopyRoot(parent configuredDisplayIdentity, parents map[string]string, verified map[string]configuredDisplayIdentity) string {
+	for range len(verified) {
+		if !generatedSubProvider(parent.Provider) {
+			return parent.Provider
+		}
+		next := verified[parents[parent.Provider]]
+		if next.Site != parent.Site || !slices.Equal(next.Hashes, parent.Hashes) {
+			break
+		}
+		parent = next
+	}
+	return ""
+}
+
+// A DNS label is only evidence when it reproduces the exact ID and there is
+// no inventory entry for that name with potentially contrary credentials.
+func configuredCopyDNSLabel(provider, key, base string, known map[string]bool) string {
+	u, err := url.Parse(base)
+	if err != nil || net.ParseIP(u.Hostname()) != nil {
+		return ""
+	}
+	parts := strings.Split(strings.TrimSuffix(strings.ToLower(u.Hostname()), "."), ".")
+	name := ""
+	for _, part := range parts[:len(parts)-1] {
+		if part == "" || known[part] || generatedSubProvider(part) || provider != configuredImportName(part, key) {
+			continue
+		}
+		if name != "" && part != name {
+			return ""
+		}
+		name = part
+	}
+	return name
 }

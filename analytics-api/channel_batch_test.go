@@ -85,6 +85,39 @@ func TestBatchSnapshotValidatesEveryCurrentMappingBeforeChanges(t *testing.T) {
 	}
 }
 
+func TestOptimizationUpdatesOrphanedCallerCopyInPlace(t *testing.T) {
+	const key = "caller"
+	provider := configuredImportName(configuredImportName("retired-native", key), key)
+	snapshot := retainedSnapshot{
+		Version:  2,
+		Channels: []retainedChannel{{KeyID: key, Provider: provider, Models: []string{"old"}}},
+		Rules: []retainedRule{
+			{KeyID: key, Order: []string{provider}, Disabled: []string{"retired-native"}},
+			{KeyID: "other", Model: "new", Order: []string{"peer"}},
+		},
+	}
+	in := channelBatchInput{Part: "optimize", Targets: []channelBatchTarget{{
+		Key: key, Provider: provider, Origin: provider,
+		Current: map[string]string{"old": "old"}, Models: map[string]string{"old": "old", "new": "new"},
+		Positions: map[string]int{"old": 1, "new": 2},
+	}}}
+	rows := map[string][]batchCatalogRow{key: {{Provider: provider, Model: "old"}, {Provider: "peer", Model: "new"}}}
+	docs := map[string]map[string]any{key + "\n" + provider: {"provider": provider, "api": "secret", "base_url": "https://example.test"}}
+	changed, err := buildBatchSnapshot(&snapshot, in, rows, docs)
+	if err != nil || !changed || len(snapshot.Channels) != 1 || snapshot.Channels[0].Provider != provider ||
+		!reflect.DeepEqual(snapshot.Channels[0].Models, []string{"new", "old"}) {
+		t.Fatal("caller copy should be updated in place", snapshot.Channels, changed, err)
+	}
+	if !snapshotExcluded(snapshot.Rules, snapshot.Channels, key)["retired-native"] || snapshotExcluded(snapshot.Rules, snapshot.Channels, key)[provider] {
+		t.Fatal("changed caller exclusions", snapshot.Rules)
+	}
+	for _, rule := range snapshot.Rules {
+		if rule.KeyID == "other" && !reflect.DeepEqual(rule.Order, []string{"peer"}) {
+			t.Fatal("unselected caller changed", rule)
+		}
+	}
+}
+
 func TestOptimizationBatchMixesRemovalAndAdditionAndPreservesOtherKeys(t *testing.T) {
 	snapshot := retainedSnapshot{Version: 2, Settings: map[string]json.RawMessage{}, Channels: []retainedChannel{
 		{KeyID: "key", Provider: "bad", Models: []string{"m"}},

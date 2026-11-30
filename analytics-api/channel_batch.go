@@ -324,8 +324,15 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 // Models are canonical upstream names, not names to resolve through another
 // source's alias table. Validate all bindings before changing the snapshot.
 func buildBatchSnapshot(snapshot *retainedSnapshot, in channelBatchInput, catalogs map[string][]batchCatalogRow, documents map[string]map[string]any) (bool, error) {
+	callerChannels := make(map[string]string, len(snapshot.Channels))
+	for _, channel := range snapshot.Channels {
+		callerChannels[channel.Provider] = channel.KeyID
+	}
 	noop := map[string]bool{}
 	for _, t := range in.Targets {
+		if key, temporary := callerChannels[t.Provider]; temporary && key != t.Key {
+			return false, errors.New("渠道不属于当前 API key")
+		}
 		actual := map[string]string{}
 		positions := map[string]int{}
 		counts := map[string]int{}
@@ -396,7 +403,10 @@ func buildBatchSnapshot(snapshot *retainedSnapshot, in channelBatchInput, catalo
 			if doc == nil {
 				return false, errors.New("渠道定义不完整")
 			}
-			if t.Account == "" && t.Provider == t.Origin {
+			// An orphaned copy appears as its own origin in the catalog, but
+			// the snapshot still records that it belongs to this caller.
+			// Keep its ID so edits don't create another level of copies.
+			if _, temporary := callerChannels[t.Provider]; !temporary && t.Account == "" && t.Provider == t.Origin {
 				provider = configuredImportName(t.Origin, t.Key)
 				for _, c := range snapshot.Channels {
 					if c.Provider == provider {

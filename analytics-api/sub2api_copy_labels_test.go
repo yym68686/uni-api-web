@@ -14,18 +14,29 @@ func TestObservationUnboundCopyUsesExactRetiredOriginName(t *testing.T) {
 	s := managementBindingTestService(t)
 	ctx := context.Background()
 	const origin, caller = "bananarouter", "local-only-caller"
-	copyID := configuredImportName(origin, caller)
-	var identityChanged, missingCaller, promoted, rotated, unavailable atomic.Bool
+	firstCopy := configuredImportName(origin, caller)
+	secondCopy := configuredImportName(firstCopy, caller)
+	copyID := configuredImportName(secondCopy, caller)
+	// Also cover a first-generation copy that predates the inventory.
+	legacyCopyID := configuredImportName("legacy-origin", caller)
+	var identityChanged, missingCaller, promoted, rotated, unavailable, legacy atomic.Bool
+	currentProvider := func() string {
+		if legacy.Load() {
+			return legacyCopyID
+		}
+		return copyID
+	}
 	var configReads atomic.Int32
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			t.Errorf("name lookup attempted %s", r.Method)
 		}
+		currentCopy := currentProvider()
 		switch r.URL.Path {
 		case "/v1/channel-controls":
 			channels := []any{}
 			if !promoted.Load() {
-				channels = append(channels, map[string]any{"provider": copyID, "api_key_id": caller, "identity_changed": identityChanged.Load(), "models": []string{"gemini-4-argon"}})
+				channels = append(channels, map[string]any{"provider": currentCopy, "api_key_id": caller, "identity_changed": identityChanged.Load(), "models": []string{"gemini-4-argon"}})
 			}
 			writeJSON(w, 200, map[string]any{"revision": "boot:1", "temporary_channels": channels})
 		case "/v1/channel-settings/providers":
@@ -38,7 +49,11 @@ func TestObservationUnboundCopyUsesExactRetiredOriginName(t *testing.T) {
 			if rotated.Load() {
 				key = "local-only-rotated"
 			}
-			writeJSON(w, 200, map[string]any{"providers": []configuredProvider{{Provider: copyID, Base: "https://api.bananarouter.test/v1", API: key, IdentityChanged: true}}})
+			base := "https://api.bananarouter.test/v1"
+			if currentCopy == legacyCopyID {
+				base = "https://api.legacy-origin.test/v1"
+			}
+			writeJSON(w, 200, map[string]any{"providers": []configuredProvider{{Provider: currentCopy, Base: base, API: key, IdentityChanged: true}}})
 		case "/v1/api-keys":
 			keys := []any{}
 			if !missingCaller.Load() {
@@ -47,7 +62,7 @@ func TestObservationUnboundCopyUsesExactRetiredOriginName(t *testing.T) {
 			writeJSON(w, 200, map[string]any{"data": keys})
 		case "/v1/model-channels":
 			// The native provider no longer appears in the effective catalog.
-			writeJSON(w, 200, map[string]any{"data": []any{map[string]any{"provider": copyID, "model": "gemini-4-argon", "engine": "gemini"}}})
+			writeJSON(w, 200, map[string]any{"data": []any{map[string]any{"provider": currentCopy, "model": "gemini-4-argon", "engine": "gemini"}}})
 		default:
 			t.Errorf("unexpected upstream request %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -58,13 +73,12 @@ func TestObservationUnboundCopyUsesExactRetiredOriginName(t *testing.T) {
 	if _, err := s.control.saveSource(ctx, src, false); err != nil {
 		t.Fatal(err)
 	}
-	p := configuredProvider{Provider: origin, Base: "https://api.bananarouter.test/v1", API: "local-only-routing"}
-	if err := s.saveConfiguredInventory(ctx, src, []configuredProvider{p}); err != nil {
-		t.Fatal(err)
-	}
-	p.Provider = copyID
-	if err := s.saveConfiguredInventory(ctx, src, []configuredProvider{p}); err != nil {
-		t.Fatal(err)
+	p := configuredProvider{Base: "https://api.bananarouter.test/v1", API: "local-only-routing"}
+	for _, provider := range []string{origin, firstCopy, secondCopy, copyID} {
+		p.Provider = provider
+		if err := s.saveConfiguredInventory(ctx, src, []configuredProvider{p}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	token, err := s.control.newSession(ctx, "owner")
 	if err != nil {
@@ -72,6 +86,7 @@ func TestObservationUnboundCopyUsesExactRetiredOriginName(t *testing.T) {
 	}
 	read := func(query, want string) {
 		t.Helper()
+		currentCopy := currentProvider()
 		r := httptest.NewRequest(http.MethodGet, "/v1/sub2api/channels"+query, nil)
 		r.AddCookie(&http.Cookie{Name: "uni_console_session", Value: token})
 		w := httptest.NewRecorder()
@@ -88,15 +103,15 @@ func TestObservationUnboundCopyUsesExactRetiredOriginName(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
-		if got := result.Labels[src.ID][copyID]; got != want {
+		if got := result.Labels[src.ID][currentCopy]; got != want {
 			t.Fatalf("copy label = %q, want %q", got, want)
 		}
 		for _, item := range result.Data {
-			if item.Provider == copyID && (item.AccountID != "" || item.GroupID != 0 || len(item.BoundKeys) != 0 || item.BindingStatus != "no_account") {
+			if item.Provider == currentCopy && (item.AccountID != "" || item.GroupID != 0 || len(item.BoundKeys) != 0 || item.BindingStatus != "no_account") {
 				t.Fatal("display label invented an account binding", item)
 			}
 		}
-		if result.Multipliers[src.ID][copyID] != nil || len(result.Billing[src.ID][copyID]) != 0 {
+		if result.Multipliers[src.ID][currentCopy] != nil || len(result.Billing[src.ID][currentCopy]) != 0 {
 			t.Fatal("name fallback invented billing evidence")
 		}
 		if strings.Contains(w.Body.String(), "local-only-") {
@@ -131,10 +146,8 @@ func TestObservationUnboundCopyUsesExactRetiredOriginName(t *testing.T) {
 	promoted.Store(false)
 	read("", "")
 	promoted.Store(true)
-	if _, err := s.control.db.Exec(`DELETE FROM console_configured_channels WHERE provider=$1`, origin); err != nil {
-		t.Fatal(err)
-	}
-	read("", origin) // Older promoted copies may predate the origin inventory.
+	legacy.Store(true)
+	read("", "legacy-origin") // Older promoted copies may predate the origin inventory.
 	if configReads.Load() != 4 {
 		t.Fatalf("unexpected optional config reads: %d", configReads.Load())
 	}
@@ -198,9 +211,12 @@ func TestManagementCopyNameUsesLiveIdentityAndRetiredOriginWithoutBinding(t *tes
 		t.Fatal(err)
 	}
 	const origin, caller, model = "example-origin", "caller", "model"
-	copyID := configuredImportName(origin, caller)
+	firstCopy := configuredImportName(origin, caller)
+	copyID := configuredImportName(firstCopy, caller)
 	native := configuredProvider{Provider: origin, Base: "https://upstream.test/v1", API: "upstream-key"}
-	if err := s.saveConfiguredInventory(ctx, src, []configuredProvider{native}); err != nil {
+	retiredCopy := native
+	retiredCopy.Provider = firstCopy
+	if err := s.saveConfiguredInventory(ctx, src, []configuredProvider{native, retiredCopy}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.saveConfiguredInventory(ctx, src, nil); err != nil {
@@ -209,14 +225,15 @@ func TestManagementCopyNameUsesLiveIdentityAndRetiredOriginWithoutBinding(t *tes
 	copy := native
 	copy.Provider, copy.Temporary = copyID, true
 	for _, tc := range []struct {
-		name, origin, base, want      string
-		missingKey, promoted, rotated bool
+		name, origin, base, want               string
+		missingKey, promoted, rotated, changed bool
 	}{
 		{name: "matching live copy", want: origin},
 		{name: "promoted copy with historical origin", want: origin, promoted: true},
 		{name: "promoted copy predating inventory", origin: "other-origin", base: "https://api.other-origin.test/v1", want: "other-origin", promoted: true},
 		{name: "unrelated hostname isn't proof", origin: "missing-origin", base: "https://api.other-origin.test/v1", promoted: true},
 		{name: "missing caller", want: copyID, missingKey: true},
+		{name: "changed temporary identity cannot use promoted fallback", want: copyID, changed: true},
 		{name: "rotated upstream credential", want: copyID, rotated: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -240,7 +257,7 @@ func TestManagementCopyNameUsesLiveIdentityAndRetiredOriginWithoutBinding(t *tes
 			}
 			if live.Temporary {
 				facts.Controls = map[string]any{"temporary_channels": []any{map[string]any{
-					"provider": live.Provider, "api_key_id": caller, "models": []string{model},
+					"provider": live.Provider, "api_key_id": caller, "models": []string{model}, "identity_changed": tc.changed,
 				}}}
 			}
 			var keys []string
@@ -272,5 +289,28 @@ func TestManagementCopyNameUsesLiveIdentityAndRetiredOriginWithoutBinding(t *tes
 				}
 			}
 		})
+	}
+	// A matching hash for the last copy is not enough when an intermediate
+	// was removed from inventory or changed site or credentials.
+	for _, item := range []configuredProvider{
+		{Provider: firstCopy, Base: "https://unrelated.test/v1", API: native.API},
+		{Provider: firstCopy, Base: native.Base, API: "rotated-intermediate"},
+	} {
+		if err := s.saveConfiguredInventory(ctx, src, []configuredProvider{native, item}); err != nil {
+			t.Fatal(err)
+		}
+		labels, err := readConfiguredCopyLabels(ctx, s.control.db, src, map[string][]string{copyID: {caller}},
+			map[string]managementProvider{copyID: managementProviderEvidence(src, copy)})
+		if err != nil || labels[copyID] != "" {
+			t.Fatalf("mismatched intermediate resolved: %v, %v", labels, err)
+		}
+	}
+	if _, err := s.control.db.Exec(`DELETE FROM console_configured_channels WHERE provider=$1`, firstCopy); err != nil {
+		t.Fatal(err)
+	}
+	labels, err := readConfiguredCopyLabels(ctx, s.control.db, src, map[string][]string{copyID: {caller}},
+		map[string]managementProvider{copyID: managementProviderEvidence(src, copy)})
+	if err != nil || labels[copyID] != "" {
+		t.Fatalf("missing intermediate resolved: %v, %v", labels, err)
 	}
 }
