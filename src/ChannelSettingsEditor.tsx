@@ -140,6 +140,7 @@ const labels: Record<string, string> = {
   exclude_endpoints: "排除端点",
   only_request_types: "仅允许请求类型",
   exclude_request_types: "排除请求类型",
+  ultrafast_only: "仅对 Ultrafast 请求开启",
   compaction_ultrafast_only: "仅对 Ultrafast 请求开启远程压缩",
   exclude_request_rules: "条件排除规则",
   explicit_cache_guard: "显式缓存前缀重写回避",
@@ -177,6 +178,7 @@ const categories: Record<string, typeof Settings2> = {
   变更记录: History,
 };
 const keyOf = (path: string) => path.split("/").at(-1)!;
+const ultrafastOnlyPath = "/preferences/ultrafast_only";
 const ultrafastCompactionPath = "/preferences/compaction_ultrafast_only";
 const onlyRequestTypesPath = "/only_request_types";
 const excludeRequestTypesPath = "/exclude_request_types";
@@ -226,6 +228,37 @@ const equal = (a: unknown, b: unknown) =>
 
 const isCompaction = (type: string) => type.trim().toLowerCase() === "compaction";
 
+function RequestRuleSwitch({ label, description, active, busy, canReset, onReset, onToggle }: {
+  label: string;
+  description: string;
+  active: boolean;
+  busy: boolean;
+  canReset: boolean;
+  onReset: () => void;
+  onToggle: () => void;
+}) {
+  const id = useId();
+  return <div className="settings-tier-row settings-compaction-row">
+    <div className="settings-compaction-copy">
+      <span id={id}>{label}</span>
+      <small id={`${id}-hint`} className="muted">{description}</small>
+    </div>
+    <button type="button" className="settings-icon-button settings-reset-field" hidden={!canReset} disabled={busy}
+      title="恢复基础值" aria-label={`${label}：恢复基础值`} onClick={onReset}><RotateCcw size={15} /></button>
+    <button type="button" className="channel-detection-switch" role="switch"
+      aria-labelledby={id} aria-describedby={`${id}-hint`} aria-checked={active}
+      disabled={busy} onClick={onToggle}><span /></button>
+  </div>;
+}
+
+function setRequestRule(doc: Document, path: string, value: unknown, saved: Document) {
+  const next = set(doc, path, value);
+  if (value === undefined && path.startsWith("/preferences/") &&
+    saved.preferences === undefined && equal(next.preferences, {}))
+    return set(next, "/preferences", undefined);
+  return next;
+}
+
 function CompactionControls({ view, draft, fields, busy, onChange }: {
   view: SettingsView;
   draft: Document;
@@ -233,9 +266,9 @@ function CompactionControls({ view, draft, fields, busy, onChange }: {
   busy: boolean;
   onChange: (next: Document) => void;
 }) {
-  const id = useId();
   const supported = compactionControls.filter(({ path }) => fields.some((field) => field.path === path));
   const listFields = supported.filter(({ path }) => path !== ultrafastCompactionPath);
+  const legacy = supported.find(({ path }) => path === ultrafastCompactionPath);
   const active = (path: string) => path === ultrafastCompactionPath
     ? get(draft, path) === true
     : requestTypes(get(draft, path)).some(isCompaction);
@@ -247,10 +280,7 @@ function CompactionControls({ view, draft, fields, busy, onChange }: {
   };
   const disableUltrafast = (doc: Document) => {
     const saved = get(view.effective, ultrafastCompactionPath);
-    if (saved === undefined && view.effective.preferences === undefined &&
-      equal(doc.preferences, { compaction_ultrafast_only: true }))
-      return set(doc, "/preferences", undefined);
-    return set(doc, ultrafastCompactionPath, saved === undefined ? undefined : false);
+    return setRequestRule(doc, ultrafastCompactionPath, saved === undefined ? undefined : false, view.effective);
   };
   function toggle(path: string) {
     const enabled = !active(path);
@@ -271,32 +301,24 @@ function CompactionControls({ view, draft, fields, busy, onChange }: {
   }
 
   if (!supported.length) return null;
+  const renderSwitch = ({ path, label, description }: typeof compactionControls[number]) => {
+    const baseValue = get(view.base, path);
+    return <RequestRuleSwitch key={path} label={label} description={description} active={active(path)} busy={busy}
+      canReset={!equal(get(draft, path), baseValue)}
+      onReset={() => onChange(setRequestRule(draft, path, baseValue, view.effective))}
+      onToggle={() => toggle(path)} />;
+  };
   return <div className="settings-compaction-controls" role="group" aria-label="远程压缩规则">
-    {supported.map(({ path, label, description }, index) => {
-      const labelId = `${id}-${index}`;
-      const baseValue = get(view.base, path);
-      return <div className="settings-tier-row settings-compaction-row" key={path}>
-        <div className="settings-compaction-copy">
-          <span id={labelId}>{label}</span>
-          <small id={`${labelId}-hint`} className="muted">{description}</small>
-        </div>
-        <button type="button" className="settings-icon-button settings-reset-field"
-          hidden={equal(get(draft, path), baseValue)} disabled={busy}
-          title="恢复基础值" aria-label={`${labels[keyOf(path)]}：恢复基础值`}
-          onClick={() => onChange(set(draft, path, baseValue))}><RotateCcw size={15} /></button>
-        <button type="button" className="channel-detection-switch" role="switch"
-          aria-labelledby={labelId} aria-describedby={`${labelId}-hint`} aria-checked={active(path)}
-          disabled={busy} onClick={() => toggle(path)}><span /></button>
-      </div>;
-    })}
-    {listFields.length > 0 && <details className="settings-compaction-advanced">
-      <summary>编辑请求类型列表（高级）</summary>
+    {listFields.map(renderSwitch)}
+    <details className="settings-compaction-advanced">
+      <summary>高级压缩规则</summary>
+      {legacy && <section>{renderSwitch(legacy)}</section>}
       {listFields.map(({ path }) => <div key={path}>
         <span>{labels[keyOf(path)]}</span>
         <JSONField label={labels[keyOf(path)]} value={get(draft, path)}
           onChange={(value) => onChange(set(draft, path, value))} />
       </div>)}
-    </details>}
+    </details>
   </div>;
 }
 export function settingsDiff(view: SettingsView, draft: Document): Change {
@@ -899,6 +921,8 @@ export function Editor({
   const inlineCompactionFields = isGlobal ? [] : visibleFields.filter(
     (field) => field.group === "请求规则" && compactionControls.some(({ path }) => path === field.path),
   );
+  const supportsUltrafastOnly = visibleFields.some(({ path }) => path === ultrafastOnlyPath);
+  const ultrafastOnly = get(draft, ultrafastOnlyPath) === true;
   const retryField = visibleFields.find(f => f.path === upstream400RetriesPath);
   const retryMin = retryField?.minimum ?? 0;
   const retryMax = retryField?.maximum ?? 3;
@@ -1038,11 +1062,17 @@ export function Editor({
                   }}><span /></button>
               </div>;
             })}
+            <RequestRuleSwitch label={labels.ultrafast_only} active={ultrafastOnly} busy={busy || !supportsUltrafastOnly}
+              description={supportsUltrafastOnly ? "此渠道只接收允许的 Ultrafast 请求。压缩规则独立生效。" : "此来源的网关版本暂不支持此规则。"}
+              canReset={supportsUltrafastOnly && !equal(get(draft, ultrafastOnlyPath), get(view.base, ultrafastOnlyPath))}
+              onReset={() => edit(setRequestRule(draft, ultrafastOnlyPath, get(view.base, ultrafastOnlyPath), view.effective))}
+              onToggle={() => edit(setRequestRule(draft, ultrafastOnlyPath,
+                ultrafastOnly ? get(view.effective, ultrafastOnlyPath) === undefined ? undefined : false : true, view.effective))} />
             <CompactionControls view={view} draft={draft} fields={inlineCompactionFields} busy={busy} onChange={edit} />
           </section>}
 
           {visibleFields
-            .filter((f) => f.group === tab && !inlineCompactionFields.includes(f))
+            .filter((f) => f.group === tab && f.path !== ultrafastOnlyPath && !inlineCompactionFields.includes(f))
             .map((f) => {
               const ownValue = get(draft, f.path),
                 resolved = view.resolved_fields?.[f.path],

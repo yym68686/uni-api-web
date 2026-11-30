@@ -22,6 +22,8 @@ let catalog: Partial<Channel>[];
 let bodyOverrides: unknown;
 let tierRouting: Record<string,string>;
 let groupResults: Record<string, {status: string; checked_at: number}>;
+let supportsUltrafastOnly: boolean;
+let ultrafastOnly: boolean | undefined;
 const tierScope = "a".repeat(64);
 beforeEach(() => {
   effective = structuredClone(base);
@@ -33,6 +35,8 @@ beforeEach(() => {
   bodyOverrides = undefined;
   tierRouting = {fast:"enabled",ultrafast:"disabled_verified"};
   groupResults = {};
+  supportsUltrafastOnly = true;
+  ultrafastOnly = undefined;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -67,6 +71,8 @@ beforeEach(() => {
           for (const choice of body.service_tier_choices || [])
             tierRouting[choice.tier] = choice.enabled ? "enabled" : "disabled_verified";
           const change = body.changes[0];
+          if ("/preferences/ultrafast_only" in change.set)
+            ultrafastOnly = change.set["/preferences/ultrafast_only"];
           if ("/preferences/cooldown_period" in change.set)
             effective.preferences.cooldown_period =
               change.set["/preferences/cooldown_period"];
@@ -94,6 +100,7 @@ beforeEach(() => {
             ...effective,
             preferences: {
               ...effective.preferences,
+              ...(ultrafastOnly === undefined ? {} : { ultrafast_only: ultrafastOnly }),
               post_body_parameter_overrides: bodyOverrides,
             },
           },
@@ -110,6 +117,7 @@ beforeEach(() => {
               { path: "/api", type: "keys", group: "密钥" },
               { path: "/only_request_types", type: "json", group: "请求规则" },
               { path: "/preferences/compaction_ultrafast_only", type: "boolean", group: "请求规则" },
+              ...(supportsUltrafastOnly ? [{ path: "/preferences/ultrafast_only", type: "boolean", group: "请求规则" }] : []),
               {
                 path: "/exclude_request_types",
                 type: "json",
@@ -319,7 +327,7 @@ it("groups compaction switches with service tiers and clears contradictory draft
   await user.click(screen.getByRole("button", { name: "请求规则" }));
   const routing = within(screen.getByRole("region", { name: "服务档位与远程压缩" }));
   expect(routing.getByRole("switch", { name: "允许 Fast 请求" })).toBeInTheDocument();
-  expect(routing.getAllByRole("switch")).toHaveLength(5);
+  expect(routing.getByRole("switch", { name: "仅对 Ultrafast 请求开启" })).toBeInTheDocument();
   const excluded = routing.getByRole("switch", { name: "排除压缩请求" });
   excluded.focus();
   await user.keyboard("[Space]");
@@ -337,27 +345,43 @@ it("groups compaction switches with service tiers and clears contradictory draft
     "/only_request_types": ["compaction"],
   });
 });
-it("previews and saves Ultrafast-only compaction instead of excluding all compaction", async () => {
+it("previews and saves the Ultrafast channel restriction independently of compaction", async () => {
   const user = await mount();
   await user.click(screen.getByRole("button", { name: "请求规则" }));
   const excluded = screen.getByRole("switch", { name: "排除压缩请求" });
-  const ultrafast = screen.getByRole("switch", { name: "仅对 Ultrafast 请求开启远程压缩" });
+  const ultrafast = screen.getByRole("switch", { name: "仅对 Ultrafast 请求开启" });
   await user.click(excluded);
   await user.click(ultrafast);
   expect(ultrafast).toBeChecked();
-  expect(excluded).not.toBeChecked();
-  await user.click(excluded);
-  expect(ultrafast).not.toBeChecked();
-  await user.click(ultrafast);
+  expect(excluded).toBeChecked();
   await user.click(screen.getByRole("button", { name: "校验与预览" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "保存并应用" })).toBeEnabled());
   await user.click(screen.getByRole("button", { name: "保存并应用" }));
   await waitFor(() => expect(writes).toHaveLength(2));
   for (const write of writes) {
     expect((write.changes as {set: object}[])[0].set).toEqual({
-      "/preferences/compaction_ultrafast_only": true,
+      "/preferences/ultrafast_only": true,
+      "/exclude_request_types": ["compaction"],
     });
   }
+  await waitFor(() => expect(ultrafast).toBeEnabled());
+  expect(ultrafast).toBeChecked();
+  await user.click(ultrafast);
+  await user.click(screen.getByRole("button", { name: "校验与预览" }));
+  await waitFor(() => expect(writes).toHaveLength(3));
+  expect((writes[2].changes as {set: object}[])[0].set).toEqual({ "/preferences/ultrafast_only": false });
+});
+it("keeps the legacy compaction policy separate and disables the new switch on older gateways", async () => {
+  supportsUltrafastOnly = false;
+  Object.assign(effective.preferences, { compaction_ultrafast_only: true });
+  const user = await mount();
+  await user.click(screen.getByRole("button", { name: "请求规则" }));
+  const only = screen.getByRole("switch", { name: "仅对 Ultrafast 请求开启" });
+  expect(only).toBeDisabled();
+  expect(only).not.toBeChecked();
+  await user.click(screen.getByText("高级压缩规则"));
+  expect(screen.getByRole("switch", { name: "仅对 Ultrafast 请求开启远程压缩" })).toBeChecked();
+  expect(writes).toHaveLength(0);
 });
 it("keeps advanced request types and recognizes legacy compaction spelling", async () => {
   Object.assign(effective, { exclude_request_types: [" COMPACTION ", "future_type"] });
@@ -366,7 +390,7 @@ it("keeps advanced request types and recognizes legacy compaction spelling", asy
   const excluded = screen.getByRole("switch", { name: "排除压缩请求" });
   expect(excluded).toBeChecked();
   await user.click(excluded);
-  await user.click(screen.getByText("编辑请求类型列表（高级）"));
+  await user.click(screen.getByText("高级压缩规则"));
   const list = screen.getByRole("textbox", { name: "排除请求类型" });
   expect(JSON.parse((list as HTMLTextAreaElement).value)).toEqual(["future_type"]);
   fireEvent.change(list, { target: { value: '["future_type", "another_type"]' } });
