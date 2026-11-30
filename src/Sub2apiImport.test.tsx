@@ -209,7 +209,7 @@ it("uses one source/key selector and one table for native and imported routes, p
       if (input.endsWith("/import-status")) return Response.json({ state: "idle", job_kind: "", can_import: true });
       if (init?.method === "PATCH" || init?.method === "POST") {
         writes.push({ path: input, body: JSON.parse(String(init.body)) });
-        return Response.json({});
+        return Response.json({ message: "已更新" });
       }
       if (input.includes("channel-options"))
         return Response.json({

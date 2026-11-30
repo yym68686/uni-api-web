@@ -12,6 +12,7 @@ import { channelEngineLabel, channelProtocols } from "./channelProtocol";
 import { Spinner } from "./ui";
 import { LoadingIndicator } from "./LoadingIndicator";
 import type { SiteChannelAddDraft, SiteCompactionMode, SubmitChannelAdd } from "./channelAdd";
+import { channelWriteProblem } from "./channelAdd";
 import { CompactDialogHeader } from "./CompactDialog";
 import { RouteWorkspaceLoading } from "./RouteWorkspaceLoading";
 import { AccountForm } from "./SiteAccountForm";
@@ -327,6 +328,10 @@ function Sub2apiImportForm({
   const initializedPositions = useRef("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialAdd?.error || "");
+  const [saveProblem, setSaveProblem] = useState<string | null>(null);
+  const [verifySave, setVerifySave] = useState(false);
+  const [checkingSave, setCheckingSave] = useState(false);
+  const [saveCheckFailed, setSaveCheckFailed] = useState(false);
   const [relogin, setRelogin] = useState(false);
   const [success, setSuccess] = useState("");
   const [compactionMode, setCompactionMode] = useState<SiteCompactionMode>(
@@ -522,6 +527,7 @@ function Sub2apiImportForm({
   );
   const stale =
     !!editing && !!options.data && editing.revision !== options.data.revision;
+  const checkingBinding = !!initialAdd?.verify && (!imports.isFetchedAfterMount || imports.isFetching || partialBindings);
   function batchDraft(part: BatchPart): BatchDraft {
     const originalModels = Object.fromEntries(originals.map((m) => [m, m]));
     const desired = { ...originalModels, ...mapping.mappings };
@@ -560,7 +566,7 @@ function Sub2apiImportForm({
         disabled={
           busy ||
           invalidModels.length > 0 ||
-          stale ||
+          stale || verifySave ||
           options.isFetching ||
           options.isError ||
           !options.data?.manageable ||
@@ -615,6 +621,7 @@ function Sub2apiImportForm({
     setPerModel(true);
     setModelPositions({ ...item.positions });
     setError("");
+    setVerifySave(false);
     setSuccess("");
     void client.invalidateQueries({ queryKey: ["sub-import-options"] });
   }
@@ -632,6 +639,7 @@ function Sub2apiImportForm({
     setPerModel(false);
     setModelPositions({});
     setError("");
+    setVerifySave(false);
     setSuccess("");
   }
   useEffect(() => {
@@ -665,7 +673,8 @@ function Sub2apiImportForm({
   ) {
     if (
       busy ||
-      (action === "add" && (groupUnavailable || importBlocked || fingerprintLoading || waitingForTiers || duplicate || compactionScopeUnavailable || !options.data?.supported)) ||
+      (action === "add" && (checkingBinding || groupUnavailable || importBlocked || fingerprintLoading || waitingForTiers || duplicate || compactionScopeUnavailable || !options.data?.supported)) ||
+      (action === "replace" && verifySave) ||
       (action !== "delete" &&
         (mapping.error ||
           invalidModels.length ||
@@ -723,6 +732,7 @@ function Sub2apiImportForm({
     }
     setBusy(true);
     setError("");
+    setSaveProblem(null);
     setSuccess("");
     try {
       const result = await controlRequest<{ message: string }>(
@@ -743,7 +753,14 @@ function Sub2apiImportForm({
       void refresh();
     } catch (e) {
       const message = e instanceof Error ? e.message : "操作失败";
-      setError(message);
+      if (action === "delete" || (action === "add" && siteLoginRequired(message))) {
+        setError(message);
+      } else {
+        const problem = channelWriteProblem(e, action === "replace" ? "保存" : "添加");
+        setSaveProblem(problem.message);
+        setVerifySave(problem.verify);
+        setSaveCheckFailed(false);
+      }
       // A failed request must release the editor immediately. These reads can
       // take a minute when a source is slow; they must not keep recovery locked.
       // Site authentication fails before a destination write, so no route
@@ -757,6 +774,19 @@ function Sub2apiImportForm({
     } finally {
       setBusy(false);
     }
+  }
+  async function verifySavedChannels() {
+    setCheckingSave(true);
+    const current = await imports.refetch();
+    setCheckingSave(false);
+    if (current.isError || !current.data || current.data.unavailable_sources?.includes(source)) {
+      setSaveCheckFailed(true);
+      return;
+    }
+    setSaveProblem(null);
+    setEditing(null);
+    setView("existing");
+    setVerifySave(false);
   }
   return (
     <Dialog.Root
@@ -1083,7 +1113,7 @@ function Sub2apiImportForm({
                 {success}
               </p>
             )}
-            {!showForm && visibleError && (
+            {visibleError && (
               <div role="alert" className="error-banner">
                 {visibleError}
                 {!!account.id && siteLoginRequired(visibleError) && (
@@ -1106,8 +1136,17 @@ function Sub2apiImportForm({
                     重新读取来源
                   </button>
                 )}
+                {showForm && options.isError && (
+                  <button type="button" className="button small" disabled={busy || options.isFetching} onClick={() => void options.refetch()}>
+                    重新读取配置
+                  </button>
+                )}
               </div>
             )}
+            {showForm && checkingBinding && <div className="sub-import-note" role="status">
+              正在核对已接入渠道。读取完整结果后才能继续添加。
+              {!imports.isFetching && <button type="button" className="button small" onClick={() => void imports.refetch()}>重新读取接入</button>}
+            </div>}
             {showForm && !editing && importBlocked && !importStatus.data && !importStatus.isError && (
               <LoadingIndicator size="compact" label="核对账号任务状态" />
             )}
@@ -1445,11 +1484,6 @@ function Sub2apiImportForm({
             )}
           </div>
           {showForm && <div className="compact-dialog-footer import-footer">
-                  {visibleError && <div role="alert" className="error-banner import-error">
-                    {visibleError}
-                    {!!account.id && siteLoginRequired(visibleError) && <button type="button" className="button small" disabled={busy} onClick={() => setRelogin(true)}>重新登录站点</button>}
-                    {sources.isError && <button type="button" className="button small" disabled={busy || sources.isFetching} onClick={() => void sources.refetch()}>重新读取来源</button>}
-                  </div>}
                   {batchButton("all")}
                   {missingProtocol && <button type="button" className="button small ghost" onClick={() => protocolHeading.current?.focus()}>选择协议</button>}
                   <button
@@ -1471,7 +1505,8 @@ function Sub2apiImportForm({
                     form={formId}
                     disabled={
                       busy ||
-                      (!editing && (groupUnavailable || importBlocked || waitingForTiers || compactionScopeUnavailable)) ||
+                      (!editing && (checkingBinding || groupUnavailable || importBlocked || waitingForTiers || compactionScopeUnavailable)) ||
+                      (!!editing && verifySave) ||
                       !source ||
                       !key ||
                       !keyDirectory?.data?.keys.some((k) => k.key_id === key) ||
@@ -1502,6 +1537,27 @@ function Sub2apiImportForm({
                     {editing ? "保存更改" : "添加到渠道"}
                   </button>
           </div>}
+          {saveProblem && <Dialog.Root open onOpenChange={open => { if (!open && !verifySave) setSaveProblem(null); }}>
+            <Dialog.Portal>
+              <Dialog.Overlay className="dialog-overlay channel-write-problem-overlay" />
+              <Dialog.Content className="guide-dialog compact-dialog channel-write-problem" onEscapeKeyDown={event => { if (verifySave) event.preventDefault(); }}
+                onPointerDownOutside={event => { if (verifySave) event.preventDefault(); }}>
+                <CompactDialogHeader context={`${account.name} / ${target.name}`} busy={verifySave}>{editing ? "保存渠道" : "添加渠道"}</CompactDialogHeader>
+                <div className="compact-dialog-scroll receipt-diagnostic">
+                  <p>{saveProblem}</p>
+                  {saveCheckFailed && <p role="alert">暂时无法核对当前接入，请稍后重新读取。</p>}
+                </div>
+                <div className="compact-dialog-footer">
+                  {verifySave ? <>
+                    <button type="button" className="button" onClick={close}>关闭编辑</button>
+                    <button type="button" className="button primary" disabled={checkingSave} aria-busy={checkingSave} onClick={() => void verifySavedChannels()}>
+                      读取已接入渠道
+                    </button>
+                  </> : <Dialog.Close className="button">返回编辑</Dialog.Close>}
+                </div>
+              </Dialog.Content>
+            </Dialog.Portal>
+          </Dialog.Root>}
           {relogin && (
             <AccountForm
               initial={account}

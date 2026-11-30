@@ -1343,7 +1343,7 @@ it.each([
  let finish!:(response:Response)=>void,reads=0;
  vi.stubGlobal("fetch",vi.fn(async(input:string,init?:RequestInit)=>{
   const url=new URL(input);
-  if(init?.method)return Response.json({ok:true});
+  if(init?.method)return Response.json({message:"已更新"});
   if(url.pathname.endsWith("/accounts/progress"))return idleProgress();
   if(url.pathname.endsWith("/channel-management/query")){
    if(++reads>2){expect(url.searchParams.get("cursor")).toBe("25");expect(url.searchParams.get("refresh_cursor")).toBe("1");return new Promise<Response>(resolve=>{finish=resolve;});}

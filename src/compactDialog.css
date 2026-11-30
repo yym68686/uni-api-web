@@ -203,7 +203,9 @@
 .configured-protocol-item .import-protocol-row { border: 0; padding-inline: 0; }
 .configured-protocol-item small { grid-column: 1 / -1; padding-bottom: 6px; overflow-wrap: anywhere; }
 .import-footer > .batch-apply-trigger { margin-right: auto; }
-.channel-import-workspace .import-error { display: flex; flex-wrap: wrap; gap: 5px 8px; align-items: center; flex-basis: 100%; margin: 0; max-height: 16dvh; overflow: auto; }
+.channel-import-workspace .error-banner { overflow-wrap: anywhere; }
+.dialog-overlay.channel-write-problem-overlay { z-index: 95; }
+.guide-dialog.channel-write-problem { z-index: 100; }
 @media (max-width: 440px) {
   .channel-import-workspace .route-mode-tabs { padding-inline: 13px; }
   .import-footer > .batch-apply-trigger { flex: 1 0 100%; }

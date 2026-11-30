@@ -183,9 +183,13 @@
   font-size:13px;overflow-wrap:anywhere;
 }
 .management-batch-notice svg {flex:none;color:var(--green)}
-.channel-add-receipts {display:grid;gap:6px;margin-block:0 12px}
-.channel-add-receipt {display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 10px;border:1px solid var(--line);border-radius:7px;font-size:13px}
-.channel-add-receipt > span {flex:1;min-width:min(180px,100%);overflow-wrap:anywhere}
+.channel-add-receipts {
+  position:fixed;inset-inline-end:16px;inset-block-end:max(16px, env(safe-area-inset-bottom));
+  z-index:65;display:grid;gap:6px;max-inline-size:min(28rem,calc(100% - 32px));
+  max-block-size:35dvh;overflow:auto;overscroll-behavior:contain;
+}
+.channel-add-receipt {display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 10px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--ink);box-shadow:var(--shadow);font-size:13px}
+.channel-add-receipt > span {flex:1;min-width:min(10rem,100%);overflow-wrap:anywhere}
 .management-toolbar :is(.search-field,.select-field,.button) {min-height:34px}
 .management-toolbar .select-field select {text-overflow:ellipsis;max-width:8rem}
 .workspace .sub-results-table {max-width:100%;border-top:1px solid var(--line)}

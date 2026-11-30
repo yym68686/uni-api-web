@@ -647,7 +647,10 @@ func (s *Service) saveLiveControls(ctx context.Context, src controlSource, raw m
 	return s.captureControls(ctx, src, live, r)
 }
 func retentionFailure(w http.ResponseWriter, err error) {
-	http.Error(w, fmt.Sprintf("修改已应用，但保存恢复配置失败：%s。请勿重启来源，刷新后核对。", err), 503)
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+		"code":    "channel_applied_incomplete",
+		"message": fmt.Sprintf("修改已应用，但保存恢复配置失败：%s。请勿重启来源，刷新后核对。", err),
+	})
 }
 
 // Authenticated by the source administrator credential, not a browser session.

@@ -90,7 +90,7 @@ export function useSubImports(enabled = true) {
 
 // Import dialogs consume bindings and revisions, not the billing-rate ledger.
 // Keep this cache distinct so a narrow response cannot replace a full listing.
-export function useImportBindings(enabled = true, group?: { accountId: string; groupId: number }) {
+export function useImportBindings(enabled = true, group?: { accountId: string; groupId: number; verify?: boolean }) {
   return useQuery({
     // Keep the shared invalidation prefix, but never let one group's narrow
     // response replace another group's or the complete bindings directory.
@@ -104,7 +104,7 @@ export function useImportBindings(enabled = true, group?: { accountId: string; g
       }), { signal }),
     enabled,
     retry: false,
-    staleTime: 5000,
+    staleTime: group?.verify ? 0 : 5000,
     refetchInterval: enabled ? 60000 : false,
   });
 }

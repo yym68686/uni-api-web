@@ -56,3 +56,27 @@ it("classifies an explicit per-operation timeout without treating it as navigati
   vi.spyOn(globalThis, "fetch").mockRejectedValue(timeout);
   await expect(controlRequest("/v1/read", {signal:c.signal})).rejects.toBeInstanceOf(RequestTimeoutError);
 });
+
+it.each(["POST", "PATCH"])("retries a channel %s only after the proxy confirms no delivery", async method => {
+  const body = JSON.stringify({revision: "r1"});
+  const fetch = vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response("<html>502 Bad Gateway</html>", {
+      status: 502, headers: {"Content-Type": "text/html", "X-Console-Upstream-Unreached": "1"},
+    }))
+    .mockResolvedValueOnce(Response.json({message: "已保存"}));
+  await expect(controlRequest("/v1/sub2api/channels", {method, body})).resolves.toEqual({message: "已保存"});
+  expect(fetch).toHaveBeenCalledTimes(2);
+  const [first, second] = fetch.mock.calls;
+  expect(first?.[1]).toMatchObject({method, body, redirect: "error"});
+  expect(second).toEqual(first);
+});
+
+it.each([502, 504, 200])("does not replay a channel save with an unconfirmed HTTP %i response", async status => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(status === 200
+    ? Response.json({})
+    : new Response("<html>502 Bad Gateway</html>", {status, headers: {"Content-Type": "text/html"}}));
+  await expect(controlRequest("/v1/sub2api/channels", {method: "PATCH"})).rejects.toThrow(
+    status === 200 ? "未收到有效的渠道回执" : `服务暂时无法响应（HTTP ${status}`,
+  );
+  expect(fetch).toHaveBeenCalledTimes(1);
+});

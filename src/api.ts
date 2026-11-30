@@ -184,35 +184,89 @@ function managementWriteImpact(path: string, method: string, backgroundChannelAd
      /^\/v1\/sources\/[^/]+\/channel-settings\/(?:validate|discover|discover-draft)$/.test(endpoint))
    return "none";
  if (/^\/v1\/(?:channel-management\/checks|model-fingerprints(?:\/settings)?|sub2api\/(?:checks|quality-checks|compaction-checks|tool-use-checks)|sub2api\/accounts\/[^/]+\/(?:stop|probe-limits|settings)|sources\/[^/]+\/(?:channel-checks|channel-controls)|automations\/(?:[^/]+\/run|audit\/[^/]+\/(?:review|apply|rollback)))$/.test(endpoint) ||
-     (backgroundChannelAdd && method === "POST" &&
-      (endpoint === "/v1/sub2api/channels" || endpoint === "/v1/sub2api/channels/ultrafast-compaction" || endpoint === "/v1/channel-management")))
+     (backgroundChannelAdd && isChannelWrite(endpoint, method)))
    return "background";
  return "blocking";
+}
+
+function isChannelWrite(path: string, method: string) {
+  return (path === "/v1/sub2api/channels" && method === "PATCH") ||
+    (method === "POST" && ["/v1/sub2api/channels", "/v1/sub2api/channels/ultrafast-compaction", "/v1/channel-management"].includes(path));
+}
+
+const channelWriteRetryDelays = [250, 750, 1500, 3000];
+
+async function sendChannelWrite(send: () => Promise<Response>, signal: AbortSignal) {
+  let response = await send();
+  for (const delay of channelWriteRetryDelays) {
+    if (!upstreamUnreached(response)) break;
+    void response.body?.cancel().catch(() => {});
+    await new Promise<void>((resolve, reject) => {
+      signal.throwIfAborted();
+      const cancel = () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener("abort", cancel);
+        resolve();
+      }, delay);
+      signal.addEventListener("abort", cancel, { once: true });
+    });
+    signal.throwIfAborted();
+    response = await send();
+  }
+  return response;
+}
+
+function upstreamUnreached(response: Response) {
+  return response.status === 502 && response.headers.get("X-Console-Upstream-Unreached") === "1";
 }
 
 export async function controlRequest<T>(path:string,init:RequestInit={}, { backgroundChannelAdd = false, localCheckRefresh = false } = {}):Promise<T>{
  const method=init.method?.toUpperCase() || "GET";
  const read=method==="GET";
+ const channelWrite=isChannelWrite(path, method);
  return withRequestDeadline(init.signal, read ? 30_000 : 120_000, !read, async (signal, requestId, responseReceived) => {
  const currentManagement=read && path.startsWith("/v1/channel-management/query?") && init.cache==="no-cache" && new Headers(init.headers).get("X-Console-Current-Validation")==="1";
  const started=currentManagement?performance.now():0;
  let headers:number|undefined,phase="response_headers",status:number|null=null;
  try {
- const response=await fetch(globalThis.location.origin+"/analytics"+path,{...init,headers:{Accept:"application/json","Content-Type":"application/json",...init.headers,"X-Console-Request-ID":requestId},credentials:"same-origin",cache:currentManagement?"no-cache":"no-store",signal});
+ const send=()=>fetch(globalThis.location.origin+"/analytics"+path,{...init,headers:{Accept:"application/json","Content-Type":"application/json",...init.headers,"X-Console-Request-ID":requestId},credentials:"same-origin",cache:currentManagement?"no-cache":"no-store",...(channelWrite && {redirect:"error"}),signal});
+ const response=await (channelWrite ? sendChannelWrite(send, signal) : send());
  headers=currentManagement?performance.now():undefined;
  phase="response_status";
  status=response.status;
  responseReceived();
  if(!response.ok){
+   if(channelWrite && upstreamUnreached(response)) {
+     void response.body?.cancel().catch(() => {});
+     throw new ApiError(`服务暂时不可用，请稍后重试。（请求编号：${requestId}）`, response.status, "console_upstream_unreached");
+   }
+   const contentType=response.headers.get("Content-Type") || "";
+   if(contentType.toLowerCase().includes("text/html")) {
+     void response.body?.cancel().catch(() => {});
+     throw new ApiError(`服务暂时无法响应（HTTP ${response.status}，请求编号：${requestId}）。`,response.status);
+   }
    const message=await response.text();
-   if(response.headers.get("Content-Type")?.startsWith("application/json")) {
+   if(contentType.startsWith("application/json")) {
      let error: unknown;
      try { error = JSON.parse(message); } catch { error = null; }
      if (error && typeof error === "object" && "message" in error && typeof error.message === "string") {
        throw new ApiError(error.message,response.status,"code" in error && typeof error.code === "string" ? error.code : undefined);
      }
    }
-   throw new ApiError(message||`HTTP ${response.status}`,response.status);
+   const text=message.trim();
+   throw new ApiError(text && !text.startsWith("<") ? text : `服务暂时无法响应（HTTP ${response.status}，请求编号：${requestId}）。`,response.status);
+ }
+ // Channel mutations must return the application's acknowledgement.
+ phase="body_json";
+ const channelReceipt=channelWrite ? await response.json().catch(error => {
+   if (!(error instanceof SyntaxError)) throw error;
+   return null;
+ }) : undefined;
+ if(channelWrite && (typeof channelReceipt?.message !== "string" || !channelReceipt.message.trim())) {
+   throw new Error(`未收到有效的渠道回执。（请求编号：${requestId}）`);
  }
  const impact = read || (localCheckRefresh && method === "POST" && /^\/v1\/(?:channel-management\/checks|sub2api\/(?:checks|quality-checks|compaction-checks|tool-use-checks))$/.test(path))
    ? "none" : managementWriteImpact(path, method, backgroundChannelAdd);
@@ -221,8 +275,7 @@ export async function controlRequest<T>(path:string,init:RequestInit={}, { backg
    if (impact === "blocking") blockingControlWriteGeneration = controlWriteGeneration;
    window.dispatchEvent(new Event("uni-console-control-write"));
  }
- phase="body_json";
- let data=await response.json();
+ let data=channelWrite ? channelReceipt : await response.json();
  const decoded=currentManagement?performance.now():0;
  if(currentManagement) {
    phase="current_validation";

@@ -90,6 +90,7 @@ import { managementColumnsStorageKey, managementOverviewForColumns } from "./man
 import { PageBoundary } from "./PageBoundary";
 import { RouteWorkspaceLoading } from "./RouteWorkspaceLoading";
 import type { ChannelAddDraft, ChannelAddRequest, ConfiguredChannelAddDraft, SiteChannelAddDraft, SubmitChannelAdd } from "./channelAdd";
+import { channelWriteProblem } from "./channelAdd";
 
 const SiteAccountSettings = lazy(() => import("./SiteAccountSettings").then(m => ({default: m.SiteAccountSettings})));
 const Sub2apiImport = lazy(() => import("./Sub2apiImport").then(m => ({default: m.Sub2apiImport})));
@@ -1078,21 +1079,21 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
     close();
     void (async () => {
       try {
-        const result = await controlRequest<{ message?: string }>(request.path, {
+        const result = await controlRequest<{ message: string }>(request.path, {
           method: "POST", body: request.body, signal: AbortSignal.timeout(60000),
         }, { backgroundChannelAdd: true });
-        report({ ...base, state: "success", message: result?.message || `渠道${verb}成功。` });
+        report({ ...base, state: "success", message: result.message });
       } catch (error) {
         const message = error instanceof Error ? error.message : "未收到服务端回执。";
         const waitFor = error instanceof ApiError && error.code === "site_token_capacity" ? "capacity"
           : error instanceof ApiError && error.code === "site_route_key_pending" ? "key" : undefined;
-        const rejected = error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
-        const verifyBeforeRetry = !rejected && request.path.startsWith("/v1/sub2api/");
+        const problem = channelWriteProblem(error, verb);
+        const verifyBeforeRetry = problem.verify && request.path.startsWith("/v1/sub2api/");
         report({
           ...base, waitFor, verifyBeforeRetry, state: waitFor ? "waiting" : "error",
-          message: waitFor ? message : rejected ? `${verb}失败：${message}` : `${verb}结果未确认：${message} 请先核对接入状态。`,
+          message: waitFor ? message : problem.message,
           recovery: waitFor || verifyBeforeRetry ? recovery(request.draft)
-            : rejected ? recovery({ ...request.draft, error: message }) : undefined,
+            : !problem.verify ? recovery({ ...request.draft, error: message }) : undefined,
         });
       } finally {
         request.refresh();
@@ -1105,7 +1106,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
     })();
     return true;
   }
-  const dialogImports=useImportBindings(!!importing, importing ? {accountId:importing.account.id,groupId:importing.target.group_id} : undefined);
+  const dialogImports=useImportBindings(!!importing, importing ? {accountId:importing.account.id,groupId:importing.target.group_id,verify:importing.draft?.verify} : undefined);
   const imports={data:displayedPage?{data:displayedPage.context.imports,labels:{},unavailable_sources:[]}:undefined};
   const [error, setError] = useState("");
   const [batchAccountAction, setBatchAccountAction] = useState<"detect" | "sync" | null>(null);
@@ -1508,7 +1509,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
           <span role={receipt.state === "error" ? "alert" : "status"}>
             <strong>{receipt.label}</strong> · {receipt.state === "waiting"
               ? receipt.waitFor === "capacity" ? "站点令牌已满" : "正在核对分组 Key"
-              : receipt.state === "error" ? "请核对添加回执" : receipt.message}
+              : receipt.state === "error" ? `请核对${receipt.action === "save" ? "保存" : "添加"}回执` : receipt.message}
           </span>
           {(receipt.state === "error" || receipt.state === "waiting") && <button type="button" className="button small" onClick={() => setReceiptDetails(receipt.id)}>查看回执</button>}
           {receipt.state !== "pending" && <button type="button" className="icon-button" aria-label={`关闭 ${receipt.label} 的添加回执`} onClick={() => dismissReceipt(receipt.id)}><X /></button>}
@@ -1526,7 +1527,9 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
             {activeReceipt.recovery && <button type="button" className="button" onClick={() => {
               const recovery = activeReceipt.recovery!;
               setReceiptDetails(null);
-              if ("site" in recovery) setImporting(recovery.site);
+              if ("site" in recovery) setImporting(activeReceipt.verifyBeforeRetry && recovery.site.draft
+                ? { ...recovery.site, draft: { ...recovery.site.draft, verify: true } }
+                : recovery.site);
               else setConfiguredDialog(recovery.configured);
             }}>{activeReceipt.state === "waiting" || activeReceipt.verifyBeforeRetry ? "重新核对并继续"
               : activeReceipt.action === "save" ? "恢复编辑草稿" : "恢复添加配置"}</button>}

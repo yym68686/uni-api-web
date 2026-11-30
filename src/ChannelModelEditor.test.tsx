@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Tooltip from "@radix-ui/react-tooltip";
@@ -252,7 +252,13 @@ for (const site of [false, true])
     await waitFor(() => expect(screen.getByRole("button", {name:"保存更改"})).toBeEnabled());
     const invalidate = vi.spyOn(app.client, "invalidateQueries").mockImplementation(() => new Promise(() => {}));
     await app.user.click(screen.getByRole("button", {name:"保存更改"}));
-    expect(await screen.findByText("版本冲突")).toBeVisible();
+    if (site) {
+      const failure = within(await screen.findByRole("dialog", {name:"保存渠道"}));
+      expect(failure.getByText(/版本冲突/)).toBeVisible();
+      await app.user.click(failure.getByRole("button", {name:"返回编辑"}));
+    } else {
+      expect(await screen.findByText("版本冲突")).toBeVisible();
+    }
     expect(screen.getByRole("dialog", {name:"添加到渠道"})).toBeVisible();
     expect(screen.getByRole("button", {name:/关闭添加渠道|关闭已有渠道/})).toBeEnabled();
     invalidate.mockRestore();

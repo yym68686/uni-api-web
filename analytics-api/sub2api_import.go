@@ -452,6 +452,10 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
+		if applied != nil {
+			writeJSON(w, status, map[string]string{"code": "channel_applied_incomplete", "message": err.Error()})
+			return
+		}
 		http.Error(w, err.Error(), status)
 		return
 	}
