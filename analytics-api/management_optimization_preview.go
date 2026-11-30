@@ -46,9 +46,7 @@ type managementOptimizationCompactResponse struct {
 	FingerprintReference string                      `json:"fingerprint_reference"`
 }
 
-func compactManagementOptimization(preview managementOptimizationResponse) managementOptimizationCompactResponse {
-	in := preview.Input
-	rows := make([]managementOptimizationRow, len(preview.Rows))
+func managementOptimizationBoundGroups(in managementQueryInput, rows []managementQueryRow) map[string]bool {
 	bound := make(map[string]bool)
 	include := func(channel managementChannel) {
 		for _, g := range managementBoundGroups(channel) {
@@ -65,15 +63,24 @@ func compactManagementOptimization(preview managementOptimizationResponse) manag
 	for _, channel := range in.Imports {
 		include(managementChannel{subInstalledChannel: channel})
 	}
-	for i, row := range preview.Rows {
-		out := &rows[i]
-		out.ID, out.Account.ID, out.Target.GroupID, out.Configured = row.ID, row.Account.ID, row.Target.GroupID, row.Configured
+	for _, row := range rows {
 		if row.Configured != nil {
 			include(row.Configured.managementChannel)
 			for _, channel := range row.Configured.Members {
 				include(channel)
 			}
 		}
+	}
+	return bound
+}
+
+func compactManagementOptimization(preview managementOptimizationResponse) managementOptimizationCompactResponse {
+	in := preview.Input
+	bound := managementOptimizationBoundGroups(in, preview.Rows)
+	rows := make([]managementOptimizationRow, len(preview.Rows))
+	for i, row := range preview.Rows {
+		out := &rows[i]
+		out.ID, out.Account.ID, out.Target.GroupID, out.Configured = row.ID, row.Account.ID, row.Target.GroupID, row.Configured
 	}
 	// A site fingerprint can be displayed by a configured provider. Preserve
 	// its display names even if no active binding reads that group's models.
@@ -104,6 +111,7 @@ func compactManagementOptimization(preview managementOptimizationResponse) manag
 
 type managementOptimizationPreviewKey struct{}
 type managementOptimizationTierFiltersKey struct{}
+type managementCompactOptimizationKey struct{}
 
 const managementOptimizationTimeoutMessage = "优化预览读取超时，请重新读取"
 
@@ -131,6 +139,10 @@ func (s *Service) managementOptimizationPreview(w http.ResponseWriter, r *http.R
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+	compact := r.Header.Get(managementOptimizationViewHeader) == managementOptimizationCompactView
+	if compact {
+		ctx = context.WithValue(ctx, managementCompactOptimizationKey{}, true)
+	}
 	if filters.Model != "" {
 		ctx = context.WithValue(ctx, managementOptimizationPreviewKey{}, true)
 		ctx = context.WithValue(ctx, managementSelectedReceiptsKey{}, true)
@@ -171,7 +183,7 @@ func (s *Service) managementOptimizationPreview(w http.ResponseWriter, r *http.R
 			}, Owner: owner, Filters: filters, FingerprintReference: currentFingerprintCatalog().commit,
 		}
 		var payload any
-		if r.Header.Get(managementOptimizationViewHeader) == managementOptimizationCompactView {
+		if compact {
 			payload = compactManagementOptimization(preview)
 		} else {
 			preview.Eligible = managementEligibleRows(rows)

@@ -50,6 +50,18 @@ func (s *Service) hydrateManagementPageFrom(ctx context.Context, db controlQuery
 			}
 		}
 	}
+	compact, _ := ctx.Value(managementCompactOptimizationKey{}).(bool)
+	if compact {
+		bound := managementOptimizationBoundGroups(view.Input, page.Rows)
+		for group := range groups {
+			if !bound[group] {
+				delete(groups, group)
+			}
+		}
+		if len(groups) == 0 {
+			return ctx.Err()
+		}
+	}
 	subset := []subAccount{}
 	wanted := []subBoundKey{}
 	for _, account := range view.Input.Accounts {
@@ -203,6 +215,11 @@ func (s *Service) hydrateManagementPageFrom(ctx context.Context, db controlQuery
 				}
 			}
 		}
+	}
+	if compact {
+		// The filtered rows already carry the exact binding identities. The
+		// planner reads hydrated diagnostics only from the separate input.
+		return ctx.Err()
 	}
 	fullRows, err := buildHydratedManagementRows(view.Input, groups, filters.Model, filters.AccountID)
 	if err != nil {

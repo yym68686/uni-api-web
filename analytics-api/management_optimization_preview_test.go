@@ -192,6 +192,18 @@ func TestManagementOptimizationPreviewKeepsSelectedProjectionAcrossLargeDirector
 		}
 	}
 	t.Logf("large compact preview: groups=%d bytes=%d legacy_bytes=%d elapsed=%s", slim.Total, wCompact.Body.Len(), legacyBytes, time.Since(compactAt))
+	allModels := managementQueryFilters{GroupStatus: "available"}
+	all := httptest.NewRequest(http.MethodGet, "/v1/channel-management/optimization-preview?"+url.Values{"filters": {mustJSON(allModels)}}.Encode(), nil)
+	all.AddCookie(&http.Cookie{Name: "uni_console_session", Value: session})
+	all.Header.Set(managementOptimizationViewHeader, managementOptimizationCompactView)
+	output.Reset()
+	wAll := httptest.NewRecorder()
+	handler.ServeHTTP(wAll, all)
+	var allPreview managementOptimizationCompactResponse
+	if err := json.Unmarshal(wAll.Body.Bytes(), &allPreview); err != nil || wAll.Code != http.StatusOK || allPreview.Total != 842 ||
+		allPreview.Filters != allModels || strings.Contains(output.String(), "stage=hydrate_models ") {
+		t.Fatalf("all-model preview hydrated unbound groups or lost scope: status=%d total=%d err=%v", wAll.Code, allPreview.Total, err)
+	}
 	repairAt := time.Now()
 	if n, err := repairManagementTierSignals(context.Background(), s.control.db); err != nil || n != 204 {
 		t.Fatal("could not recover legacy tier rows at production cardinality", n, err)
@@ -215,6 +227,39 @@ func TestManagementOptimizationPreviewKeepsSelectedProjectionAcrossLargeDirector
 		t.Fatalf("large cold list did not match the filtered groups via the fast path: %d\n%s", w.Code, logs)
 	}
 	t.Logf("large cold availability page: groups=842 models>=%d elapsed=%s", 842*242, time.Since(refreshAt))
+}
+
+func TestManagementCompactOptimizationHydratesBoundGroupsOnly(t *testing.T) {
+	s := managementHydrationFixture(t)
+	ctx := context.Background()
+	view, err := s.readManagementDatabaseViewFrom(ctx, s.control.db, "owner", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view.Input.Imports = []subInstalledChannel{{AccountID: "a", GroupID: 1}}
+	rows := []managementQueryRow{
+		{ID: "a:1", Account: subAccount{ID: "a"}, Target: subTarget{GroupID: 1}},
+		{ID: "a:2", Account: subAccount{ID: "a"}, Target: subTarget{GroupID: 2}},
+	}
+	page := managementQueryPage{Rows: rows}
+	compact := context.WithValue(ctx, managementCompactOptimizationKey{}, true)
+	if err := s.hydrateManagementPageFrom(compact, s.control.db, "owner", &view, &page, managementQueryFilters{}); err != nil {
+		t.Fatal(err)
+	}
+	preview := compactManagementOptimization(managementOptimizationResponse{managementSelectionResponse: managementSelectionResponse{Rows: page.Rows, Input: view.Input}})
+	if preview.Total != 2 || len(preview.Input.Accounts[0].Targets) != 1 {
+		t.Fatal("compact all-model preview lost scope or returned unrelated diagnostics")
+	}
+	checks := preview.Input.Accounts[0].Targets[0].Models
+	if len(checks) != 3 {
+		t.Fatal("bound group lost its custom model evidence", len(checks))
+	}
+	for _, check := range checks {
+		if check.Result == nil || check.Result.Availability.TTFT == nil || *check.Result.Availability.TTFT != 123 ||
+			check.Result.Availability.Usage == nil || check.Result.Availability.Usage.InputPrice == nil || *check.Result.Availability.Usage.InputPrice != 2 {
+			t.Fatal("bound group did not retain its fresh diagnostics and receipt", check.Model)
+		}
+	}
 }
 
 func TestCompactManagementOptimizationKeepsAllBoundAndFingerprintGroups(t *testing.T) {
