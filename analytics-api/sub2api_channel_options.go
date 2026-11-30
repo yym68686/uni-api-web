@@ -32,6 +32,7 @@ func startSubOptionsRead(ctx context.Context, stage string, read func() (map[str
 type subImportCapabilities struct {
 	promptCompaction any
 	ultrafastOnly    bool
+	alsoAllowsFast   bool
 }
 
 // Read both capabilities from the gateway schema, independently of the site probe.
@@ -72,6 +73,7 @@ func subGatewayImportCapabilities(ctx context.Context, src controlSource) subImp
 	if valid && capabilities.promptCompaction == nil {
 		capabilities.promptCompaction = false
 	}
+	capabilities.alsoAllowsFast = capabilities.ultrafastOnly && schema[ultrafastOnlySupportsFast] == true
 	return capabilities
 }
 
@@ -107,7 +109,7 @@ func subChannelOptionsData(ctx context.Context, src controlSource, query url.Val
 		if query.Get("include_compaction_mode") == "true" {
 			capability = startSubOptionsRead(ctx, "options_compaction", func() (map[string]any, int, error) {
 				gateway := subGatewayImportCapabilities(ctx, src)
-				return map[string]any{"gateway_prompt_compaction": gateway.promptCompaction, ultrafastOnly: gateway.ultrafastOnly}, http.StatusOK, nil
+				return map[string]any{"gateway_prompt_compaction": gateway.promptCompaction, ultrafastOnly: gateway.ultrafastOnly, ultrafastOnlySupportsFast: gateway.alsoAllowsFast}, http.StatusOK, nil
 			})
 		}
 		catalog := <-startSubOptionsRead(ctx, "options_catalog", func() (map[string]any, int, error) {

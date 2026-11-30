@@ -40,7 +40,7 @@ import type { ManagedChannel } from "./channelManagement";
 import type { ConfiguredChannelAddDraft, SubmitChannelAdd } from "./channelAdd";
 import { Spinner } from "./ui";
 import type { Channel } from "./types";
-import { serviceTierFilterLabels, serviceTierName, serviceTiers, type ServiceTier } from "./serviceTierStatus";
+import { acceleratedOnlyLabel, serviceTierFilterLabels, serviceTierName, serviceTiers, type ServiceTier } from "./serviceTierStatus";
 import { siteTierStatus } from "./serviceTierTable";
 import type { InstalledChannel } from "./sub2apiImports";
 import { WorkbenchNotice } from "./Workbench";
@@ -91,6 +91,7 @@ interface SettingsView {
   >;
   schema: {
     all_upstream_400_retries?: boolean;
+    ultrafast_only_supports_fast?: boolean;
     version: number;
     fields: Field[];
     engines: string[];
@@ -923,6 +924,7 @@ export function Editor({
   );
   const supportsUltrafastOnly = visibleFields.some(({ path }) => path === ultrafastOnlyPath);
   const ultrafastOnly = get(draft, ultrafastOnlyPath) === true;
+  const acceleratedOnly = view.schema.ultrafast_only_supports_fast === true;
   const retryField = visibleFields.find(f => f.path === upstream400RetriesPath);
   const retryMin = retryField?.minimum ?? 0;
   const retryMax = retryField?.maximum ?? 3;
@@ -1062,8 +1064,11 @@ export function Editor({
                   }}><span /></button>
               </div>;
             })}
-            <RequestRuleSwitch label={labels.ultrafast_only} active={ultrafastOnly} busy={busy || !supportsUltrafastOnly}
-              description={supportsUltrafastOnly ? "此渠道只接收允许的 Ultrafast 请求。压缩规则独立生效。" : "此来源的网关版本暂不支持此规则。"}
+            <RequestRuleSwitch label={supportsUltrafastOnly && !acceleratedOnly ? labels.ultrafast_only : acceleratedOnlyLabel}
+              active={ultrafastOnly} busy={busy || !supportsUltrafastOnly}
+              description={supportsUltrafastOnly
+                ? `此渠道只接收已启用的 ${acceleratedOnly ? "Ultrafast 或 Fast" : "Ultrafast"} 档位请求。压缩规则独立生效。`
+                : "此来源的网关版本暂不支持此规则。"}
               canReset={supportsUltrafastOnly && !equal(get(draft, ultrafastOnlyPath), get(view.base, ultrafastOnlyPath))}
               onReset={() => edit(setRequestRule(draft, ultrafastOnlyPath, get(view.base, ultrafastOnlyPath), view.effective))}
               onToggle={() => edit(setRequestRule(draft, ultrafastOnlyPath,

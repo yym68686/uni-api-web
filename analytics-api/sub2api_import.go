@@ -18,6 +18,8 @@ import (
 const compactionUltrafastOnly = "compaction_ultrafast_only"
 const ultrafastOnly = "ultrafast_only"
 const ultrafastOnlyImportPath = "/v1/sub2api/channels/ultrafast-only"
+const ultrafastOnlySupportsFast = "ultrafast_only_supports_fast"
+const acceleratedOnlyImportPath = "/v1/sub2api/channels/accelerated-only"
 
 type subImportInput struct {
 	Provider                string            `json:"provider,omitempty"`
@@ -204,7 +206,8 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	// Dedicated endpoints keep an older analytics replica from silently
 	// accepting an import without its requested routing restrictions.
-	if r.URL.Path == ultrafastOnlyImportPath {
+	requiresFastSupport := r.URL.Path == acceleratedOnlyImportPath
+	if requiresFastSupport || r.URL.Path == ultrafastOnlyImportPath {
 		in.UltrafastOnly = true
 	} else if in.UltrafastOnly {
 		http.Error(w, "Ultrafast 专用渠道必须通过专用入口提交", http.StatusBadRequest)
@@ -293,9 +296,18 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "来源尚不支持仅 Ultrafast 压缩，请更新 uni-api", http.StatusConflict)
 		return
 	}
-	if in.UltrafastOnly && !subGatewayImportCapabilities(ctx, src).ultrafastOnly {
-		http.Error(w, "无法确认来源支持 Ultrafast 专用渠道，请刷新或更新 uni-api", http.StatusConflict)
-		return
+	allowsFast := false
+	if in.UltrafastOnly {
+		capabilities := subGatewayImportCapabilities(ctx, src)
+		if requiresFastSupport && !capabilities.alsoAllowsFast {
+			http.Error(w, "无法确认来源支持 Ultrafast/Fast 请求规则，请刷新或更新 uni-api", http.StatusConflict)
+			return
+		}
+		if !capabilities.ultrafastOnly {
+			http.Error(w, "无法确认来源支持 Ultrafast 专用渠道，请刷新或更新 uni-api", http.StatusConflict)
+			return
+		}
+		allowsFast = capabilities.alsoAllowsFast
 	}
 	// Claim account to serialize refresh-token rotation, key creation and stop.
 	job := randomID()
@@ -351,10 +363,16 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Protocols = protocols
-	if in.UltrafastOnly && !in.ServiceTierEnabled["ultrafast"] && !in.ServiceTierSiteChoices["ultrafast"] {
+	ultrafastEnabled := in.ServiceTierEnabled["ultrafast"] || in.ServiceTierSiteChoices["ultrafast"]
+	fastEnabled := allowsFast && (in.ServiceTierEnabled["fast"] || in.ServiceTierSiteChoices["fast"])
+	if in.UltrafastOnly && !ultrafastEnabled && !fastEnabled {
 		for _, protocol := range protocols {
 			if protocol == "responses" {
-				http.Error(w, "Ultrafast 专用渠道需要开启已验证的 Ultrafast 档位", http.StatusConflict)
+				message := "Ultrafast 专用渠道需要开启已验证的 Ultrafast 档位"
+				if allowsFast {
+					message = "请至少开启一个已验证的 Ultrafast 或 Fast 档位"
+				}
+				http.Error(w, message, http.StatusConflict)
 				return
 			}
 		}

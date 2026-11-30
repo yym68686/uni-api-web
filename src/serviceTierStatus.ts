@@ -1,6 +1,7 @@
 export const serviceTiers = ["fast", "ultrafast"] as const;
 export type ServiceTier = typeof serviceTiers[number];
 export const serviceTierName = { fast: "Fast", ultrafast: "Ultrafast" } as const;
+export const acceleratedOnlyLabel = "仅对 Ultrafast/Fast 请求开启";
 export const isServiceTier = (value: string): value is ServiceTier => value === "fast" || value === "ultrafast";
 export const serviceTierBatchLimit = 30;
 export const serviceTierFilterLabels = {

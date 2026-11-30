@@ -752,7 +752,7 @@ it.each(["auto", "disabled"] as const)("preserves %s in a reopened draft and re-
   else expect(retried).toHaveProperty("compaction_enabled", false);
 });
 
-it.each(["auto", "disabled", "ultrafast"] as const)("writes the Ultrafast-only routing rule independently of %s compression", async mode => {
+it.each(["auto", "disabled", "ultrafast"] as const)("writes the Ultrafast/Fast routing rule independently of %s compression", async mode => {
   vi.stubGlobal("fetch", vi.fn(async (input: string) => {
     if (input.endsWith("/channel-tier-options")) return Response.json({site_supported: {fast: 1, ultrafast: 1}, total: 1});
     if (input.endsWith("/import-status")) return Response.json({state: "idle", can_import: true});
@@ -761,7 +761,7 @@ it.each(["auto", "disabled", "ultrafast"] as const)("writes the Ultrafast-only r
       const supported = new URL(input).searchParams.get("source_id") === "primary";
       return Response.json({
         supported: true, manageable: true, revision: "r1", gateway_prompt_compaction: true,
-        ultrafast_only: supported, compaction_ultrafast_only: true,
+        ultrafast_only: true, ultrafast_only_supports_fast: supported, compaction_ultrafast_only: true,
         keys: [{key_id: "key2", position: 2, prefix: "masked-two"}], channels: [],
       });
     }
@@ -779,7 +779,7 @@ it.each(["auto", "disabled", "ultrafast"] as const)("writes the Ultrafast-only r
   await user.selectOptions(source, "primary");
   await user.selectOptions(screen.getByLabelText("添加到 API key"), "key2");
   const add = screen.getByRole("button", {name: "添加到渠道"});
-  const scope = screen.getByRole("checkbox", {name: "仅对 Ultrafast 请求开启"});
+  const scope = screen.getByRole("checkbox", {name: "仅对 Ultrafast/Fast 请求开启"});
   const compression = screen.getByRole("combobox", {name: "远程压缩策略"});
   await waitFor(() => expect(add).toBeEnabled());
   expect(scope).not.toBeChecked();
@@ -787,16 +787,25 @@ it.each(["auto", "disabled", "ultrafast"] as const)("writes the Ultrafast-only r
   await user.click(scope);
   expect(compression).toHaveValue(mode);
   const ultra = screen.getByRole("checkbox", {name: "开启 Ultrafast"});
+  const fast = screen.getByRole("checkbox", {name: "开启 Fast"});
   await user.click(ultra);
+  expect(add).toBeEnabled();
+  await user.click(fast);
   expect(add).toBeDisabled();
-  expect(screen.getByText("请先开启已验证的 Ultrafast 档位。")).toBeVisible();
-  await user.click(ultra);
+  expect(screen.getByText("请至少开启一个已验证的 Ultrafast 或 Fast 档位。")).toBeVisible();
+  await user.click(fast);
+  if (mode === "ultrafast") {
+    await user.click(ultra);
+    await user.click(fast);
+  }
   await user.click(add);
   expect(submitAdd).toHaveBeenCalledOnce();
   const [{body, draft, path}] = submitAdd.mock.calls[0];
-  expect(path).toBe("/v1/sub2api/channels/ultrafast-only");
+  expect(path).toBe("/v1/sub2api/channels/accelerated-only");
   const write = JSON.parse(body);
-  expect(write).toMatchObject({ultrafast_only: true, service_tier_site_choices: {fast: true, ultrafast: true}});
+  expect(write).toMatchObject({
+    ultrafast_only: true, service_tier_site_choices: {fast: mode !== "ultrafast", ultrafast: mode === "ultrafast"},
+  });
   if (mode === "auto") expect(write).not.toHaveProperty("compaction_enabled");
   else expect(write.compaction_enabled).toBe(mode === "ultrafast");
   if (mode === "ultrafast") expect(write.compaction_ultrafast_only).toBe(true);
@@ -805,11 +814,11 @@ it.each(["auto", "disabled", "ultrafast"] as const)("writes the Ultrafast-only r
   initial.unmount();
 
   mount(checkedTarget, undefined, {submitAdd, initialAdd: {...draft, error: "模拟配置冲突"}});
-  const restored = await screen.findByRole("checkbox", {name: "仅对 Ultrafast 请求开启"});
+  const restored = await screen.findByRole("checkbox", {name: "仅对 Ultrafast/Fast 请求开启"});
   expect(restored).toBeChecked();
   await user.selectOptions(screen.getByLabelText("添加到 uni-api 来源"), "do");
   await user.selectOptions(screen.getByLabelText("添加到 API key"), "key2");
-  await waitFor(() => expect(screen.getByText("此来源的 Ultrafast 专用规则暂不可用。")).toBeVisible());
+  await waitFor(() => expect(screen.getByText("此来源的 Ultrafast/Fast 请求规则暂不可用。")).toBeVisible());
   expect(screen.getByRole("button", {name: "添加到渠道"})).toBeDisabled();
   expect(restored).toBeChecked();
   await user.click(restored);

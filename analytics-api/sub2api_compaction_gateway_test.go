@@ -234,8 +234,8 @@ func TestCompactionImportRoutesWithRealGateway(t *testing.T) {
 	if decodeMap(exported["temporary_definitions"], &definition) != nil || len(definition["sub2api-compaction-fixture"]) == 0 {
 		t.Fatal("channel cannot be retained")
 	}
-	if !subGatewayImportCapabilities(ctx, src).ultrafastOnly {
-		t.Fatal("gateway does not advertise Ultrafast-only imports")
+	if !subGatewayImportCapabilities(ctx, src).alsoAllowsFast {
+		t.Fatal("gateway does not advertise accelerated-only imports")
 	}
 	state, _, err = subGateway(ctx, src, "GET", "/v1/channel-controls", nil)
 	if err != nil {
@@ -247,13 +247,14 @@ func TestCompactionImportRoutesWithRealGateway(t *testing.T) {
 	in.Revision = state["revision"].(string)
 	in.UltrafastOnly = true
 	in.CompactionEnabled = nil
-	in.ServiceTierSiteChoices = map[string]bool{"ultrafast": true}
-	_, code, err = service.subImportCompactionChannel(ctx, src, state, in, key, "sub2api-ultrafast-fixture", upstream.URL+"/ultrafast", "fixture-key")
+	in.ServiceTierSiteChoices = map[string]bool{"fast": true, "ultrafast": true}
+	_, code, err = service.subImportCompactionChannel(ctx, src, state, in, key, "sub2api-accelerated-fixture", upstream.URL+"/accelerated", "fixture-key")
 	if err != nil || code != 200 {
-		t.Fatal("Ultrafast-only creation failed", code, err)
+		t.Fatal("accelerated-only creation failed", code, err)
 	}
 	probe("", false, "/regular/v1/responses", "/legacy/v1/responses")
-	probe("fast", false, "/regular/v1/responses", "/legacy/v1/responses")
-	probe("ultrafast", false, "/ultrafast/v1/responses")
-	probe("ultrafast", true, "/ultrafast/v1/responses")
+	probe("fast", false, "/accelerated/v1/responses")
+	probe("fast", true, "/accelerated/v1/responses")
+	probe("ultrafast", false, "/accelerated/v1/responses")
+	probe("ultrafast", true, "/accelerated/v1/responses")
 }

@@ -93,6 +93,8 @@ func TestSubImportUsesBusinessKeyAndFencesModelsOwnerAndRevision(t *testing.T) {
 	exposeInstalled := false
 	tierReadback := false
 	routingDrift := false
+	acceleratedSchema := false
+	importPath := "/v1/sub2api/channels"
 	var last map[string]any
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		success := func(data any) { writeJSON(w, 200, map[string]any{"code": 0, "data": data}) }
@@ -186,6 +188,11 @@ func TestSubImportUsesBusinessKeyAndFencesModelsOwnerAndRevision(t *testing.T) {
 				}
 			}
 			writeJSON(w, 200, map[string]any{"instance_id": "boot", "revision": revision, "temporary_channel_import": true, "temporary_channel_restore": true, "automatic_engine": true, "channel_settings": true, "temporary_channels": temporary})
+		case "/v1/channel-settings/schema":
+			writeJSON(w, 200, map[string]any{
+				ultrafastOnlySupportsFast: acceleratedSchema,
+				"fields":                  []any{map[string]any{"path": "/preferences/ultrafast_only", "type": "boolean"}},
+			})
 		case "/v1/channel-settings/export":
 			writeJSON(w, 200, map[string]any{"revision": revision, "channel_settings": map[string]any{}, "temporary_definitions": map[string]any{}})
 		case "/v1/model-channels":
@@ -223,7 +230,7 @@ func TestSubImportUsesBusinessKeyAndFencesModelsOwnerAndRevision(t *testing.T) {
 	requestContext := func(ctx context.Context, models []string, rev, cookie string) *httptest.ResponseRecorder {
 		body, _ := json.Marshal(subImportInput{AccountID: account, GroupID: 7, SourceID: sourceID, KeyID: sourceID + "::key-" + strings.Repeat("a", 64), Revision: rev, Models: models, Position: 1,
 			ServiceTierSiteChoices: map[string]bool{"fast": true}})
-		r := httptest.NewRequest("POST", "/v1/sub2api/channels", strings.NewReader(string(body))).WithContext(ctx)
+		r := httptest.NewRequest("POST", importPath, strings.NewReader(string(body))).WithContext(ctx)
 		r.Header.Set("Content-Type", "application/json")
 		r.AddCookie(&http.Cookie{Name: "uni_console_session", Value: cookie})
 		w := httptest.NewRecorder()
@@ -271,7 +278,8 @@ func TestSubImportUsesBusinessKeyAndFencesModelsOwnerAndRevision(t *testing.T) {
 		code int
 		want string
 	}{
-		{ultrafastOnlyImportPath, 409, "无法确认来源支持 Ultrafast 专用渠道"},
+		{ultrafastOnlyImportPath, 409, "Ultrafast 专用渠道需要开启已验证的 Ultrafast 档位"},
+		{acceleratedOnlyImportPath, 409, "无法确认来源支持 Ultrafast/Fast 请求规则"},
 		{"/v1/sub2api/channels", 400, "必须通过专用入口提交"},
 	} {
 		body := strings.TrimSuffix(ultraBody, "}") + `,"ultrafast_only":true}`
@@ -286,6 +294,15 @@ func TestSubImportUsesBusinessKeyAndFencesModelsOwnerAndRevision(t *testing.T) {
 	}
 	if created != 0 || imports != 0 {
 		t.Fatal("rejected import changed upstream")
+	}
+	acceleratedSchema = true
+	noTier := httptest.NewRequest("POST", acceleratedOnlyImportPath, strings.NewReader(ultraBody))
+	noTier.Header.Set("Content-Type", "application/json")
+	noTier.AddCookie(&http.Cookie{Name: "uni_console_session", Value: session})
+	noTierResponse := httptest.NewRecorder()
+	s.Handler().ServeHTTP(noTierResponse, noTier)
+	if noTierResponse.Code != 409 || !strings.Contains(noTierResponse.Body.String(), "请至少开启一个已验证的 Ultrafast 或 Fast 档位") || created != 0 || imports != 0 {
+		t.Fatal("accelerated-only import accepted no enabled tier", noTierResponse.Code, noTierResponse.Body.String())
 	}
 	statusRequest := func(cookie string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", "/v1/sub2api/accounts/"+account+"/import-status", nil)
@@ -337,6 +354,7 @@ func TestSubImportUsesBusinessKeyAndFencesModelsOwnerAndRevision(t *testing.T) {
 	if _, err := store.db.Exec(`UPDATE console_sub_accounts SET state='idle',job_kind='',job_id='',lease_until=NULL WHERE id=$1`, account); err != nil {
 		t.Fatal(err)
 	}
+	importPath = acceleratedOnlyImportPath
 	w = runContendedControlOperation(t, store, sourceID, "添加", func(ctx context.Context) *httptest.ResponseRecorder {
 		return requestContext(ctx, []string{checkModel}, "boot:1", session)
 	}, func() {
@@ -359,6 +377,9 @@ func TestSubImportUsesBusinessKeyAndFencesModelsOwnerAndRevision(t *testing.T) {
 	}
 	if imports != 1 || created != 1 || saved.Channels[0].Key != "business-secret" || definition["engine"] != nil || saved.Channels[0].Base != "https://site.example/v1/responses" {
 		t.Fatal("wrong business route", imports, created)
+	}
+	if stored, _ := definition["preferences"].(map[string]any); stored[ultrafastOnly] != true {
+		t.Fatal("missing accelerated-only routing rule")
 	}
 	var preferences struct{ Set map[string]any }
 	if err := json.Unmarshal(saved.Settings[saved.Channels[0].Provider], &preferences); err != nil ||

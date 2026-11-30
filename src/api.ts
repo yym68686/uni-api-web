@@ -191,7 +191,7 @@ function managementWriteImpact(path: string, method: string, backgroundChannelAd
 
 function isChannelWrite(path: string, method: string) {
   return (path === "/v1/sub2api/channels" && method === "PATCH") ||
-    (method === "POST" && ["/v1/sub2api/channels", "/v1/sub2api/channels/ultrafast-compaction", "/v1/sub2api/channels/ultrafast-only", "/v1/channel-management"].includes(path));
+    (method === "POST" && ["/v1/sub2api/channels", "/v1/sub2api/channels/ultrafast-compaction", "/v1/sub2api/channels/accelerated-only", "/v1/channel-management"].includes(path));
 }
 
 const channelWriteRetryDelays = [250, 750, 1500, 3000];

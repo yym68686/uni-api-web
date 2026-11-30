@@ -20,7 +20,7 @@ import type { BatchPart, BatchDraft } from "./channelBatch";
 import type { ConsoleSourcesQuery } from "./consoleSources";
 import { toolUseFailed, modelToolUse, toolUseLabels } from "./toolUse";
 import { CompactionStatus } from "./SubCompaction";
-import { serviceTierName, serviceTiers, type ServiceTier } from "./serviceTierStatus";
+import { acceleratedOnlyLabel, serviceTierName, serviceTiers, type ServiceTier } from "./serviceTierStatus";
 import "./serviceTierRouting.css";
 import { assessPrice } from "./sub2apiPriceCheck";
 import { ModelPriceWarning } from "./Sub2apiPricing";
@@ -67,7 +67,7 @@ interface Options {
   manageable: boolean;
   gateway_prompt_compaction?: boolean | null;
   compaction_ultrafast_only?: boolean;
-  ultrafast_only?: boolean;
+  ultrafast_only_supports_fast?: boolean;
   revision: string;
   keys: KeyInfo[];
   channels: { provider: string; model: string }[];
@@ -400,9 +400,9 @@ function Sub2apiImportForm({
   const autoExcludesCompaction = gatewayCompaction === false && !siteNativeCompaction;
   const compactionScopeUnavailable = compactionMode === "ultrafast" &&
     options.data?.compaction_ultrafast_only !== true;
-  const supportsUltrafastOnly = options.data?.ultrafast_only === true;
+  const supportsUltrafastOnly = options.data?.ultrafast_only_supports_fast === true;
   const ultrafastOnlyBlocked = ultrafastOnly &&
-    (!supportsUltrafastOnly || (checkTiers && !tierIsEnabled("ultrafast")));
+    (!supportsUltrafastOnly || (checkTiers && !serviceTiers.some(tierIsEnabled)));
   const importStatus = useQuery({
     queryKey: ["sub-import-status", account.id],
     queryFn: async ({ signal }) => {
@@ -696,7 +696,7 @@ function Sub2apiImportForm({
     const compactionEnabled = compactionMode === "auto"
       ? autoExcludesCompaction ? false : undefined
       : compactionMode !== "disabled";
-    const path = restrictTier ? "/v1/sub2api/channels/ultrafast-only"
+    const path = restrictTier ? "/v1/sub2api/channels/accelerated-only"
       : restrictCompaction ? "/v1/sub2api/channels/ultrafast-compaction"
         : "/v1/sub2api/channels";
     const body = JSON.stringify({
@@ -1407,15 +1407,15 @@ function Sub2apiImportForm({
                         disabled={busy || (!supportsUltrafastOnly && !ultrafastOnly)}
                         aria-describedby={formId + "-ultrafast-only"}
                         onChange={event => setUltrafastOnly(event.target.checked)} />
-                      仅对 Ultrafast 请求开启
+                      {acceleratedOnlyLabel}
                     </label>
                     </div>
                     <small id={formId + "-ultrafast-only"} className={`ultrafast-import-policy ${ultrafastOnlyBlocked ? "negative" : "muted"}`} role="status">
                       {options.isFetching ? "正在核对来源支持的请求规则…"
-                        : ultrafastOnlyBlocked && supportsUltrafastOnly && waitingForTiers ? "正在核对 Ultrafast 档位…"
-                        : ultrafastOnlyBlocked && supportsUltrafastOnly ? "请先开启已验证的 Ultrafast 档位。"
-                        : !supportsUltrafastOnly ? "此来源的 Ultrafast 专用规则暂不可用。"
-                        : "勾选后只接收 Ultrafast 请求。压缩规则独立生效。"}
+                        : ultrafastOnlyBlocked && supportsUltrafastOnly && waitingForTiers ? "正在核对 Ultrafast 和 Fast 档位…"
+                        : ultrafastOnlyBlocked && supportsUltrafastOnly ? "请至少开启一个已验证的 Ultrafast 或 Fast 档位。"
+                        : !supportsUltrafastOnly ? "此来源的 Ultrafast/Fast 请求规则暂不可用。"
+                        : "勾选后只接收已启用的 Ultrafast 或 Fast 档位请求。压缩规则独立生效。"}
                     </small>
                     <small id={formId + "-compaction"} className="muted">
                       自动：网关支持适配或能力未确认时不排除压缩；确认是旧网关时沿用站点原生检测结果。此策略不影响普通请求。
