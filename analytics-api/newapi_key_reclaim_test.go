@@ -41,6 +41,9 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 		{"secret identity mismatch vetoes cleanup", "secret", false, 0, 1},
 		{"temporary channel vetoes cleanup", "live_route", false, 0, 1},
 		{"managed draft vetoes cleanup", "draft", false, 0, 1},
+		{"published managed routes without a reference allow cleanup", "managed_clear", false, 1, 2},
+		{"published managed route credentials veto cleanup", "managed_ref", false, 0, 1},
+		{"a bundle bound to a different source vetoes cleanup", "managed_corrupt", false, 0, 1},
 		{"disabled offline source does not prevent reclamation", "disabled_offline", false, 1, 2},
 		{"disabled source managed draft still vetoes cleanup", "disabled_draft", false, 0, 1},
 		{"enabled source without a readable provider inventory vetoes cleanup", "enabled_error", false, 0, 1},
@@ -135,7 +138,7 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
  VALUES($1,$2,'earlier-job',$3,51,'rejected')`, account, base, retired)
 				candidateID, candidateName = 52, "next"
 				candidateGroup = add(candidateName, candidateID, created+2, true)
-			case "live_route", "draft", "disabled_offline", "disabled_draft", "enabled_error":
+			case "live_route", "draft", "managed_clear", "managed_ref", "managed_corrupt", "disabled_offline", "disabled_draft", "enabled_error":
 				addSource := func(suffix, credential string, enabled bool) string {
 					source := account + suffix
 					encrypted, _ := s.control.encrypt(credential)
@@ -152,10 +155,28 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 				if tc.block == "disabled_offline" {
 					addSource("-b-source", "fixture-live-gateway-administrator", true)
 				}
-				if tc.block == "draft" || tc.block == "disabled_draft" {
-					draft, _ := s.control.encrypt(`{"providers":[{"api":"fixture-old"}]}`)
-					exec(`WITH draft AS (INSERT INTO console_managed_config_versions(source_id,encrypted_bundle) VALUES($1,$2) RETURNING revision)
- INSERT INTO console_managed_config_state(source_id,draft_revision) SELECT $1,revision FROM draft`, source, draft)
+				if tc.block == "draft" || tc.block == "disabled_draft" || strings.HasPrefix(tc.block, "managed_") {
+					apiKey := "fixture-old"
+					if tc.block == "managed_clear" || tc.block == "managed_corrupt" {
+						apiKey = "another-fixture-key"
+					}
+					bundle := json.RawMessage(fmt.Sprintf(`{"schema":1,"base":{"providers":[{"api":%q}]},"controls":{}}`, apiKey))
+					save := func(in managedAction) int64 {
+						result, err := s.control.saveManagedConfig(ctx, source, in)
+						if err != nil {
+							t.Fatal(err)
+						}
+						return result.Revision
+					}
+					draft := save(managedAction{Action: "draft", Bundle: bundle})
+					if strings.HasPrefix(tc.block, "managed_") {
+						save(managedAction{Action: "publish", Draft: draft})
+						save(managedAction{Action: "promote", Draft: draft})
+					}
+					if tc.block == "managed_corrupt" {
+						wrongSource, _ := s.control.encrypt("other-source\n" + string(bundle))
+						exec(`UPDATE console_managed_config_versions SET encrypted_bundle=$2 WHERE source_id=$1`, source, wrongSource)
+					}
 				}
 			}
 			exec(`INSERT INTO console_sub_spend_logs(account_id,key_id,log_id,at_ms,actual_cost) VALUES($1,51,1,$2,0.1)`, account, (created+1)*1000)
@@ -222,22 +243,26 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 					switch tc.block {
 					case "enabled_error":
 						w.WriteHeader(http.StatusForbidden)
-					case "disabled_offline":
-						if r.Header.Get("Authorization") != "Bearer fixture-live-gateway-administrator" {
+					case "disabled_offline", "managed_clear":
+						if tc.block == "disabled_offline" && r.Header.Get("Authorization") != "Bearer fixture-live-gateway-administrator" {
 							t.Error("cleanup requested live routes from the disabled source")
 							w.WriteHeader(http.StatusServiceUnavailable)
 							return
 						}
-						// SOURCE enablement must remain fenced between deciding
-						// which gateways to read and sending the deletion.
+						// Source registration and managed publication must be
+						// fenced from route verification through deletion.
+						lockQuery := `LOCK TABLE console_sources IN ROW EXCLUSIVE MODE NOWAIT`
+						if tc.block == "managed_clear" {
+							lockQuery = `LOCK TABLE console_managed_config_state IN ROW EXCLUSIVE MODE NOWAIT`
+						}
 						tx, err := db.BeginTx(r.Context(), nil)
 						if err != nil {
 							t.Error(err)
 						} else {
-							_, err := tx.ExecContext(r.Context(), `LOCK TABLE console_sources IN ROW EXCLUSIVE MODE NOWAIT`)
+							_, err := tx.ExecContext(r.Context(), lockQuery)
 							tx.Rollback()
 							if databaseErrorClass(err) != "database_lock_timeout" {
-								t.Errorf("source registry writes were not fenced: %v", err)
+								t.Errorf("route configuration writes were not fenced: %v", err)
 							}
 						}
 						writeJSON(w, 200, map[string]any{"providers": []configuredProvider{}})
@@ -275,11 +300,20 @@ func TestNewAPIReclaimAtCapacity(t *testing.T) {
 			if tc.block == "generic" && readInventory != 0 {
 				t.Fatal("a generic 400 started cleanup")
 			}
-			if (tc.block == "disabled_offline" || tc.block == "enabled_error") && liveChecks.Load() != 1 {
-				t.Fatalf("expected one live provider check, got %d", liveChecks.Load())
+			switch tc.block {
+			case "disabled_offline", "managed_clear", "enabled_error":
+				if liveChecks.Load() != 1 {
+					t.Fatalf("expected one live provider check, got %d", liveChecks.Load())
+				}
+			case "draft", "disabled_draft", "managed_ref":
+				if !errors.Is(err, errNewAPIGroupKeyCapacity) || liveChecks.Load() != 0 {
+					t.Fatalf("a saved route should protect the key before checking live routes: %v", err)
+				}
 			}
-			if tc.block == "enabled_error" && !strings.Contains(err.Error(), "无法核对路由引用，未清理任何 Key") {
-				t.Fatalf("missing route safety failure: %v", err)
+			if tc.block == "enabled_error" || tc.block == "managed_corrupt" {
+				if err == nil || !strings.Contains(err.Error(), "无法核对路由引用，未清理任何 Key") {
+					t.Fatalf("missing route safety failure: %v", err)
+				}
 			}
 			if tc.creates == 2 {
 				var key, facts int64

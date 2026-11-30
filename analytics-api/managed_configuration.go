@@ -129,12 +129,20 @@ func (s *controlStore) managedVersion(ctx context.Context, tx *sql.Tx, id string
 	if err := tx.QueryRowContext(ctx, `SELECT encrypted_bundle FROM console_managed_config_versions WHERE source_id=$1 AND revision=$2`, id, rev).Scan(&encrypted); err != nil {
 		return nil, err
 	}
+	bundle, err := s.openManagedBundle(id, encrypted)
+	if err != nil {
+		return nil, err
+	}
+	return &managedVersion{Revision: rev, Bundle: json.RawMessage(bundle)}, nil
+}
+
+func (s *controlStore) openManagedBundle(id, encrypted string) (string, error) {
 	plain, err := s.decrypt(encrypted)
 	bundle, bound := strings.CutPrefix(plain, id+"\n")
 	if err != nil || !bound || !json.Valid([]byte(bundle)) {
-		return nil, errManagedConfigInvalid
+		return "", errManagedConfigInvalid
 	}
-	return &managedVersion{Revision: rev, Bundle: json.RawMessage(bundle)}, nil
+	return bundle, nil
 }
 
 func (s *controlStore) managedVersions(ctx context.Context, id string, applied int64) (any, error) {

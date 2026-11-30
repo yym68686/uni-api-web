@@ -152,23 +152,32 @@ func (s *Service) newAPIReclaimRouteClear(ctx context.Context, tx *sql.Tx, sourc
 	if referenced {
 		return false, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT encrypted_snapshot FROM console_control_snapshots WHERE encrypted_snapshot<>''
- UNION ALL SELECT encrypted_snapshot FROM console_control_bootstraps
- UNION ALL SELECT v.encrypted_bundle FROM console_managed_config_state s JOIN console_managed_config_versions v
+	rows, err := tx.QueryContext(ctx, `SELECT 'snapshot',source_id,encrypted_snapshot FROM console_control_snapshots WHERE encrypted_snapshot<>''
+ UNION ALL SELECT 'bootstrap',source_id,encrypted_snapshot FROM console_control_bootstraps
+ UNION ALL SELECT 'managed',s.source_id,v.encrypted_bundle FROM console_managed_config_state s JOIN console_managed_config_versions v
  ON s.source_id=v.source_id AND v.revision IN (s.published_revision,s.draft_revision)`)
 	if err != nil {
 		return false, newAPIReclaimRouteFailure(ctx, "saved_configuration", "", 0, databaseErrorClass(err))
 	}
 	for rows.Next() {
-		var encrypted string
-		if err := rows.Scan(&encrypted); err != nil {
+		var kind, source, encrypted string
+		if err := rows.Scan(&kind, &source, &encrypted); err != nil {
 			rows.Close()
 			return false, newAPIReclaimRouteFailure(ctx, "saved_configuration", "", 0, databaseErrorClass(err))
 		}
-		raw, err := s.control.decrypt(encrypted)
-		if err != nil || !json.Valid([]byte(raw)) {
-			rows.Close()
-			return false, newAPIReclaimRouteFailure(ctx, "saved_configuration", "", 0, "invalid_configuration")
+		var raw string
+		if kind == "managed" {
+			raw, err = s.control.openManagedBundle(source, encrypted)
+			if err != nil {
+				rows.Close()
+				return false, newAPIReclaimRouteFailure(ctx, "saved_configuration", source, 0, "invalid_managed_bundle")
+			}
+		} else {
+			raw, err = s.control.decrypt(encrypted)
+			if err != nil || !json.Valid([]byte(raw)) {
+				rows.Close()
+				return false, newAPIReclaimRouteFailure(ctx, "saved_configuration", source, 0, "invalid_"+kind)
+			}
 		}
 		if strings.Contains(raw, strings.TrimPrefix(secret, "sk-")) {
 			rows.Close()
@@ -215,9 +224,10 @@ func (s *Service) newAPIReclaimRouteClear(ctx context.Context, tx *sql.Tx, sourc
 // the final route check and DELETE. All locks share one short transaction;
 // contention skips cleanup rather than waiting while another import is active.
 func (s *Service) newAPIReclaimRouteLocks(ctx context.Context, tx *sql.Tx) ([]controlSource, error) {
-	// Fence source registration, edits and enablement while using this
-	// enabled set to decide which gateways must be checked before DELETE.
-	if _, err := tx.ExecContext(ctx, `LOCK TABLE console_sources IN SHARE MODE NOWAIT`); err != nil {
+	// Freeze source registration and enablement. Managed config can be
+	// committed directly by a gateway without the console advisory lock,
+	// so fence its state changes until the deletion decision is sent, too.
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE console_sources, console_managed_config_state IN SHARE MODE NOWAIT`); err != nil {
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id,enabled FROM console_sources ORDER BY id`)
