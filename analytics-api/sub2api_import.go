@@ -16,6 +16,8 @@ import (
 )
 
 const compactionUltrafastOnly = "compaction_ultrafast_only"
+const ultrafastOnly = "ultrafast_only"
+const ultrafastOnlyImportPath = "/v1/sub2api/channels/ultrafast-only"
 
 type subImportInput struct {
 	Provider                string            `json:"provider,omitempty"`
@@ -25,6 +27,7 @@ type subImportInput struct {
 	ModelMappings           map[string]string `json:"model_mappings,omitempty"`
 	CompactionEnabled       *bool             `json:"compaction_enabled,omitempty"`
 	CompactionUltrafastOnly bool              `json:"compaction_ultrafast_only,omitempty"`
+	UltrafastOnly           bool              `json:"ultrafast_only,omitempty"`
 	ServiceTierEnabled      map[string]bool   `json:"service_tier_enabled,omitempty"`
 	ServiceTierSiteChoices  map[string]bool   `json:"service_tier_site_choices,omitempty"`
 	Action                  string            `json:"action"`
@@ -199,11 +202,17 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 	if !decodeConfiguration(w, r, &in) {
 		return
 	}
-	// Use a dedicated endpoint for this opt-in so an older analytics replica
-	// cannot silently ignore the new field and allow all compaction requests.
+	// Dedicated endpoints keep an older analytics replica from silently
+	// accepting an import without its requested routing restrictions.
+	if r.URL.Path == ultrafastOnlyImportPath {
+		in.UltrafastOnly = true
+	} else if in.UltrafastOnly {
+		http.Error(w, "Ultrafast 专用渠道必须通过专用入口提交", http.StatusBadRequest)
+		return
+	}
 	if r.URL.Path == "/v1/sub2api/channels/ultrafast-compaction" {
 		in.CompactionUltrafastOnly = true
-	} else if in.CompactionUltrafastOnly {
+	} else if in.CompactionUltrafastOnly && !in.UltrafastOnly {
 		http.Error(w, "仅 Ultrafast 压缩必须通过专用入口提交", http.StatusBadRequest)
 		return
 	}
@@ -284,6 +293,10 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "来源尚不支持仅 Ultrafast 压缩，请更新 uni-api", http.StatusConflict)
 		return
 	}
+	if in.UltrafastOnly && !subGatewayImportCapabilities(ctx, src).ultrafastOnly {
+		http.Error(w, "无法确认来源支持 Ultrafast 专用渠道，请刷新或更新 uni-api", http.StatusConflict)
+		return
+	}
 	// Claim account to serialize refresh-token rotation, key creation and stop.
 	job := randomID()
 	var base, auth, providerKind string
@@ -338,6 +351,14 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Protocols = protocols
+	if in.UltrafastOnly && !in.ServiceTierEnabled["ultrafast"] && !in.ServiceTierSiteChoices["ultrafast"] {
+		for _, protocol := range protocols {
+			if protocol == "responses" {
+				http.Error(w, "Ultrafast 专用渠道需要开启已验证的 Ultrafast 档位", http.StatusConflict)
+				return
+			}
+		}
+	}
 	call, groups, err := s.subPanel(context.WithValue(ctx, newAPIImportSourceContext{}, src.ID), in.AccountID, base, job, auth)
 	if err != nil {
 		http.Error(w, err.Error(), 400)
@@ -465,8 +486,7 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 func int64Param(v string) int64 { n, _ := strconv.ParseInt(v, 10, 64); return n }
 
 // The existing atomic snapshot API installs the new channel, request-type
-// policy and priority together. Never briefly expose a channel before its
-// compaction exclusion is applied. The caller holds the source lock; both
+// policy and priority together. The caller holds the source lock; both
 // export and final apply must match the same revision.
 func (s *Service) subImportCompactionChannel(ctx context.Context, src controlSource, state map[string]any, in subImportInput, key, provider, base, upstreamKey string) (map[string]any, int, error) {
 	if state["automatic_engine"] != true {
@@ -501,8 +521,15 @@ func (s *Service) subImportCompactionChannel(ctx context.Context, src controlSou
 		return nil, 400, err
 	}
 	document := map[string]any{"provider": provider, "base_url": base, "api": []string{upstreamKey}, "exclude_request_types": excluded}
+	preferences := map[string]any{}
 	if in.CompactionUltrafastOnly {
-		document["preferences"] = map[string]any{compactionUltrafastOnly: true}
+		preferences[compactionUltrafastOnly] = true
+	}
+	if in.UltrafastOnly {
+		preferences[ultrafastOnly] = true
+	}
+	if len(preferences) > 0 {
+		document["preferences"] = preferences
 	}
 	appliedTiers := map[string]bool{}
 	var tierProvider string
@@ -630,7 +657,7 @@ func (s *Service) importSnapshot(ctx context.Context, src controlSource, state m
 			if retained == nil {
 				record, e := s.control.retainedRecord(ctx, src.ID)
 				if e != nil || record.Revision != revision || record.Target != controlTarget(src) {
-					return retainedSnapshot{}, 409, errors.New("请先启用并同步保留临时配置，再添加带压缩规则的渠道")
+					return retainedSnapshot{}, 409, errors.New("请先启用并同步保留临时配置，再添加带请求规则的渠道")
 				}
 				saved, e := s.control.retainedSnapshot(record)
 				if e != nil {

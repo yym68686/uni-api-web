@@ -59,14 +59,17 @@ func TestSubOptionsReadsGatewayPromptCompactionWithoutChangingImportAvailability
 		name, schema string
 		code         int
 		want         any
+		ultrafast    bool
 	}{
-		{"modern", `{"fields":[{"path":"/preferences/compaction_mode"}]}`, 200, true},
-		{"old schema", `{"fields":[{"path":"/preferences/compaction_ultrafast_only"}]}`, 200, false},
-		{"old gateway", "", 404, false},
-		{"schema denied", "", 403, nil},
-		{"temporarily unavailable", "", 503, nil},
-		{"invalid schema", `{"fields":"bad"}`, 200, nil},
-		{"invalid field", `{"fields":[{"path":[]},null]}`, 200, nil},
+		{"modern", `{"fields":[{"path":"/preferences/compaction_mode"},{"path":"/preferences/ultrafast_only","type":"boolean"}]}`, 200, true, true},
+		{"Ultrafast without prompt compaction", `{"fields":[{"path":"/preferences/ultrafast_only","type":"boolean"}]}`, 200, false, true},
+		{"old schema", `{"fields":[{"path":"/preferences/compaction_ultrafast_only"}]}`, 200, false, false},
+		{"old gateway", "", 404, false, false},
+		{"schema denied", "", 403, nil, false},
+		{"temporarily unavailable", "", 503, nil, false},
+		{"invalid schema", `{"fields":"bad"}`, 200, nil, false},
+		{"invalid field", `{"fields":[{"path":[]},null]}`, 200, nil, false},
+		{"invalid Ultrafast type", `{"fields":[{"path":"/preferences/ultrafast_only","type":"string"}]}`, 200, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -95,7 +98,7 @@ func TestSubOptionsReadsGatewayPromptCompactionWithoutChangingImportAvailability
 			query := url.Values{"api_key_id": {"key-" + strings.Repeat("a", 64)}, "include_compaction_mode": {"true"}}
 			got, code, err := subChannelOptionsData(context.Background(), src, query)
 			capability, present := got["gateway_prompt_compaction"]
-			if err != nil || code != 200 || !present || capability != tc.want || got["supported"] != true || got["compaction_ultrafast_only"] != true || calls.Load() != 1 {
+			if err != nil || code != 200 || !present || capability != tc.want || got[ultrafastOnly] != tc.ultrafast || got["supported"] != true || got["compaction_ultrafast_only"] != true || calls.Load() != 1 {
 				t.Fatal("unexpected capability/options result", got, code, err, calls.Load())
 			}
 		})

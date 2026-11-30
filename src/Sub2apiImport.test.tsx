@@ -752,6 +752,71 @@ it.each(["auto", "disabled"] as const)("preserves %s in a reopened draft and re-
   else expect(retried).toHaveProperty("compaction_enabled", false);
 });
 
+it.each(["auto", "disabled", "ultrafast"] as const)("writes the Ultrafast-only routing rule independently of %s compression", async mode => {
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    if (input.endsWith("/channel-tier-options")) return Response.json({site_supported: {fast: 1, ultrafast: 1}, total: 1});
+    if (input.endsWith("/import-status")) return Response.json({state: "idle", can_import: true});
+    if (input.endsWith("/groups/1/access")) return Response.json({available: true, status: "available"});
+    if (input.includes("channel-options")) {
+      const supported = new URL(input).searchParams.get("source_id") === "primary";
+      return Response.json({
+        supported: true, manageable: true, revision: "r1", gateway_prompt_compaction: true,
+        ultrafast_only: supported, compaction_ultrafast_only: true,
+        keys: [{key_id: "key2", position: 2, prefix: "masked-two"}], channels: [],
+      });
+    }
+    return Response.json({data: [], unavailable_keys: [], unavailable_sources: []});
+  }));
+  const model = "gpt-6-sol";
+  const checkedTarget = {...target, active: true,
+    models: [{model, state: "done", message: "", result: {model, availability: {status: "success", protocol: "responses"}}}],
+  } as SubTarget;
+  const submitAdd = vi.fn<NonNullable<ComponentProps<typeof Sub2apiImport>["submitAdd"]>>(() => true);
+  const user = userEvent.setup();
+  const initial = mount(checkedTarget, undefined, {submitAdd});
+  await user.click(await screen.findByRole("button", {name: /新增接入/}));
+  const source = screen.getByLabelText("添加到 uni-api 来源");
+  await user.selectOptions(source, "primary");
+  await user.selectOptions(screen.getByLabelText("添加到 API key"), "key2");
+  const add = screen.getByRole("button", {name: "添加到渠道"});
+  const scope = screen.getByRole("checkbox", {name: "仅对 Ultrafast 请求开启"});
+  const compression = screen.getByRole("combobox", {name: "远程压缩策略"});
+  await waitFor(() => expect(add).toBeEnabled());
+  expect(scope).not.toBeChecked();
+  if (mode !== "auto") await user.selectOptions(compression, mode);
+  await user.click(scope);
+  expect(compression).toHaveValue(mode);
+  const ultra = screen.getByRole("checkbox", {name: "开启 Ultrafast"});
+  await user.click(ultra);
+  expect(add).toBeDisabled();
+  expect(screen.getByText("请先开启已验证的 Ultrafast 档位。")).toBeVisible();
+  await user.click(ultra);
+  await user.click(add);
+  expect(submitAdd).toHaveBeenCalledOnce();
+  const [{body, draft, path}] = submitAdd.mock.calls[0];
+  expect(path).toBe("/v1/sub2api/channels/ultrafast-only");
+  const write = JSON.parse(body);
+  expect(write).toMatchObject({ultrafast_only: true, service_tier_site_choices: {fast: true, ultrafast: true}});
+  if (mode === "auto") expect(write).not.toHaveProperty("compaction_enabled");
+  else expect(write.compaction_enabled).toBe(mode === "ultrafast");
+  if (mode === "ultrafast") expect(write.compaction_ultrafast_only).toBe(true);
+  else expect(write).not.toHaveProperty("compaction_ultrafast_only");
+  if (mode !== "auto") return;
+  initial.unmount();
+
+  mount(checkedTarget, undefined, {submitAdd, initialAdd: {...draft, error: "模拟配置冲突"}});
+  const restored = await screen.findByRole("checkbox", {name: "仅对 Ultrafast 请求开启"});
+  expect(restored).toBeChecked();
+  await user.selectOptions(screen.getByLabelText("添加到 uni-api 来源"), "do");
+  await user.selectOptions(screen.getByLabelText("添加到 API key"), "key2");
+  await waitFor(() => expect(screen.getByText("此来源的 Ultrafast 专用规则暂不可用。")).toBeVisible());
+  expect(screen.getByRole("button", {name: "添加到渠道"})).toBeDisabled();
+  expect(restored).toBeChecked();
+  await user.click(restored);
+  expect(restored).toBeDisabled();
+  await waitFor(() => expect(screen.getByRole("button", {name: "添加到渠道"})).toBeEnabled());
+});
+
 it("keeps addition blocked when account state cannot be read and permits an explicit retry", async () => {
   let failed = true;
   vi.stubGlobal("fetch", vi.fn(async (input: string) => {

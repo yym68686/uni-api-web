@@ -117,7 +117,7 @@ func TestCompactionImportRoutesWithRealGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 	encrypted, _ := store.encrypt(mustJSON(snapshot))
-	_, err = store.db.ExecContext(ctx, `UPDATE console_control_snapshots SET encrypted_snapshot=$2,revision=$3,target_hash=$4 WHERE source_id=$1`, src.ID, encrypted, live.Revision, controlTarget(src))
+	_, err = store.db.ExecContext(ctx, `UPDATE console_control_snapshots SET enabled=true,encrypted_snapshot=$2,revision=$3,target_hash=$4,instance_id=$5 WHERE source_id=$1`, src.ID, encrypted, live.Revision, controlTarget(src), live.Instance)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,13 +179,17 @@ func TestCompactionImportRoutesWithRealGateway(t *testing.T) {
 	if found {
 		t.Fatal("gateway did not restore only the selected Fast tier")
 	}
-	probe := func(compaction bool, want ...string) {
+	probe := func(tier string, compaction bool, want ...string) {
 		t.Helper()
 		input := []any{map[string]string{"role": "user", "content": "test"}}
 		if compaction {
 			input = append(input, map[string]string{"type": "compaction_trigger"})
 		}
-		raw := []byte(mustJSON(map[string]any{"model": checkModel, "input": input, "stream": true}))
+		payload := map[string]any{"model": checkModel, "input": input, "stream": true}
+		if tier != "" {
+			payload["service_tier"] = tier
+		}
+		raw := []byte(mustJSON(payload))
 		req, _ := http.NewRequestWithContext(ctx, "POST", src.Base+"/v1/responses", bytes.NewReader(raw))
 		req.Header.Set("Authorization", "Bearer admin-fixture")
 		req.Header.Set("Content-Type", "application/json")
@@ -204,7 +208,7 @@ func TestCompactionImportRoutesWithRealGateway(t *testing.T) {
 		select {
 		case got := <-hits:
 			if !slices.Contains(want, got) {
-				t.Fatalf("compaction=%v got %s want %s", compaction, got, want)
+				t.Fatalf("tier=%q compaction=%v got %s want %s", tier, compaction, got, want)
 			}
 		case <-ctx.Done():
 			t.Fatal("no upstream request")
@@ -213,15 +217,15 @@ func TestCompactionImportRoutesWithRealGateway(t *testing.T) {
 			t.Fatal("unexpected extra upstream attempts", len(hits))
 		}
 	}
-	probe(false, "/new/v1/responses")
-	probe(true, "/regular/v1/responses", "/legacy/v1/responses")
+	probe("", false, "/new/v1/responses")
+	probe("", true, "/regular/v1/responses", "/legacy/v1/responses")
 	_, code, err = service.settingsGateway(ctx, src, "PATCH", "/v1/channel-settings", map[string]any{"revision": applied["revision"], "operation_id": "compaction-only-fixture", "changes": []any{map[string]any{"provider": "sub2api-compaction-fixture", "set": map[string]any{"/exclude_request_types": []string{}, "/only_request_types": []string{"compaction"}}}}})
 	if err != nil || code != 200 {
 		t.Fatal("setting compaction-only failed", code, err)
 	}
 	// Both retained fallback providers are eligible for ordinary requests.
-	probe(false, "/regular/v1/responses", "/legacy/v1/responses")
-	probe(true, "/new/v1/responses")
+	probe("", false, "/regular/v1/responses", "/legacy/v1/responses")
+	probe("", true, "/new/v1/responses")
 	exported, _, err := service.settingsGateway(ctx, src, "GET", "/v1/channel-settings/export", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -230,4 +234,26 @@ func TestCompactionImportRoutesWithRealGateway(t *testing.T) {
 	if decodeMap(exported["temporary_definitions"], &definition) != nil || len(definition["sub2api-compaction-fixture"]) == 0 {
 		t.Fatal("channel cannot be retained")
 	}
+	if !subGatewayImportCapabilities(ctx, src).ultrafastOnly {
+		t.Fatal("gateway does not advertise Ultrafast-only imports")
+	}
+	state, _, err = subGateway(ctx, src, "GET", "/v1/channel-controls", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.saveLiveControls(ctx, src, state); err != nil {
+		t.Fatal(err)
+	}
+	in.Revision = state["revision"].(string)
+	in.UltrafastOnly = true
+	in.CompactionEnabled = nil
+	in.ServiceTierSiteChoices = map[string]bool{"ultrafast": true}
+	_, code, err = service.subImportCompactionChannel(ctx, src, state, in, key, "sub2api-ultrafast-fixture", upstream.URL+"/ultrafast", "fixture-key")
+	if err != nil || code != 200 {
+		t.Fatal("Ultrafast-only creation failed", code, err)
+	}
+	probe("", false, "/regular/v1/responses", "/legacy/v1/responses")
+	probe("fast", false, "/regular/v1/responses", "/legacy/v1/responses")
+	probe("ultrafast", false, "/ultrafast/v1/responses")
+	probe("ultrafast", true, "/ultrafast/v1/responses")
 }

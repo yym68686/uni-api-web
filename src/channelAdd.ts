@@ -18,6 +18,7 @@ export interface SiteChannelAddDraft extends ChannelAddDraft {
   modelChoices: Record<string, boolean>;
   protocols: Record<string, string>;
   compactionMode: SiteCompactionMode;
+  ultrafastOnly?: boolean;
   serviceTierChoices?: Partial<Record<"fast" | "ultrafast", boolean>>;
 }
 
@@ -32,7 +33,7 @@ export interface ChannelAddRequest<D> {
   id: string;
   action?: "save";
   label: string;
-  path: "/v1/sub2api/channels" | "/v1/sub2api/channels/ultrafast-compaction" | "/v1/channel-management";
+  path: "/v1/sub2api/channels" | "/v1/sub2api/channels/ultrafast-compaction" | "/v1/sub2api/channels/ultrafast-only" | "/v1/channel-management";
   body: string;
   draft: D;
   refresh: () => void;

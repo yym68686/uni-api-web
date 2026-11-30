@@ -29,25 +29,31 @@ func startSubOptionsRead(ctx context.Context, stage string, read func() (map[str
 	return result
 }
 
-// A gateway's own schema distinguishes prompt adaptation from the site's
-// native Responses probe. An unreadable schema is unknown, not unsupported.
-func subPromptCompactionCapability(ctx context.Context, src controlSource) any {
+type subImportCapabilities struct {
+	promptCompaction any
+	ultrafastOnly    bool
+}
+
+// Read both capabilities from the gateway schema, independently of the site probe.
+func subGatewayImportCapabilities(ctx context.Context, src controlSource) subImportCapabilities {
+	var capabilities subImportCapabilities
 	src.Key = managedRuntimeCredential(src)
 	if src.Key == "" {
-		return nil
+		return capabilities
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	schema, status, err := subGateway(ctx, src, http.MethodGet, "/v1/channel-settings/schema", nil)
 	if status == http.StatusNotFound {
-		return false
+		capabilities.promptCompaction = false
+		return capabilities
 	}
 	if err != nil {
-		return nil
+		return capabilities
 	}
 	fields, ok := schema["fields"].([]any)
 	if !ok {
-		return nil
+		return capabilities
 	}
 	valid := true
 	for _, field := range fields {
@@ -56,14 +62,17 @@ func subPromptCompactionCapability(ctx context.Context, src controlSource) any {
 		if !ok || path == "" {
 			valid = false
 		}
-		if path == "/preferences/compaction_mode" {
-			return true
+		switch path {
+		case "/preferences/compaction_mode":
+			capabilities.promptCompaction = true
+		case "/preferences/" + ultrafastOnly:
+			capabilities.ultrafastOnly = item["type"] == "boolean"
 		}
 	}
-	if !valid {
-		return nil
+	if valid && capabilities.promptCompaction == nil {
+		capabilities.promptCompaction = false
 	}
-	return false
+	return capabilities
 }
 
 func subChannelOptionsData(ctx context.Context, src controlSource, query url.Values) (map[string]any, int, error) {
@@ -97,7 +106,8 @@ func subChannelOptionsData(ctx context.Context, src controlSource, query url.Val
 		}
 		if query.Get("include_compaction_mode") == "true" {
 			capability = startSubOptionsRead(ctx, "options_compaction", func() (map[string]any, int, error) {
-				return map[string]any{"gateway_prompt_compaction": subPromptCompactionCapability(ctx, src)}, http.StatusOK, nil
+				gateway := subGatewayImportCapabilities(ctx, src)
+				return map[string]any{"gateway_prompt_compaction": gateway.promptCompaction, ultrafastOnly: gateway.ultrafastOnly}, http.StatusOK, nil
 			})
 		}
 		catalog := <-startSubOptionsRead(ctx, "options_catalog", func() (map[string]any, int, error) {
@@ -119,7 +129,9 @@ func subChannelOptionsData(ctx context.Context, src controlSource, query url.Val
 	}
 	result := map[string]any{"batch_revisions": true, compactionUltrafastOnly: state.data[compactionUltrafastOnly] == true, configuredProtocolField: state.data[configuredProtocolField] == true, "revision": state.data["revision"], "supported": state.data["temporary_channel_import"] == true, "manageable": state.data["temporary_channel_management"] == true, "keys": keys.data["data"], "channels": channels, "provider": subProviderName(query.Get("account_id"), int64Param(query.Get("group_id")), strings.TrimPrefix(keyInput, src.ID+"::"))}
 	if capability != nil {
-		result["gateway_prompt_compaction"] = (<-capability).data["gateway_prompt_compaction"]
+		for name, value := range (<-capability).data {
+			result[name] = value
+		}
 	}
 	return result, http.StatusOK, nil
 }

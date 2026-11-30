@@ -251,11 +251,15 @@ func TestCompactionImportIsAtomicAndPreservesExistingRules(t *testing.T) {
 		name      string
 		enabled   *bool
 		ultrafast bool
+		tierOnly  bool
 	}{
-		{"default delegates to gateway", nil, false},
-		{"disabled", &disabled, false},
-		{"all", &enabled, false},
-		{"ultrafast", &enabled, true},
+		{"default delegates to gateway", nil, false, false},
+		{"disabled", &disabled, false, false},
+		{"all", &enabled, false, false},
+		{"ultrafast", &enabled, true, false},
+		{"Ultrafast channel with gateway compaction default", nil, false, true},
+		{"Ultrafast channel with compaction disabled", &disabled, false, true},
+		{"Ultrafast channel with separate Ultrafast compaction policy", &enabled, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var applied retainedSnapshot
@@ -288,7 +292,7 @@ func TestCompactionImportIsAtomicAndPreservesExistingRules(t *testing.T) {
 			state := map[string]any{"temporary_channel_restore": true, "automatic_engine": true, "channel_settings": true, "rules": []retainedRule{{KeyID: "key", Model: checkModel, Order: []string{"configured", "existing"}, Disabled: []string{"existing"}}, {KeyID: "other", Model: "other-model", Order: []string{"unrelated"}, Disabled: []string{}}}, "temporary_channels": []retainedChannel{{Provider: "existing", KeyID: "key", Models: []string{checkModel}}}}
 			src := controlSource{sourceView: sourceView{Base: server.URL}}
 			service := &Service{}
-			in := subImportInput{Revision: "r1", Models: []string{checkModel}, Protocols: map[string]string{checkModel: "responses"}, Position: 2, CompactionEnabled: tc.enabled, CompactionUltrafastOnly: tc.ultrafast}
+			in := subImportInput{Revision: "r1", Models: []string{checkModel}, Protocols: map[string]string{checkModel: "responses"}, Position: 2, CompactionEnabled: tc.enabled, CompactionUltrafastOnly: tc.ultrafast, UltrafastOnly: tc.tierOnly}
 			if tc.ultrafast {
 				if _, code, err := service.subImportCompactionChannel(context.Background(), src, state, in, "key", "sub2api-new", "https://new.test", "new-secret"); err == nil || code != 409 || mutations != 0 {
 					t.Fatal("old gateway must reject the import without writing", code, err, mutations)
@@ -326,6 +330,9 @@ func TestCompactionImportIsAtomicAndPreservesExistingRules(t *testing.T) {
 			policy, _ := doc["preferences"].(map[string]any)
 			if (policy[compactionUltrafastOnly] == true) != tc.ultrafast {
 				t.Fatal("incorrect Ultrafast compaction policy", policy)
+			}
+			if (policy[ultrafastOnly] == true) != tc.tierOnly {
+				t.Fatal("incorrect Ultrafast routing policy", policy)
 			}
 			revision = "changed"
 			_, code, err = service.subImportCompactionChannel(context.Background(), src, state, in, "key", "sub2api-new", "https://new.test", "new-secret")

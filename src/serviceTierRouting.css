@@ -15,6 +15,15 @@
   max-inline-size: 100%;
   white-space: normal;
 }
+.service-tier-import-toggles .ultrafast-import-only {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+.ultrafast-import-policy {
+  display: block;
+  min-block-size: 3em;
+}
 .compaction-import-mode select {
   width: auto;
   min-inline-size: 0;

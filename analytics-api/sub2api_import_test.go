@@ -266,6 +266,24 @@ func TestSubImportUsesBusinessKeyAndFencesModelsOwnerAndRevision(t *testing.T) {
 	if ultraResponse.Code != 409 || !strings.Contains(ultraResponse.Body.String(), "不支持仅 Ultrafast 压缩") {
 		t.Fatal("legacy gateway accepted new compaction policy", ultraResponse.Code, ultraResponse.Body.String())
 	}
+	for _, tc := range []struct {
+		path string
+		code int
+		want string
+	}{
+		{ultrafastOnlyImportPath, 409, "无法确认来源支持 Ultrafast 专用渠道"},
+		{"/v1/sub2api/channels", 400, "必须通过专用入口提交"},
+	} {
+		body := strings.TrimSuffix(ultraBody, "}") + `,"ultrafast_only":true}`
+		request := httptest.NewRequest("POST", tc.path, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.AddCookie(&http.Cookie{Name: "uni_console_session", Value: session})
+		response := httptest.NewRecorder()
+		s.Handler().ServeHTTP(response, request)
+		if response.Code != tc.code || !strings.Contains(response.Body.String(), tc.want) {
+			t.Fatal("Ultrafast-only import was not rejected", response.Code, response.Body.String())
+		}
+	}
 	if created != 0 || imports != 0 {
 		t.Fatal("rejected import changed upstream")
 	}

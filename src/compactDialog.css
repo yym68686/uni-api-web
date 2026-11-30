@@ -203,6 +203,13 @@
 .configured-protocol-item .import-protocol-row { border: 0; padding-inline: 0; }
 .configured-protocol-item small { grid-column: 1 / -1; padding-bottom: 6px; overflow-wrap: anywhere; }
 .import-footer > .batch-apply-trigger { margin-right: auto; }
+.import-submit-icon {
+  display: grid;
+  flex: none;
+  inline-size: 24px;
+  block-size: 24px;
+  place-items: center;
+}
 .channel-import-workspace .error-banner { overflow-wrap: anywhere; }
 .dialog-overlay.channel-write-problem-overlay { z-index: 95; }
 .guide-dialog.channel-write-problem { z-index: 100; }

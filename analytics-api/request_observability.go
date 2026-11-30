@@ -54,7 +54,7 @@ func consoleChannelWriteRoute(method, path string) string {
 		if method == http.MethodPost || method == http.MethodPatch {
 			return method + " " + path
 		}
-	case "/v1/sub2api/channels/ultrafast-compaction", "/v1/channel-management":
+	case "/v1/sub2api/channels/ultrafast-compaction", ultrafastOnlyImportPath, "/v1/channel-management":
 		if method == http.MethodPost {
 			return method + " " + path
 		}

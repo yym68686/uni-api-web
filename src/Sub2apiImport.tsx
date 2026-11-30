@@ -9,7 +9,6 @@ import { useChannelImportKeys, useDefaultChannelChoice } from "./channelImportKe
 import { useRouteKeyRequestStats } from "./keyRequestStats";
 import { ChannelImportKeyFeedback } from "./ChannelImportKeyFeedback";
 import { channelEngineLabel, channelProtocols } from "./channelProtocol";
-import { Spinner } from "./ui";
 import { LoadingIndicator } from "./LoadingIndicator";
 import type { SiteChannelAddDraft, SiteCompactionMode, SubmitChannelAdd } from "./channelAdd";
 import { channelWriteProblem } from "./channelAdd";
@@ -68,6 +67,7 @@ interface Options {
   manageable: boolean;
   gateway_prompt_compaction?: boolean | null;
   compaction_ultrafast_only?: boolean;
+  ultrafast_only?: boolean;
   revision: string;
   keys: KeyInfo[];
   channels: { provider: string; model: string }[];
@@ -337,6 +337,7 @@ function Sub2apiImportForm({
   const [compactionMode, setCompactionMode] = useState<SiteCompactionMode>(
     initialAdd?.compactionMode ?? "auto",
   );
+  const [ultrafastOnly, setUltrafastOnly] = useState(initialAdd?.ultrafastOnly ?? false);
   const [tierOverride, setTierOverride] = useState(() => ({
     destination: JSON.stringify([initialAdd?.source, initialAdd?.key]),
     choices: initialAdd?.serviceTierChoices || {},
@@ -399,6 +400,9 @@ function Sub2apiImportForm({
   const autoExcludesCompaction = gatewayCompaction === false && !siteNativeCompaction;
   const compactionScopeUnavailable = compactionMode === "ultrafast" &&
     options.data?.compaction_ultrafast_only !== true;
+  const supportsUltrafastOnly = options.data?.ultrafast_only === true;
+  const ultrafastOnlyBlocked = ultrafastOnly &&
+    (!supportsUltrafastOnly || (checkTiers && !tierIsEnabled("ultrafast")));
   const importStatus = useQuery({
     queryKey: ["sub-import-status", account.id],
     queryFn: async ({ signal }) => {
@@ -673,7 +677,7 @@ function Sub2apiImportForm({
   ) {
     if (
       busy ||
-      (action === "add" && (checkingBinding || groupUnavailable || importBlocked || fingerprintLoading || waitingForTiers || duplicate || compactionScopeUnavailable || !options.data?.supported)) ||
+      (action === "add" && (checkingBinding || groupUnavailable || importBlocked || fingerprintLoading || waitingForTiers || duplicate || compactionScopeUnavailable || ultrafastOnlyBlocked || !options.data?.supported)) ||
       (action === "replace" && verifySave) ||
       (action !== "delete" &&
         (mapping.error ||
@@ -688,12 +692,13 @@ function Sub2apiImportForm({
     )
       return;
     const restrictCompaction = action === "add" && compactionMode === "ultrafast";
+    const restrictTier = action === "add" && ultrafastOnly;
     const compactionEnabled = compactionMode === "auto"
       ? autoExcludesCompaction ? false : undefined
       : compactionMode !== "disabled";
-    const path = restrictCompaction
-      ? "/v1/sub2api/channels/ultrafast-compaction"
-      : "/v1/sub2api/channels";
+    const path = restrictTier ? "/v1/sub2api/channels/ultrafast-only"
+      : restrictCompaction ? "/v1/sub2api/channels/ultrafast-compaction"
+        : "/v1/sub2api/channels";
     const body = JSON.stringify({
       account_id: account.id,
       group_id: target.group_id,
@@ -702,6 +707,7 @@ function Sub2apiImportForm({
       ...(action === "add" ? (compactionEnabled === undefined ? {} : { compaction_enabled: compactionEnabled }) : {
         action, provider: item?.provider || editing?.provider,
       }),
+      ...(restrictTier && { ultrafast_only: true, ...(restrictCompaction && { compaction_ultrafast_only: true }) }),
       ...(action === "add" && serviceTiers.some(tierAvailable) && {
         service_tier_enabled: tierSelection("verified"),
         service_tier_site_choices: tierSelection("site"),
@@ -722,7 +728,7 @@ function Sub2apiImportForm({
         path,
         body,
         draft: {
-          source, key, aliases, position, perModel, modelPositions, protocols, compactionMode,
+          source, key, aliases, position, perModel, modelPositions, protocols, compactionMode, ultrafastOnly,
           serviceTierChoices: tierChoices,
           modelChoices: Object.fromEntries(checks.map(check => [check.model, originals.includes(check.model)])),
         },
@@ -1396,7 +1402,21 @@ function Sub2apiImportForm({
                           waitingForTiers ? "核对中…" : tierPreview.isError || tierPreview.data?.verification_unavailable ? "未能验证" : "未验证"}
                       </small>
                     </label>)}
+                    <label className="settings-check ultrafast-import-only">
+                      <input type="checkbox" checked={ultrafastOnly}
+                        disabled={busy || (!supportsUltrafastOnly && !ultrafastOnly)}
+                        aria-describedby={formId + "-ultrafast-only"}
+                        onChange={event => setUltrafastOnly(event.target.checked)} />
+                      仅对 Ultrafast 请求开启
+                    </label>
                     </div>
+                    <small id={formId + "-ultrafast-only"} className={`ultrafast-import-policy ${ultrafastOnlyBlocked ? "negative" : "muted"}`} role="status">
+                      {options.isFetching ? "正在核对来源支持的请求规则…"
+                        : ultrafastOnlyBlocked && supportsUltrafastOnly && waitingForTiers ? "正在核对 Ultrafast 档位…"
+                        : ultrafastOnlyBlocked && supportsUltrafastOnly ? "请先开启已验证的 Ultrafast 档位。"
+                        : !supportsUltrafastOnly ? "此来源的 Ultrafast 专用规则暂不可用。"
+                        : "勾选后只接收 Ultrafast 请求。压缩规则独立生效。"}
+                    </small>
                     <small id={formId + "-compaction"} className="muted">
                       自动：网关支持适配或能力未确认时不排除压缩；确认是旧网关时沿用站点原生检测结果。此策略不影响普通请求。
                     </small>
@@ -1503,9 +1523,10 @@ function Sub2apiImportForm({
                     className="button primary"
                     type="submit"
                     form={formId}
+                    aria-busy={busy}
                     disabled={
                       busy ||
-                      (!editing && (checkingBinding || groupUnavailable || importBlocked || waitingForTiers || compactionScopeUnavailable)) ||
+                      (!editing && (checkingBinding || groupUnavailable || importBlocked || waitingForTiers || compactionScopeUnavailable || ultrafastOnlyBlocked)) ||
                       (!!editing && verifySave) ||
                       !source ||
                       !key ||
@@ -1533,7 +1554,9 @@ function Sub2apiImportForm({
                       (!!editing && !options.data?.manageable)
                     }
                   >
-                    {busy ? <Spinner small /> : <Plus size={15} />}
+                    <span className="import-submit-icon" aria-hidden="true">
+                      {busy ? <span className="spinner small" /> : <Plus size={15} />}
+                    </span>
                     {editing ? "保存更改" : "添加到渠道"}
                   </button>
           </div>}
