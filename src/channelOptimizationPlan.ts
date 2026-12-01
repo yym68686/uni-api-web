@@ -1,4 +1,4 @@
-import { controlRequest } from "./api";
+import { ApiError, controlRequest } from "./api";
 import {
   channelProtocolLabel,
   channelProtocols,
@@ -1401,12 +1401,14 @@ export function optimizationRequests(
   }
   return requests;
 }
+export type OptimizationProgress = "running" | "done" | "rejected" | "error";
+
 export async function applyOptimization(
   changes: OptimizationChange[],
   routes: Record<string, Routes>,
   progress: (
     source: string,
-    state: "running" | "done" | "error",
+    state: OptimizationProgress,
     message?: string,
   ) => void,
 ) {
@@ -1446,9 +1448,11 @@ export async function applyOptimization(
           throw Error("档位变更未收到完整回执，请刷新核对实际结果");
         progress(source, "done");
       } catch (e) {
+        const rejected =
+          e instanceof ApiError && e.code === "optimization_first_import_not_submitted";
         progress(
           source,
-          "error",
+          rejected ? "rejected" : "error",
           e instanceof Error ? e.message : "应用未确认，请刷新核对",
         );
       }

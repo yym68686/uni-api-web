@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"time"
 
@@ -65,7 +66,7 @@ func (s *Service) prepareOptimizationFirstImports(ctx context.Context, src contr
 		}
 		accounts[id] = account
 	}
-	if err := s.validateOptimizationFirstImports(ctx, src, owner, in); err != nil {
+	if err := s.validateOptimizationFirstImports(ctx, src, owner, in, accounts); err != nil {
 		return nil, release, err
 	}
 	usedProviders := map[string]bool{}
@@ -95,11 +96,11 @@ func (s *Service) prepareOptimizationFirstImports(ctx context.Context, src contr
 				item := in.FirstImports[i]
 				g, err := s.readSiteRoutingGroup(child, id, item.Group)
 				if err != nil || !g.active {
-					return fmt.Errorf("%s · 分组 %d 已不可用，请重新预览", id, item.Group)
+					return fmt.Errorf("%s · 分组 %d 已不可用，请重新预览", account.name, item.Group)
 				}
 				key, _, err := s.prepareSiteRoutingKey(child, src, account, item.Group, g)
 				if err != nil {
-					return fmt.Errorf("%s · 分组 %d：%w", id, item.Group, err)
+					return fmt.Errorf("%s · 分组 %d：%w", account.name, item.Group, err)
 				}
 				parts[i], err = firstImportChannels(item, in.FirstImportKey, account.base, key)
 				if err != nil {
@@ -132,7 +133,7 @@ func (s *Service) prepareOptimizationFirstImports(ctx context.Context, src contr
 	return channels, release, nil
 }
 
-func (s *Service) validateOptimizationFirstImports(ctx context.Context, src controlSource, owner string, in channelBatchInput) error {
+func (s *Service) validateOptimizationFirstImports(ctx context.Context, src controlSource, owner string, in channelBatchInput, accounts map[string]siteRoutingAccount) error {
 	sources, err := s.readManagementSources(ctx)
 	if err != nil {
 		return errors.New("无法确认已有渠道接入，请重新预览")
@@ -184,11 +185,24 @@ func (s *Service) validateOptimizationFirstImports(ctx context.Context, src cont
 	if err != nil {
 		return errors.New("无法核对模型参考单价，请重新预览")
 	}
+	quality := map[string]sharedQuality{}
 	for _, item := range in.FirstImports {
+		name := accounts[item.Account].name
 		if joined[qualityGroupID(item.Account, item.Group)] {
-			return fmt.Errorf("%s · 分组 %d 已接入，请重新预览", item.Account, item.Group)
+			return fmt.Errorf("%s · 分组 %d 已接入，请重新预览", name, item.Group)
 		}
-		if err := s.validateFirstImportEvidence(ctx, tx, owner, item, prices); err != nil {
+		shared, ok := quality[item.Account]
+		if !ok {
+			// The preview reads existing quality links. The account detail entry
+			// point may backfill links, which is incompatible with this snapshot.
+			shared, err = readSharedQualityProjectionFrom(ctx, tx, owner, item.Account, nil)
+			if err != nil {
+				log.Printf("optimization_first_import_quality_read_failed class=%s request_id=%s", databaseErrorClass(err), consoleRequestID(ctx))
+				return fmt.Errorf("%s 的降智检测记录暂不可读，请重新预览", name)
+			}
+			quality[item.Account] = shared
+		}
+		if err := s.validateFirstImportEvidence(ctx, tx, owner, item, name, prices, shared); err != nil {
 			return err
 		}
 	}
@@ -198,14 +212,25 @@ func (s *Service) validateOptimizationFirstImports(ctx context.Context, src cont
 	return nil
 }
 
-func (s *Service) validateFirstImportEvidence(ctx context.Context, tx *sql.Tx, owner string, item optimizationFirstImport, prices []Price) error {
+func (s *Service) validateFirstImportEvidence(ctx context.Context, tx *sql.Tx, owner string, item optimizationFirstImport, name string, prices []Price, shared sharedQuality) error {
 	account := []subAccount{{ID: item.Account}}
-	if err := s.readSubAccountDetailsFrom(ctx, tx, owner, item.Account, item.Group, "", true, true, account, nil); err != nil || len(account[0].Targets) != 1 || !account[0].Targets[0].Active {
-		return fmt.Errorf("%s · 分组 %d 不可用或检测结果读取失败，请重新预览", item.Account, item.Group)
+	readUsage := func(accounts []subAccount) error {
+		probes := managementOptimizationPriceProbes(accounts, prices, "")
+		return s.attachManagementSummaryProbesFrom(ctx, tx, owner, probes, nil)
+	}
+	if err := s.readSubAccountDetailsWithReadersFrom(ctx, tx, owner, item.Account, item.Group, "", true, true, account, nil, shared, nil, nil, true, readUsage); err != nil {
+		log.Printf("optimization_first_import_evidence_read_failed class=%s request_id=%s", databaseErrorClass(err), consoleRequestID(ctx))
+		return fmt.Errorf("%s · 分组 %d 的检测结果暂不可读，请重新预览", name, item.Group)
+	}
+	if len(account[0].Targets) != 1 {
+		return fmt.Errorf("%s · 分组 %d 已不存在，请重新预览", name, item.Group)
 	}
 	target := &account[0].Targets[0]
+	if !target.Active || target.KeyID == 0 {
+		return fmt.Errorf("%s · %s 的分组或检测 Key 已不可用，请重新预览", name, target.Name)
+	}
 	if account[0].State == "queued" {
-		return fmt.Errorf("%s · %s 正在等待检测，请重新预览", item.Account, target.Name)
+		return fmt.Errorf("%s · %s 正在等待检测，请重新预览", name, target.Name)
 	}
 	fps, err := readScopedManagementFingerprintsFrom(ctx, tx, owner, fingerprintTarget{Account: item.Account, Group: item.Group})
 	if err != nil {
@@ -213,7 +238,7 @@ func (s *Service) validateFirstImportEvidence(ctx context.Context, tx *sql.Tx, o
 	}
 	for model, protocol := range item.Models {
 		if !firstImportModelHealthy(target, model, protocol, prices, fps) {
-			return fmt.Errorf("%s · %s 的 %s 检测已变化或不满足首次接入条件，请重新预览", item.Account, target.Name, model)
+			return fmt.Errorf("%s · %s 的 %s 检测已变化或不满足首次接入条件，请重新预览", name, target.Name, model)
 		}
 	}
 	return nil

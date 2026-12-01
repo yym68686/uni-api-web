@@ -15,6 +15,7 @@ import type {
   OptimizationChange,
   OptimizationDestination,
   OptimizationEvent,
+  OptimizationProgress,
   OptimizationSnapshot,
 } from "./channelOptimizationPlan";
 import "./channelOptimization.css";
@@ -47,7 +48,7 @@ export function ChannelOptimization({
   const [importsLoaded, setImportsLoaded] = useState(false);
   const firstImport = events.includes("first-import");
   const [progress, setProgress] = useState<
-    Record<string, { state: string; message?: string }>
+    Record<string, { state: OptimizationProgress; message?: string }>
   >({});
   const locked = useRef(false);
   const plan = useMemo(
@@ -450,14 +451,20 @@ export function ChannelOptimization({
                 </p>
               )}
               {Object.entries(progress)
-                .filter(([, state]) => state.state === "error")
+                .filter(
+                  ([, state]) => state.state === "error" || state.state === "rejected",
+                )
                 .map(([source, state]) => (
                   <p className="error-banner" role="alert" key={source}>
                     {groups.find(
                       (changes) => changes[0].binding.source === source,
                     )?.[0].binding.sourceName || source}
-                    ：本批次优化未确认。{state.message}
-                    所选渠道属于同一批次，此提示不代表每个渠道都未通过检测。请刷新核对后重新分析。
+                    {state.state === "rejected"
+                      ? "：本批次未提交路由变更。"
+                      : "：本批次优化未确认。"}
+                    {state.message}{" "}
+                    {state.state === "error" &&
+                      "所选渠道属于同一批次，此提示不代表每个渠道都未通过检测。请刷新核对后重新分析。"}
                   </p>
                 ))}
               <div className="optimization-selection">
@@ -728,8 +735,7 @@ export function ChannelOptimization({
                         所选变更后原接入不再有模型，将从此 API key 移除。
                       </p>
                     )}
-                    {state &&
-                      state.state !== "error" &&
+                    {(state?.state === "running" || state?.state === "done") &&
                       changes.some((c) => selected.has(c.id)) && (
                         <p role="status" className="optimization-result">
                           {state.state === "running" ? "正在应用…" : "已应用"}

@@ -130,6 +130,16 @@ func TestOptimizationFirstImportWritesOneRestoreAndAppendsRoutes(t *testing.T) {
 	if _, err := s.control.saveSource(ctx, source, false); err != nil {
 		t.Fatal(err)
 	}
+	// A different group of the same site was already connected. Its binding
+	// makes the ordinary quality detail reader attempt a history backfill.
+	// First-import preflight must work in a read-only transaction even then.
+	exec(`INSERT INTO console_sub_key_index(account_id,key_hash,remote_key_id,group_id) VALUES('a','sibling-hash',3,3)`)
+	exec(`INSERT INTO console_configured_channels(source_id,provider,base,site,key_hashes,fingerprint,checked_at)
+	 VALUES($1,'sibling','https://a.test','https://a.test','["sibling-hash"]','fixture',1)`, source.ID)
+	bindings, err := s.qualityBindingsForAccount(ctx, "owner", "a")
+	if err != nil || len(bindings) != 1 || bindings[0].Group != 3 {
+		t.Fatalf("missing existing sibling binding: %v %v", bindings, err)
+	}
 	token, err := s.control.newSession(ctx, "owner")
 	if err != nil {
 		t.Fatal(err)
@@ -166,11 +176,28 @@ func TestOptimizationFirstImportWritesOneRestoreAndAppendsRoutes(t *testing.T) {
 	apply := func() *httptest.ResponseRecorder {
 		return request(http.MethodPost, "/v1/sources/source/channel-batch", strings.NewReader(mustJSON(in)), false)
 	}
-	exec(`UPDATE console_sub_models SET result=jsonb_set(result,'{availability,terminal_status}','"missing"') WHERE model=$1 AND group_id=$2`, existing.Model, second)
-	if w := apply(); w.Code != http.StatusConflict || created != 0 || restores != 0 {
-		t.Fatal("stale or unhealthy evidence caused writes", w.Code, w.Body.String(), created, restores)
+	assertRejected := func(reason string) {
+		t.Helper()
+		w := apply()
+		var failure struct{ Code, Message string }
+		if err := json.Unmarshal(w.Body.Bytes(), &failure); err != nil || w.Code != http.StatusConflict ||
+			failure.Code != "optimization_first_import_not_submitted" || !strings.Contains(failure.Message, reason) || created != 0 || restores != 0 {
+			t.Fatalf("wanted preflight rejection %q, got %d %s; credentials=%d restores=%d", reason, w.Code, w.Body.String(), created, restores)
+		}
 	}
+	exec(`UPDATE console_sub_models SET result=jsonb_set(result,'{availability,terminal_status}','"missing"') WHERE model=$1 AND group_id=$2`, existing.Model, second)
+	assertRejected("fixture · G2 的 " + existing.Model + " 检测已变化")
 	exec(`UPDATE console_sub_models SET result=result #- '{availability,terminal_status}' WHERE model=$1 AND group_id=$2`, existing.Model, second)
+	exec(`UPDATE console_sub_targets SET active=false WHERE account_id='a' AND group_id=$1`, second)
+	assertRejected("fixture · G2 的分组或检测 Key 已不可用")
+	exec(`UPDATE console_sub_targets SET active=true WHERE account_id='a' AND group_id=$1`, second)
+	exec(`INSERT INTO `+s.engine.historyPath+`.prices(model,input,output,source,verified) VALUES($1,2,3,'manual',true)
+	 ON CONFLICT(model) DO UPDATE SET input=2,output=3,source='manual',verified=true`, existing.Model)
+	exec(`UPDATE console_sub_models SET result=jsonb_set(result,'{availability,id}','"first-import-price"') WHERE account_id='a' AND group_id=$1 AND model=$2`, second, existing.Model)
+	exec(`INSERT INTO console_sub_usage(id,account_id,group_id,key_id,model,started_at,request_ids,status,result)
+	 VALUES('first-import-price','a',$1,$1,$2,0,'[]','matched','{"input_price":20,"output_price":30,"input_tokens":100,"output_tokens":100}')`, second, existing.Model)
+	assertRejected("fixture · G2 的 " + existing.Model + " 检测已变化")
+	exec(`UPDATE console_sub_usage SET result='{"input_price":2,"output_price":3,"input_tokens":100,"output_tokens":100}' WHERE id='first-import-price'`)
 	w := apply()
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"first_imports":2`) || created != 2 || restores != 1 || len(live.Channels) != 3 {
 		t.Fatalf("first import failed: %d %s credentials=%d restores=%d channels=%d", w.Code, w.Body.String(), created, restores, len(live.Channels))

@@ -322,7 +322,7 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 		firstChannels, release, err = s.prepareOptimizationFirstImports(ctx, src, owner, in, snapshot)
 		defer release()
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
+			writeJSON(w, http.StatusConflict, map[string]string{"code": "optimization_first_import_not_submitted", "message": err.Error()})
 			return
 		}
 	}

@@ -30,7 +30,7 @@ it("explains an existing route with a different upstream without offering change
   expect(dialog.getByRole("button", { name: "一键应用优化" })).toBeDisabled();
 });
 
-it.each(["success", "failure", "partial"])(
+it.each(["success", "failure", "rejected", "partial"])(
   "applies first imports to the reviewed Key and handles a %s receipt",
   async (outcome) => {
     const initial = optimizationFixture();
@@ -42,7 +42,9 @@ it.each(["success", "failure", "partial"])(
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
       outcome === "failure"
         ? new Response(longError, { status: 409 })
-        : Response.json({
+        : outcome === "rejected"
+          ? Response.json({ code: "optimization_first_import_not_submitted", message: longError }, { status: 409 })
+          : Response.json({
             revision: "r2",
             first_imports: outcome === "success" ? 2 : 1,
           }),
@@ -105,9 +107,10 @@ it.each(["success", "failure", "partial"])(
           expect(dialog.getAllByText("已应用")).toHaveLength(3),
         );
       } else {
-        expect(await dialog.findByRole("alert")).toHaveTextContent(
-          outcome === "failure" ? longError : "首次接入未收到完整回执",
-        );
+        const alert = await dialog.findByRole("alert");
+        expect(alert).toHaveTextContent(outcome === "partial" ? "首次接入未收到完整回执" : longError);
+        expect(alert).toHaveTextContent(outcome === "rejected" ? "本批次未提交路由变更" : "本批次优化未确认");
+        expect(dialog.queryByText("已应用", { exact: true })).not.toBeInTheDocument();
       }
       expect(screen.getByTestId("toolbar")).toHaveTextContent(/^优化$/);
       expect(screen.getByTestId("channels")).toHaveTextContent(/^Site$/);

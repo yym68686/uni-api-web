@@ -200,13 +200,13 @@ func (s *Service) subImportAccountStatus(w http.ResponseWriter, r *http.Request)
 }
 
 type siteRoutingAccount struct {
-	id, job, base, auth, providerKind string
-	synced                            int64
+	id, job, name, base, auth, providerKind string
+	synced                                  int64
 }
 
 func (s *Service) claimSiteRoutingAccount(ctx context.Context, owner, id string, lease time.Duration) (siteRoutingAccount, error) {
 	a := siteRoutingAccount{id: id, job: randomID()}
-	err := s.control.db.QueryRowContext(ctx, `UPDATE console_sub_accounts SET state='running',job_id=$3,job_kind='import',lease_until=now()+$4*interval '1 second',message='' WHERE id=$1 AND owner=$2 AND state NOT IN ('running','queued') RETURNING base,encrypted_auth,synced_at,provider_kind`, id, owner, a.job, int64(lease.Seconds())).Scan(&a.base, &a.auth, &a.synced, &a.providerKind)
+	err := s.control.db.QueryRowContext(ctx, `UPDATE console_sub_accounts SET state='running',job_id=$3,job_kind='import',lease_until=now()+$4*interval '1 second',message='' WHERE id=$1 AND owner=$2 AND state NOT IN ('running','queued') RETURNING name,base,encrypted_auth,synced_at,provider_kind`, id, owner, a.job, int64(lease.Seconds())).Scan(&a.name, &a.base, &a.auth, &a.synced, &a.providerKind)
 	return a, err
 }
 
