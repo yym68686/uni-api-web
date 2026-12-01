@@ -2148,7 +2148,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
             </button>
             <ChannelOptimization
               disabled={!usablePage || !total || readingSelection}
-              snapshot={async()=>managementOptimizationSnapshot(await withSelectionRequest(signal=>readManagementOptimizationPreview(user,filters,signal)),filters)}
+              snapshot={async(includeFirstImports)=>managementOptimizationSnapshot(await withSelectionRequest(signal=>readManagementOptimizationPreview(user,filters,signal,includeFirstImports)),filters)}
             />
             </ResponsiveActions>
             <div className="sub-model-check-group" role="group" aria-label="模型检测与设置">

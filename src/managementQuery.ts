@@ -19,7 +19,7 @@ import type { SubFilters } from "./sub2apiPreferences";
 import type { InstalledChannel } from "./sub2apiImports";
 import type { Routes } from "./channelRouteData";
 import type { ModelPrice } from "./types";
-import type { OptimizationScopeRow, OptimizationSnapshot } from "./channelOptimizationPlan";
+import type { OptimizationDestination, OptimizationScopeRow, OptimizationSnapshot } from "./channelOptimizationPlan";
 import type { FingerprintTarget, FingerprintRecord } from "./ModelFingerprints";
 
 export interface ManagementPage {
@@ -109,6 +109,7 @@ export interface ManagementOptimizationPreview extends Omit<ManagementSelection,
   owner: string;
   filters: SubFilters;
   fingerprint_reference?: string;
+  import_destinations?: OptimizationDestination[];
 }
 
 interface CompactManagementOptimizationPreview
@@ -580,12 +581,16 @@ export async function readManagementOptimizationPreview(
   owner: string,
   filters: SubFilters,
   signal: AbortSignal,
+  includeFirstImports = false,
 ): Promise<OptimizationPreview> {
   let preview: OptimizationPreview;
   try {
     preview = await controlRequest<OptimizationPreview>(
       path(filters).replace("/query?", "/optimization-preview?"),
-      { signal, cache: "no-store", headers: { "X-Console-Optimization-View": "compact-v2" } },
+      { signal, cache: "no-store", headers: {
+        "X-Console-Optimization-View": "compact-v2",
+        ...(includeFirstImports && { "X-Console-Optimization-Imports": "include" }),
+      } },
     );
   } catch (error) {
     if (error instanceof ApiError && (error.status === 404 || error.status === 400 && error.message.trim() === "筛选参数无效"))
@@ -603,7 +608,7 @@ export async function readManagementOptimizationPreview(
 }
 
 export function managementOptimizationSnapshot(
-  selection: Pick<OptimizationPreview, "rows" | "input" | "prices"> & { fingerprint_reference?: string },
+  selection: Pick<OptimizationPreview, "rows" | "input" | "prices" | "fingerprint_reference" | "import_destinations">,
   filters: SubFilters,
 ): OptimizationSnapshot {
   return {
@@ -619,6 +624,7 @@ export function managementOptimizationSnapshot(
     checks: selection.input.checks,
     fingerprints: selection.input.fingerprints || [],
     fingerprintReference: selection.fingerprint_reference,
+    importDestinations: selection.import_destinations,
     prices: selection.prices,
     filters: { ...filters },
   };

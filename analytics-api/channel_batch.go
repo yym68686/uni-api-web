@@ -31,6 +31,8 @@ type channelBatchInput struct {
 	Targets         []channelBatchTarget       `json:"targets"`
 	TierChoices     []optimizationTierChoice   `json:"tier_choices,omitempty"`
 	ProtocolMoves   []optimizationProtocolMove `json:"protocol_moves,omitempty"`
+	FirstImportKey  string                     `json:"first_import_key,omitempty"`
+	FirstImports    []optimizationFirstImport  `json:"first_imports,omitempty"`
 }
 
 func (in channelBatchInput) removes(t channelBatchTarget) bool {
@@ -54,11 +56,22 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 	if !decodeConfiguration(w, r, &in) {
 		return
 	}
-	if in.Revision == "" || (len(in.Targets) == 0 && len(in.TierChoices) == 0) {
+	if in.Revision == "" || (len(in.Targets) == 0 && len(in.TierChoices) == 0 && len(in.FirstImports) == 0) {
 		http.Error(w, "请选择接入和有效配置版本", 400)
 		return
 	}
+	firstImport := in.Part == "optimize_import"
+	if !firstImport && (len(in.FirstImports) > 0 || in.FirstImportKey != "") {
+		http.Error(w, "首次接入必须通过首次接入的批量操作提交", http.StatusBadRequest)
+		return
+	}
 	switch in.Part {
+	case "optimize_import":
+		if len(in.FirstImports) == 0 || in.FirstImportKey == "" {
+			http.Error(w, "请选择首次接入分组和目标 Key", http.StatusBadRequest)
+			return
+		}
+		in.Part = "optimize"
 	case "optimize_protocol":
 		if len(in.ProtocolMoves) == 0 {
 			http.Error(w, "请选择要切换协议的模型", http.StatusBadRequest)
@@ -85,9 +98,20 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "来源不存在", 404)
 		return
 	}
-	owner, _ := s.controlUser(r)
+	owner, ownerErr := s.controlUser(r)
 	seen := map[string]bool{}
 	keys := map[string]bool{}
+	if firstImport {
+		if ownerErr != nil {
+			http.Error(w, "请重新登录", http.StatusUnauthorized)
+			return
+		}
+		if err := in.validateFirstImports(src.ID); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		keys[in.FirstImportKey] = true
+	}
 	for i := range in.Targets {
 		t := &in.Targets[i]
 		t.Key, err = subRawKey(src.ID, t.Key)
@@ -140,6 +164,10 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if state["revision"] != in.Revision {
 		http.Error(w, "配置已变化，请核对后继续", 409)
+		return
+	}
+	if len(in.FirstImports) > 0 && !optimizationImportSupported(state) {
+		http.Error(w, "该来源不支持首次接入，请更新 uni-api", http.StatusConflict)
 		return
 	}
 	snapshot, code, err := s.importSnapshot(ctx, src, state, in.Revision)
@@ -288,7 +316,17 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-	changed, err := buildBatchSnapshot(&snapshot, in, catalogs, documents)
+	var firstChannels []retainedChannel
+	if len(in.FirstImports) > 0 {
+		var release func()
+		firstChannels, release, err = s.prepareOptimizationFirstImports(ctx, src, owner, in, snapshot)
+		defer release()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+	}
+	changed, err := buildBatchSnapshot(&snapshot, in, catalogs, documents, firstChannels...)
 	if err != nil {
 		http.Error(w, err.Error(), 409)
 		return
@@ -318,12 +356,12 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 		retentionFailure(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"revision": applied["revision"], "changed": changed, "tier_changes": len(in.TierChoices), "protocol_moves": len(in.ProtocolMoves)})
+	writeJSON(w, 200, map[string]any{"revision": applied["revision"], "changed": changed, "tier_changes": len(in.TierChoices), "protocol_moves": len(in.ProtocolMoves), "first_imports": len(in.FirstImports)})
 }
 
 // Models are canonical upstream names, not names to resolve through another
 // source's alias table. Validate all bindings before changing the snapshot.
-func buildBatchSnapshot(snapshot *retainedSnapshot, in channelBatchInput, catalogs map[string][]batchCatalogRow, documents map[string]map[string]any) (bool, error) {
+func buildBatchSnapshot(snapshot *retainedSnapshot, in channelBatchInput, catalogs map[string][]batchCatalogRow, documents map[string]map[string]any, firstChannels ...retainedChannel) (bool, error) {
 	callerChannels := make(map[string]string, len(snapshot.Channels))
 	for _, channel := range snapshot.Channels {
 		callerChannels[channel.Provider] = channel.KeyID
@@ -469,6 +507,12 @@ func buildBatchSnapshot(snapshot *retainedSnapshot, in channelBatchInput, catalo
 				moves[t.Key] = append(moves[t.Key], routeMove{Provider: provider, Model: model, Position: pos})
 			}
 		}
+	}
+	if len(firstChannels) > 0 {
+		if err := appendFirstImportRoutes(snapshot, in.FirstImportKey, catalogs, moves, firstChannels); err != nil {
+			return false, err
+		}
+		changedKeys[in.FirstImportKey], changed = true, true
 	}
 	for key, ms := range moves {
 		if !changedKeys[key] {

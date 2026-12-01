@@ -199,6 +199,35 @@ func (s *Service) subImportAccountStatus(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, state)
 }
 
+type siteRoutingAccount struct {
+	id, job, base, auth, providerKind string
+	synced                            int64
+}
+
+func (s *Service) claimSiteRoutingAccount(ctx context.Context, owner, id string, lease time.Duration) (siteRoutingAccount, error) {
+	a := siteRoutingAccount{id: id, job: randomID()}
+	err := s.control.db.QueryRowContext(ctx, `UPDATE console_sub_accounts SET state='running',job_id=$3,job_kind='import',lease_until=now()+$4*interval '1 second',message='' WHERE id=$1 AND owner=$2 AND state NOT IN ('running','queued') RETURNING base,encrypted_auth,synced_at,provider_kind`, id, owner, a.job, int64(lease.Seconds())).Scan(&a.base, &a.auth, &a.synced, &a.providerKind)
+	return a, err
+}
+
+func (s *Service) releaseSiteRoutingAccount(a siteRoutingAccount) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = s.control.db.ExecContext(ctx, `UPDATE console_sub_accounts SET state='idle',job_id='',job_kind='',lease_until=NULL WHERE id=$1 AND job_id=$2`, a.id, a.job)
+}
+
+type siteRoutingGroup struct {
+	active                 bool
+	storedKey              string
+	testKey, storedRouteID int64
+}
+
+func (s *Service) readSiteRoutingGroup(ctx context.Context, account string, group int64) (siteRoutingGroup, error) {
+	var g siteRoutingGroup
+	err := s.control.db.QueryRowContext(ctx, `SELECT active,encrypted_routing_key,remote_key_id,routing_key_id FROM console_sub_targets WHERE account_id=$1 AND group_id=$2`, account, group).Scan(&g.active, &g.storedKey, &g.testKey, &g.storedRouteID)
+	return g, err
+}
+
 func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 	var in subImportInput
 	if !decodeConfiguration(w, r, &in) {
@@ -310,10 +339,7 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		allowsFast = capabilities.alsoAllowsFast
 	}
 	// Claim account to serialize refresh-token rotation, key creation and stop.
-	job := randomID()
-	var base, auth, providerKind string
-	var synced int64
-	err = s.control.db.QueryRowContext(ctx, `UPDATE console_sub_accounts SET state='running',job_id=$3,job_kind='import',lease_until=now()+interval '90 seconds',message='' WHERE id=$1 AND owner=$2 AND state NOT IN ('running','queued') RETURNING base,encrypted_auth,synced_at,provider_kind`, in.AccountID, owner, job).Scan(&base, &auth, &synced, &providerKind)
+	account, err := s.claimSiteRoutingAccount(ctx, owner, in.AccountID, 90*time.Second)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			subImportAccountError(w, err)
@@ -332,16 +358,9 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, message, http.StatusConflict)
 		return
 	}
-	defer func() {
-		cleanup, c := context.WithTimeout(context.Background(), 3*time.Second)
-		defer c()
-		_, _ = s.control.db.ExecContext(cleanup, `UPDATE console_sub_accounts SET state='idle',job_id='',job_kind='',lease_until=NULL WHERE id=$1 AND job_id=$2`, in.AccountID, job)
-	}()
-	var active bool
-	var storedKey string
-	var testKey, storedRouteID int64
-	err = s.control.db.QueryRowContext(ctx, `SELECT active,encrypted_routing_key,remote_key_id,routing_key_id FROM console_sub_targets WHERE account_id=$1 AND group_id=$2`, in.AccountID, in.GroupID).Scan(&active, &storedKey, &testKey, &storedRouteID)
-	if err != nil || !active {
+	defer s.releaseSiteRoutingAccount(account)
+	group, err := s.readSiteRoutingGroup(ctx, in.AccountID, in.GroupID)
+	if err != nil || !group.active {
 		http.Error(w, "分组不可用，请同步后重试", 400)
 		return
 	}
@@ -377,62 +396,7 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	call, groups, err := s.subPanel(context.WithValue(ctx, newAPIImportSourceContext{}, src.ID), in.AccountID, base, job, auth)
-	if err != nil {
-		http.Error(w, err.Error(), 400)
-		return
-	}
-	access, err := readSubGroupAccess(groups, in.GroupID, testKey, func(path string, out any) error { return call("GET", path, nil, out, "") })
-	if err != nil {
-		http.Error(w, err.Error(), 502)
-		return
-	}
-	if !access.Available {
-		if err := s.saveSubGroupAccess(ctx, in.AccountID, in.GroupID, job, synced, access); err != nil {
-			http.Error(w, "无法保存最新分组状态，请稍后重新检查", 503)
-			return
-		}
-		http.Error(w, access.Message, 409)
-		return
-	}
-	routeName := subRouteKeyName(in.AccountID, in.GroupID)
-	var routeKey subRemoteKey
-	ensureRouteKey := func() error {
-		return call("POST", "/api/v1/keys", map[string]any{"name": routeName, "group_id": in.GroupID}, &routeKey, "route-"+in.AccountID+"-"+strconv.FormatInt(in.GroupID, 10))
-	}
-	if providerKind == "newapi" {
-		err = ensureRouteKey()
-	} else if storedKey != "" {
-		// Read the dedicated upstream record, so revoked/disabled keys cannot be silently imported.
-		err = call("GET", "/api/v1/keys/"+strconv.FormatInt(storedRouteID, 10), nil, &routeKey, "")
-	} else {
-		progress := keyPageProgress{}
-		for page := 1; ; page++ {
-			var listing struct {
-				Items []subRemoteKey `json:"items"`
-				Pages int            `json:"pages"`
-			}
-			err = call("GET", "/api/v1/keys?search="+url.QueryEscape(routeName)+"&page_size=100&page="+strconv.Itoa(page), nil, &listing, "")
-			if err != nil {
-				break
-			}
-			if err = progress.advance(listing.Items); err != nil {
-				break
-			}
-			for _, k := range listing.Items {
-				if k.Name == routeName && k.GroupID == in.GroupID {
-					routeKey = k
-					break
-				}
-			}
-			if routeKey.ID > 0 || len(listing.Items) == 0 || (listing.Pages == 0 && len(listing.Items) < 100) || (listing.Pages > 0 && page >= listing.Pages) {
-				break
-			}
-		}
-		if err == nil && routeKey.ID == 0 {
-			err = ensureRouteKey()
-		}
-	}
+	upstreamKey, credentialStatus, err := s.prepareSiteRoutingKey(ctx, src, account, in.GroupID, group)
 	if err != nil {
 		var remote *subRemoteError
 		var pending *newAPIRouteKeyPending
@@ -451,37 +415,11 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]string{"code": "site_route_key_pending", "message": pending.Error()})
 			return
 		}
-		http.Error(w, err.Error(), 400)
-		return
-	}
-	shared := providerKind == "newapi"
-	if routeKey.Key == "" || routeKey.GroupID != in.GroupID ||
-		(routeKey.Name != routeName && !(shared && routeKey.Name == subKeyName(in.AccountID, in.GroupID))) || subTestKeyStateError(routeKey) != nil {
-		http.Error(w, "分组 Key 无法使用，请核对站点状态后重试", 400)
-		return
-	}
-	encrypted, err := s.control.encrypt(routeKey.Key)
-	if err != nil {
-		http.Error(w, "业务 key 保存失败", 503)
-		return
-	}
-	result, err := s.control.db.ExecContext(ctx, `UPDATE console_sub_targets SET encrypted_routing_key=$3,routing_key_id=$4,
- encrypted_key=CASE WHEN $6 THEN $3 ELSE encrypted_key END,remote_key_id=CASE WHEN $6 THEN $4 ELSE remote_key_id END,
- sync_key_state=CASE WHEN $6 THEN 'ready' ELSE sync_key_state END,
- state=CASE WHEN $6 AND state='error' AND sync_key_state='error' THEN 'done' ELSE state END,
- message=CASE WHEN $6 AND state='error' AND sync_key_state='error' THEN '' ELSE message END
- WHERE account_id=$1 AND group_id=$2 AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$5)`, in.AccountID, in.GroupID, encrypted, routeKey.ID, job, shared)
-	if err != nil {
-		http.Error(w, "业务 key 保存失败", 503)
-		return
-	}
-	n, _ := result.RowsAffected()
-	if n == 0 {
-		http.Error(w, "操作已停止，请刷新核对", 409)
+		http.Error(w, err.Error(), credentialStatus)
 		return
 	}
 	provider := subProviderName(in.AccountID, in.GroupID, key)
-	applied, status, err := s.subImportCompactionChannel(ctx, src, state, in, key, provider, base, routeKey.Key)
+	applied, status, err := s.subImportCompactionChannel(ctx, src, state, in, key, provider, account.base, upstreamKey)
 	if applied != nil {
 		// The restore may have succeeded even if its tier readback failed.
 		// Persist the live import and tell the user to check it, not to retry.
@@ -499,6 +437,88 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"provider": provider, "models": publicModels, "position": in.Position, "message": fmt.Sprintf("已临时添加至第 %d 位", in.Position)})
+}
+
+func (s *Service) prepareSiteRoutingKey(ctx context.Context, src controlSource, a siteRoutingAccount, group int64, g siteRoutingGroup) (string, int, error) {
+	account, job, base, providerKind := a.id, a.job, a.base, a.providerKind
+	call, groups, err := s.subPanel(context.WithValue(ctx, newAPIImportSourceContext{}, src.ID), account, base, job, a.auth)
+	if err != nil {
+		return "", 400, err
+	}
+	access, err := readSubGroupAccess(groups, group, g.testKey, func(path string, out any) error { return call("GET", path, nil, out, "") })
+	if err != nil {
+		return "", 502, err
+	}
+	if !access.Available {
+		if err := s.saveSubGroupAccess(ctx, account, group, job, a.synced, access); err != nil {
+			return "", 503, errors.New("无法保存最新分组状态，请稍后重新检查")
+		}
+		return "", 409, errors.New(access.Message)
+	}
+	routeName := subRouteKeyName(account, group)
+	var routeKey subRemoteKey
+	ensureRouteKey := func() error {
+		return call("POST", "/api/v1/keys", map[string]any{"name": routeName, "group_id": group}, &routeKey, "route-"+account+"-"+strconv.FormatInt(group, 10))
+	}
+	if providerKind == "newapi" {
+		err = ensureRouteKey()
+	} else if g.storedKey != "" {
+		// Read the dedicated upstream record, so revoked/disabled keys cannot be silently imported.
+		err = call("GET", "/api/v1/keys/"+strconv.FormatInt(g.storedRouteID, 10), nil, &routeKey, "")
+	} else {
+		progress := keyPageProgress{}
+		for page := 1; ; page++ {
+			var listing struct {
+				Items []subRemoteKey `json:"items"`
+				Pages int            `json:"pages"`
+			}
+			err = call("GET", "/api/v1/keys?search="+url.QueryEscape(routeName)+"&page_size=100&page="+strconv.Itoa(page), nil, &listing, "")
+			if err != nil {
+				break
+			}
+			if err = progress.advance(listing.Items); err != nil {
+				break
+			}
+			for _, k := range listing.Items {
+				if k.Name == routeName && k.GroupID == group {
+					routeKey = k
+					break
+				}
+			}
+			if routeKey.ID > 0 || len(listing.Items) == 0 || (listing.Pages == 0 && len(listing.Items) < 100) || (listing.Pages > 0 && page >= listing.Pages) {
+				break
+			}
+		}
+		if err == nil && routeKey.ID == 0 {
+			err = ensureRouteKey()
+		}
+	}
+	if err != nil {
+		return "", 400, err
+	}
+	shared := providerKind == "newapi"
+	if routeKey.Key == "" || routeKey.GroupID != group ||
+		(routeKey.Name != routeName && !(shared && routeKey.Name == subKeyName(account, group))) || subTestKeyStateError(routeKey) != nil {
+		return "", 400, errors.New("分组 Key 无法使用，请核对站点状态后重试")
+	}
+	encrypted, err := s.control.encrypt(routeKey.Key)
+	if err != nil {
+		return "", 503, errors.New("业务 key 保存失败")
+	}
+	result, err := s.control.db.ExecContext(ctx, `UPDATE console_sub_targets SET encrypted_routing_key=$3,routing_key_id=$4,
+ encrypted_key=CASE WHEN $6 THEN $3 ELSE encrypted_key END,remote_key_id=CASE WHEN $6 THEN $4 ELSE remote_key_id END,
+ sync_key_state=CASE WHEN $6 THEN 'ready' ELSE sync_key_state END,
+ state=CASE WHEN $6 AND state='error' AND sync_key_state='error' THEN 'done' ELSE state END,
+ message=CASE WHEN $6 AND state='error' AND sync_key_state='error' THEN '' ELSE message END
+ WHERE account_id=$1 AND group_id=$2 AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$5)`, account, group, encrypted, routeKey.ID, job, shared)
+	if err != nil {
+		return "", 503, errors.New("业务 key 保存失败")
+	}
+	n, _ := result.RowsAffected()
+	if n == 0 {
+		return "", 409, errors.New("操作已停止，请刷新核对")
+	}
+	return routeKey.Key, http.StatusOK, nil
 }
 
 func int64Param(v string) int64 { n, _ := strconv.ParseInt(v, 10, 64); return n }

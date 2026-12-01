@@ -30,20 +30,64 @@ type managementOptimizationRow struct {
 	Target struct {
 		GroupID int64 `json:"group_id"`
 	} `json:"target"`
-	Configured *managementQueryChannel `json:"configured,omitempty"`
+	Configured  *managementQueryChannel `json:"configured,omitempty"`
+	FirstImport bool                    `json:"first_import,omitempty"`
+}
+
+type managementOptimizationDestination struct {
+	SourceID   string `json:"source_id"`
+	SourceName string `json:"source_name"`
+	KeyID      string `json:"api_key_id"`
+	KeyPrefix  string `json:"key_prefix"`
+	Position   int    `json:"key_position"`
 }
 
 type managementOptimizationCompactResponse struct {
-	Format               string                      `json:"format"`
-	Owner                string                      `json:"owner"`
-	Filters              managementQueryFilters      `json:"filters"`
-	Revision             string                      `json:"revision"`
-	ReadAtMS             int64                       `json:"read_at_ms"`
-	Total                int                         `json:"total"`
-	Rows                 []managementOptimizationRow `json:"rows"`
-	Input                managementQueryInput        `json:"input"`
-	Prices               []Price                     `json:"prices"`
-	FingerprintReference string                      `json:"fingerprint_reference"`
+	Format               string                              `json:"format"`
+	Owner                string                              `json:"owner"`
+	Filters              managementQueryFilters              `json:"filters"`
+	Revision             string                              `json:"revision"`
+	ReadAtMS             int64                               `json:"read_at_ms"`
+	Total                int                                 `json:"total"`
+	Rows                 []managementOptimizationRow         `json:"rows"`
+	Input                managementQueryInput                `json:"input"`
+	Prices               []Price                             `json:"prices"`
+	FingerprintReference string                              `json:"fingerprint_reference"`
+	ImportDestinations   []managementOptimizationDestination `json:"import_destinations"`
+}
+
+type managementOptimizationImportsKey struct{}
+
+func managementIncludesOptimizationImports(ctx context.Context) bool {
+	include, _ := ctx.Value(managementOptimizationImportsKey{}).(bool)
+	return include
+}
+
+func optimizationImportSupported(controls map[string]any) bool {
+	return controls["temporary_channel_import"] == true &&
+		controls["temporary_channel_restore"] == true &&
+		controls["temporary_channel_management"] == true &&
+		controls["channel_settings"] == true && controls["automatic_engine"] == true
+}
+
+// Generated IDs also reserve a group when its site's address was changed.
+// The binding index can identify that group without borrowing its evidence.
+func optimizationJoinedGroups(in managementQueryInput, refs []subChannelRef, facts []managementGatewayFacts) (map[string]bool, error) {
+	joined := managementOptimizationBoundGroups(in, nil)
+	index := newSubProviderRefIndex(refs)
+	for _, source := range facts {
+		var controls subGatewayControls
+		if err := decodeMap(source.Controls, &controls); err != nil {
+			return nil, errManagementSourceContract
+		}
+		for _, channel := range controls.Temporary {
+			for _, candidate := range index.candidates(channel.Provider, channel.KeyID) {
+				ref := refs[candidate]
+				joined[qualityGroupID(ref.Account, ref.Group)] = true
+			}
+		}
+	}
+	return joined, nil
 }
 
 func managementOptimizationBoundGroups(in managementQueryInput, rows []managementQueryRow) map[string]bool {
@@ -112,6 +156,10 @@ func managementOptimizationPriceProbes(accounts []subAccount, prices []Price, pr
 }
 
 func compactManagementOptimization(preview managementOptimizationResponse) managementOptimizationCompactResponse {
+	return compactManagementOptimizationForImport(preview, nil, []managementOptimizationDestination{})
+}
+
+func compactManagementOptimizationForImport(preview managementOptimizationResponse, importable map[string]bool, destinations []managementOptimizationDestination) managementOptimizationCompactResponse {
 	in := preview.Input
 	bound := managementOptimizationBoundGroups(in, preview.Rows)
 	var models map[string]bool
@@ -141,6 +189,7 @@ func compactManagementOptimization(preview managementOptimizationResponse) manag
 	for i, row := range preview.Rows {
 		out := &rows[i]
 		out.ID, out.Account.ID, out.Target.GroupID, out.Configured = row.ID, row.Account.ID, row.Target.GroupID, row.Configured
+		out.FirstImport = row.Configured == nil && importable[qualityGroupID(row.Account.ID, row.Target.GroupID)]
 	}
 	// A site fingerprint can be displayed by a configured provider. Preserve
 	// its display names even if no active binding reads that group's models.
@@ -155,7 +204,7 @@ func compactManagementOptimization(preview managementOptimizationResponse) manag
 		account.Targets = []subTarget{}
 		for _, target := range targets {
 			id := qualityGroupID(account.ID, target.GroupID)
-			if bound[id] {
+			if bound[id] || importable[id] {
 				if models != nil {
 					selected := make([]subModelResult, 0, len(models))
 					for _, check := range target.Models {
@@ -174,7 +223,7 @@ func compactManagementOptimization(preview managementOptimizationResponse) manag
 	return managementOptimizationCompactResponse{
 		Format: "management-optimization-preview-v2", Owner: preview.Owner, Filters: preview.Filters,
 		Revision: preview.Revision, ReadAtMS: preview.ReadAtMS, Total: len(rows), Rows: rows,
-		Input: in, Prices: preview.Prices, FingerprintReference: preview.FingerprintReference,
+		Input: in, Prices: preview.Prices, FingerprintReference: preview.FingerprintReference, ImportDestinations: destinations,
 	}
 }
 
@@ -191,6 +240,7 @@ func (s *Service) managementOptimizationPreview(w http.ResponseWriter, r *http.R
 	r = r.WithContext(managementTraceContext(r.Context()))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Add("Vary", managementOptimizationViewHeader)
+	w.Header().Add("Vary", "X-Console-Optimization-Imports")
 	owner, err := s.controlUser(r)
 	if err != nil {
 		http.Error(w, "请重新登录", http.StatusUnauthorized)
@@ -220,6 +270,9 @@ func (s *Service) managementOptimizationPreview(w http.ResponseWriter, r *http.R
 	defer cancel()
 	if compact {
 		ctx = context.WithValue(ctx, managementCompactOptimizationKey{}, true)
+		if r.Header.Get("X-Console-Optimization-Imports") == "include" {
+			ctx = context.WithValue(ctx, managementOptimizationImportsKey{}, true)
+		}
 	}
 	if filters.Model != "" {
 		ctx = context.WithValue(ctx, managementOptimizationPreviewKey{}, true)
@@ -261,7 +314,16 @@ func (s *Service) managementOptimizationPreview(w http.ResponseWriter, r *http.R
 		}
 		var payload any
 		if compact {
-			payload = compactManagementOptimization(preview)
+			destinations := []managementOptimizationDestination{}
+			for _, source := range snapshot.Proof.Facts {
+				if !optimizationImportSupported(source.Controls) {
+					continue
+				}
+				for _, key := range source.Keys {
+					destinations = append(destinations, managementOptimizationDestination{source.Source.ID, source.Source.Name, key.ID, key.Prefix, key.Position})
+				}
+			}
+			payload = compactManagementOptimizationForImport(preview, view.optimizationImportable, destinations)
 		} else {
 			preview.Eligible = managementEligibleRows(rows)
 			preview.EligibleCount = len(preview.Eligible)

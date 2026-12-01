@@ -25,8 +25,43 @@
   width: min(520px, calc(100vw - 32px));
 }
 .optimization-read-error .channel-optimization-body,
-.channel-optimization-body .coverage-note {
+.channel-optimization-body .coverage-note,
+.channel-optimization-body .error-banner,
+.optimization-change > span {
   overflow-wrap: anywhere;
+}
+.optimization-destination {
+  min-inline-size: 0;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 12px;
+}
+.optimization-destination label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.optimization-destination select {
+  width: min(100%, 28rem);
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--subtle);
+  color: var(--ink);
+}
+.optimization-destination-status {
+  min-height: 1.5em;
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+.optimization-destination-status .button {
+  display: flex;
+  margin-top: 8px;
 }
 .optimization-events {
   display: flex;
@@ -58,6 +93,7 @@
   gap: 12px;
   margin: 20px 0 14px;
   font-size: 13px;
+  flex-wrap: wrap;
 }
 .optimization-selection > span {
   color: var(--muted);
@@ -78,6 +114,11 @@
 }
 .optimization-binding header > span {
   color: var(--muted);
+}
+.optimization-binding header > span,
+.optimization-binding header strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .optimization-protocol {
   display: flex;
@@ -172,7 +213,7 @@
 }
 @media (max-width: 650px) {
   .optimization-change {
-    grid-template-columns: 18px 70px 1fr;
+    grid-template-columns: 18px 70px minmax(0, 1fr);
   }
   .optimization-change > span:last-child {
     grid-column: 2 / -1;
@@ -182,5 +223,9 @@
   }
   .channel-optimization-body {
     padding: 16px;
+  }
+  .channel-optimization-dialog > footer {
+    flex-wrap: wrap;
+    padding: 12px 16px;
   }
 }

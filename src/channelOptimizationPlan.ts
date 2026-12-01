@@ -43,6 +43,7 @@ import type { ModelPrice } from "./types";
 
 export const optimizationEvents = [
   { id: "add", label: "新增可用模型" },
+  { id: "first-import", label: "首次接入新渠道" },
   { id: "legacy", label: "升级旧版默认协议" },
   { id: "protocol", label: "按检测协议接入模型" },
   { id: "protocol-switch", label: "切换已接入模型的协议" },
@@ -59,7 +60,16 @@ export type OptimizationEvent = (typeof optimizationEvents)[number]["id"];
 export type OptimizationScopeRow = Pick<ManagementRow, "id" | "configured"> & {
   account: Pick<SubAccount, "id">;
   target: Pick<SubTarget, "group_id">;
+  first_import?: boolean;
 };
+
+export interface OptimizationDestination {
+  source_id: string;
+  source_name: string;
+  api_key_id: string;
+  key_prefix: string;
+  key_position: number;
+}
 
 export interface OptimizationSnapshot {
   rows: OptimizationScopeRow[];
@@ -70,6 +80,7 @@ export interface OptimizationSnapshot {
   checks: ConfiguredCheck[];
   fingerprints?: FingerprintRecord[];
   fingerprintReference?: string;
+  importDestinations?: OptimizationDestination[];
   prices: ModelPrice[];
   filters: SubFilters;
 }
@@ -90,13 +101,21 @@ export interface OptimizationBinding {
   protocol?: string;
   engineOrigin?: string;
   legacyEngineEligible?: boolean;
+  firstImport?: { account: string; group: number };
 }
 export interface OptimizationChange {
   id: string;
   binding: OptimizationBinding;
   model: string;
   upstream: string;
-  action: "add" | "remove" | "switch" | "migrate" | "tier-add" | "tier-remove";
+  action:
+    | "add"
+    | "remove"
+    | "switch"
+    | "migrate"
+    | "first-import"
+    | "tier-add"
+    | "tier-remove";
   reasons: string[];
   returnedModels?: string[];
   priceDetails?: string[];
@@ -442,9 +461,144 @@ function hasModelMismatch(check: SubModelCheck) {
   return status === "mismatch" || status === "invalid";
 }
 
+function firstImportChanges(
+  snapshot: OptimizationSnapshot,
+  destination: OptimizationDestination,
+  fingerprints: Map<string, FingerprintRecord>,
+  notes: Set<string>,
+): OptimizationChange[] {
+  const route = snapshot.routes[destination.source_id];
+  if (
+    !route?.revision ||
+    !route.snapshot_consistent ||
+    route.unavailable_keys?.length
+  )
+    return [];
+  const accounts = new Map(
+    snapshot.accounts.map((account) => [account.id, account]),
+  );
+  const targets = new Map(
+    snapshot.accounts.flatMap((account) =>
+      account.targets.map(
+        (target) =>
+          [JSON.stringify([account.id, target.group_id]), target] as const,
+      ),
+    ),
+  );
+  const changes: OptimizationChange[] = [];
+  for (const row of snapshot.rows) {
+    if (!row.first_import || row.configured) continue;
+    const id = JSON.stringify([row.account.id, row.target.group_id]);
+    const account = accounts.get(row.account.id);
+    const target = targets.get(id);
+    if (!account || !target) continue;
+    const name = [account.name, target.name].filter(Boolean).join(" / ");
+    if (!target.active || !target.key_id || running(account.state)) {
+      notes.add(
+        `${name}：${running(account.state) ? "账号正在执行任务" : "分组或检测 Key 不可用"}，已跳过。`,
+      );
+      continue;
+    }
+    const binding: OptimizationBinding = {
+      id,
+      source: destination.source_id,
+      sourceName: destination.source_name,
+      key: destination.api_key_id,
+      keyPosition: destination.key_position,
+      provider: "",
+      name,
+      current: {},
+      revision: route.revision,
+      firstImport: { account: account.id, group: target.group_id },
+    };
+    const qualityVerdict = groupQualityResult(target)?.verdict;
+    const before = changes.length;
+    const skipped = new Map<string, string[]>();
+    const skip = (reason: string, model: string) => {
+      const models = skipped.get(reason);
+      if (models) models.push(model);
+      else skipped.set(reason, [model]);
+    };
+    for (const check of modelChecks(target)) {
+      const model = check.model;
+      if (snapshot.filters.model && model !== snapshot.filters.model) continue;
+      if (check.state !== "done" || !modelIsDefaultSelected(check)) {
+        if (check.result || snapshot.filters.model)
+          skip("没有完整的可用检测结果", model);
+        continue;
+      }
+      const record = fingerprints.get(
+        fingerprintKey({
+          account_id: account.id,
+          group_id: target.group_id,
+          model,
+        }),
+      );
+      const tool = siteTool(target, model);
+      const evidence: Evidence = {
+        check,
+        target,
+        accountId: account.id,
+        canAdd: true,
+        tool,
+        qualityVerdict,
+        compaction: target.compaction,
+        compactionState: target.compaction_state,
+        degraded: model === "gpt-6-astra" && qualityVerdict === "fail",
+        fingerprint: record,
+      };
+      if (!modelMatchesFilters(evidence, snapshot.filters, snapshot.prices))
+        continue;
+      const problems = faults(evidence, model, snapshot.prices);
+      if (
+        problems.length ||
+        (isCapabilityCheckModel(model) &&
+          (running(tool?.state) || tool?.result?.status === "error"))
+      ) {
+        for (const [, reason] of problems) skip(reason, model);
+        if (!problems.length) skip("Tool use 检测未完成或失败", model);
+        continue;
+      }
+      const protocol = check.result!.availability.protocol;
+      if (
+        !protocol ||
+        !channelProtocols.some((spec) => spec.protocol === protocol)
+      ) {
+        skip("检测协议未确认", model);
+        continue;
+      }
+      changes.push({
+        id: JSON.stringify([
+          "first-import",
+          destination.source_id,
+          destination.api_key_id,
+          id,
+          model,
+        ]),
+        binding,
+        model,
+        upstream: model,
+        action: "first-import",
+        reasons: ["首次接入，排在该模型现有路由末尾"],
+        checkedAt: check.result!.checked_at,
+        detectedProtocols: [protocol],
+      });
+    }
+    if (skipped.size) {
+      const details = [...skipped].map(
+        ([reason, models]) => `${reason}（${models.join("、")}）`,
+      );
+      notes.add(`${name}：已跳过 ${details.join("；")}。`);
+    } else if (changes.length === before)
+      notes.add(`${name}：没有符合当前筛选的可用模型，已跳过。`);
+  }
+  return changes;
+}
+
 export function buildOptimizationPlan(
   snapshot: OptimizationSnapshot,
   events: OptimizationEvent[],
+  destination?: OptimizationDestination,
 ): OptimizationPlan {
   const notes = new Set<string>(),
     changes: OptimizationChange[] = [];
@@ -970,6 +1124,9 @@ export function buildOptimizationPlan(
           additions.get(destinationID(c)) === c,
       ),
       ...optimizationTierChanges(snapshot, events),
+      ...(destination && events.includes("first-import")
+        ? firstImportChanges(snapshot, destination, fingerprints, notes)
+        : []),
     ],
     notes: [...notes],
   };
@@ -1009,7 +1166,7 @@ export function optimizationRequests(
     return item;
   };
   for (const c of changes) {
-    if (c.tier) continue;
+    if (c.tier || c.binding.firstImport) continue;
     const target = optimizationTarget(c);
     if (c.requiresLegacyMigration && !migrations.has(target.id))
       throw Error(`${target.name}：请同时勾选旧版默认协议升级`);
@@ -1075,7 +1232,13 @@ export function optimizationRequests(
     }
   type Request = {
     revision: string;
-    part: "optimize" | "optimize_protocol";
+    part: "optimize" | "optimize_protocol" | "optimize_import";
+    first_import_key?: string;
+    first_imports?: {
+      account_id: string;
+      group_id: number;
+      models: Record<string, string>;
+    }[];
     protocol_moves?: {
       api_key_id: string;
       from_provider: string;
@@ -1202,6 +1365,37 @@ export function optimizationRequests(
     });
     requests.set(b.source, request);
   }
+  const firstImports = new Map<
+    string,
+    NonNullable<Request["first_imports"]>[number]
+  >();
+  for (const change of changes) {
+    const b = change.binding;
+    if (!b.firstImport) continue;
+    const protocol = change.detectedProtocols?.[0];
+    const request: Request = requests.get(b.source) || {
+      revision: b.revision,
+      part: "optimize_import",
+      targets: [],
+    };
+    if (
+      !protocol ||
+      request.revision !== b.revision ||
+      (request.first_import_key && request.first_import_key !== b.key)
+    )
+      throw Error("首次接入的目标或检测协议已变化，请重新预览");
+    const item = firstImports.get(b.id) ?? {
+      account_id: b.firstImport.account,
+      group_id: b.firstImport.group,
+      models: Object.create(null) as Record<string, string>,
+    };
+    if (!firstImports.has(b.id)) (request.first_imports ??= []).push(item);
+    firstImports.set(b.id, item);
+    item.models[change.model] = protocol;
+    request.part = "optimize_import";
+    request.first_import_key = b.key;
+    requests.set(b.source, request);
+  }
   return requests;
 }
 export async function applyOptimization(
@@ -1221,12 +1415,22 @@ export async function applyOptimization(
           revision: string;
           tier_changes?: number;
           protocol_moves?: number;
-        }>(`/v1/sources/${encodeURIComponent(source)}/channel-batch`, {
-          method: "POST",
-          signal: AbortSignal.timeout(120000),
-          body: JSON.stringify(body),
-        });
+          first_imports?: number;
+        }>(
+          `/v1/sources/${encodeURIComponent(source)}/channel-batch`,
+          {
+            method: "POST",
+            signal: AbortSignal.timeout(120000),
+            body: JSON.stringify(body),
+          },
+          { backgroundChannelAdd: true },
+        );
         if (!result.revision) throw Error("未取得应用版本，请刷新核对实际结果");
+        if (
+          body.first_imports?.length &&
+          result.first_imports !== body.first_imports.length
+        )
+          throw Error("首次接入未收到完整回执，请刷新核对实际结果");
         if (
           body.protocol_moves?.length &&
           result.protocol_moves !== body.protocol_moves.length

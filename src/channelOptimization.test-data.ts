@@ -4,7 +4,9 @@ import type { SubAccount, SubTarget } from "./Sub2apiChecks";
 import type { SubModelCheck } from "./sub2apiResults";
 import type { InstalledChannel } from "./sub2apiImports";
 import { subFilterDefaults } from "./sub2apiPreferences";
-export function optimizationFixture(): OptimizationSnapshot & { rows: ManagementRow[] } {
+export function optimizationFixture(): OptimizationSnapshot & {
+  rows: ManagementRow[];
+} {
   const target: SubTarget = {
     group_id: 1,
     name: "Group",
@@ -93,6 +95,48 @@ export function optimizationFixture(): OptimizationSnapshot & { rows: Management
     prices: [],
     filters: { ...subFilterDefaults },
   };
+}
+
+export function firstImportFixture() {
+  const snapshot = optimizationFixture();
+  const account = snapshot.accounts[0];
+  const gemini = modelCheck("gemini-4-hydrogen");
+  gemini.result!.availability.protocol = "gemini";
+  const warning = modelCheck("incomplete");
+  warning.result!.availability.terminal_status = "missing";
+  for (const [index, name] of ["Gemini NX", "Gemini Ultra"].entries()) {
+    const target = {
+      ...account.targets[0],
+      name,
+      group_id: index + 2,
+      models: [gemini, warning],
+    };
+    account.targets.push(target);
+    snapshot.rows.push({
+      ...snapshot.rows[0],
+      id: `a:${target.group_id}`,
+      target,
+      checks: target.models,
+      first_import: true,
+    } as ManagementRow);
+  }
+  snapshot.importDestinations = [
+    {
+      source_id: "s",
+      source_name: "Fugue",
+      api_key_id: "key",
+      key_prefix: "masked",
+      key_position: 1,
+    },
+    {
+      source_id: "s",
+      source_name: "Fugue",
+      api_key_id: "other",
+      key_prefix: "masked-2",
+      key_position: 2,
+    },
+  ];
+  return snapshot;
 }
 export function existingProtocolFixture(provider = "p"): OptimizationSnapshot {
   const snapshot = optimizationFixture();

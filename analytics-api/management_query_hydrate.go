@@ -54,7 +54,7 @@ func (s *Service) hydrateManagementPageFrom(ctx context.Context, db controlQuery
 	if compact {
 		bound := managementOptimizationBoundGroups(view.Input, page.Rows)
 		for group := range groups {
-			if !bound[group] {
+			if !bound[group] && !view.optimizationImportable[group] {
 				delete(groups, group)
 			}
 		}

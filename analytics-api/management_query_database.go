@@ -10,17 +10,18 @@ import (
 )
 
 type managementDatabaseView struct {
-	Input           managementQueryInput
-	Prices          []Price
-	Bindings        []subInstalledChannel
-	References      []subChannelRef
-	BindingAccounts []subBindingAccount
-	Sources         []controlSource `json:"-"`
-	ReadAt          time.Time
-	EngineOrigins   map[string]map[string]string
-	CopyLabels      map[string]map[string]string
-	ProjectedModels bool
-	receiptReuse    *managementReceiptReuse
+	Input                  managementQueryInput
+	Prices                 []Price
+	Bindings               []subInstalledChannel
+	References             []subChannelRef
+	BindingAccounts        []subBindingAccount
+	Sources                []controlSource `json:"-"`
+	ReadAt                 time.Time
+	EngineOrigins          map[string]map[string]string
+	CopyLabels             map[string]map[string]string
+	ProjectedModels        bool
+	receiptReuse           *managementReceiptReuse
+	optimizationImportable map[string]bool
 }
 
 // Caller owns one repeatable-read transaction for the complete view. Sources
@@ -230,25 +231,29 @@ func (s *Service) readManagementDatabaseModeWithReceiptsFrom(ctx context.Context
 		return out, errors.New("management pricing unavailable")
 	}
 	trace.next("database_prices")
+	out.Prices, err = s.readManagementPricesFrom(ctx, db)
+	return out, err
+}
+
+func (s *Service) readManagementPricesFrom(ctx context.Context, db controlQueryDB) ([]Price, error) {
 	table := pgx.Identifier{s.engine.historyPath, "prices"}.Sanitize()
 	rows, err := db.QueryContext(ctx, `SELECT model,input,output,cache_read,cache_write,cache_write_1h,source,verified,effective_at,charge_cache_write,sale_percent,long_context_premium FROM `+table+` ORDER BY model`)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	defer rows.Close()
 	prices := []Price{}
 	for rows.Next() {
 		var price Price
 		if err := rows.Scan(&price.Model, &price.Input, &price.Output, &price.CacheRead, &price.CacheWrite, &price.CacheWrite1h, &price.Source, &price.Verified, &price.EffectiveAt, &price.ChargeCacheWrite, &price.SalePercent, &price.LongContextPremium); err != nil {
-			return out, err
+			return nil, err
 		}
 		prices = append(prices, price)
 	}
 	if err := rows.Err(); err != nil {
-		return out, err
+		return nil, err
 	}
-	out.Prices = withCatalogPrices(prices)
-	return out, nil
+	return withCatalogPrices(prices), nil
 }
 
 func normalizeManagementAccounts(accounts []subAccount) error {

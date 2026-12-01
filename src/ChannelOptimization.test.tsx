@@ -6,6 +6,7 @@ import { ChannelOptimization } from "./ChannelOptimization";
 import {
   existingProtocolFixture,
   fingerprintOptimizationFixture,
+  firstImportFixture,
   optimizationFixture,
   modelCheck,
   protocolSwitchFixture,
@@ -28,6 +29,124 @@ it("explains an existing route with a different upstream without offering change
   expect(dialog.queryByRole("checkbox", { name: /^新增 new|^取消 old/ })).not.toBeInTheDocument();
   expect(dialog.getByRole("button", { name: "一键应用优化" })).toBeDisabled();
 });
+
+it.each(["success", "failure", "partial"])(
+  "applies first imports to the reviewed Key and handles a %s receipt",
+  async (outcome) => {
+    const initial = optimizationFixture();
+    const expanded = firstImportFixture();
+    const snapshot = vi.fn((include?: boolean) =>
+      include ? expanded : initial,
+    );
+    const longError = "首次接入被拒绝 " + "长错误".repeat(90);
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+      outcome === "failure"
+        ? new Response(longError, { status: 409 })
+        : Response.json({
+            revision: "r2",
+            first_imports: outcome === "success" ? 2 : 1,
+          }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const user = userEvent.setup();
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <div data-testid="toolbar">
+            <ChannelOptimization snapshot={snapshot} />
+          </div>
+          <table data-testid="channels">
+            <tbody>
+              <tr>
+                <td>Site</td>
+              </tr>
+            </tbody>
+          </table>
+        </QueryClientProvider>,
+      );
+      await user.click(screen.getByRole("button", { name: "优化渠道模型" }));
+      const dialog = within(
+        screen.getByRole("dialog", { name: "优化渠道模型" }),
+      );
+      const first = dialog.getByRole("checkbox", { name: "首次接入新渠道" });
+      expect(first).not.toBeChecked();
+      expect(dialog.queryByRole("combobox")).not.toBeInTheDocument();
+      await user.click(first);
+      const key = dialog.getByRole("combobox", { name: "来源和 Key" });
+      expect(key).toHaveValue("");
+      expect(
+        dialog.queryByRole("checkbox", { name: /首次接入 gemini/ }),
+      ).not.toBeInTheDocument();
+      await user.selectOptions(
+        key,
+        dialog.getByRole("option", { name: /Key 1/ }),
+      );
+      await user.click(
+        dialog.getByRole("checkbox", { name: /首次接入 gemini.*Gemini NX/ }),
+      );
+      await user.selectOptions(
+        key,
+        dialog.getByRole("option", { name: /Key 2/ }),
+      );
+      expect(
+        dialog.getByRole("button", { name: "一键应用优化" }),
+      ).toBeDisabled();
+      expect(dialog.getByText(/Gemini NX.*已跳过.*incomplete/)).toBeVisible();
+      await user.click(
+        dialog.getByRole("checkbox", { name: "选择全部优化变更" }),
+      );
+      expect(fetch).not.toHaveBeenCalled();
+      await user.click(dialog.getByRole("button", { name: "一键应用优化" }));
+      if (outcome === "success") {
+        await waitFor(() =>
+          expect(dialog.getAllByText("已应用")).toHaveLength(3),
+        );
+      } else {
+        expect(await dialog.findByRole("alert")).toHaveTextContent(
+          outcome === "failure" ? longError : "首次接入未收到完整回执",
+        );
+      }
+      expect(screen.getByTestId("toolbar")).toHaveTextContent(/^优化$/);
+      expect(screen.getByTestId("channels")).toHaveTextContent(/^Site$/);
+      expect(
+        dialog.getByRole("button", { name: "一键应用优化" }),
+      ).toBeDisabled();
+      expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({
+        revision: "r1",
+        part: "optimize_import",
+        first_import_key: "other",
+        first_imports: [
+          {
+            account_id: "a",
+            group_id: 2,
+            models: { "gemini-4-hydrogen": "gemini" },
+          },
+          {
+            account_id: "a",
+            group_id: 3,
+            models: { "gemini-4-hydrogen": "gemini" },
+          },
+        ],
+        targets: [
+          {
+            api_key_id: "key",
+            provider: "p",
+            models: { old: "old", new: "new" },
+          },
+        ],
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(snapshot.mock.calls).toEqual([[], [true]]);
+      await user.click(dialog.getByRole("button", { name: "完成" }));
+      await user.click(screen.getByRole("button", { name: "优化渠道模型" }));
+      expect(
+        screen.getByRole("checkbox", { name: "首次接入新渠道" }),
+      ).not.toBeChecked();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 it("shows the request match probability and every fingerprint candidate on the mismatch row", async () => {
   const snapshot = fingerprintOptimizationFixture();

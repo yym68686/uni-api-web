@@ -202,6 +202,19 @@ func (s *Service) readManagementQuerySnapshotModeInternal(ctx context.Context, o
 		if err == nil && !selection && hydrate {
 			if preview {
 				out.Page.Rows = append([]managementQueryRow{}, filtered.Rows...)
+				if managementIncludesOptimizationImports(ctx) {
+					joined, err := optimizationJoinedGroups(view.Input, view.References, facts)
+					if err != nil {
+						return view, err
+					}
+					view.optimizationImportable = map[string]bool{}
+					for _, row := range out.Page.Rows {
+						id := qualityGroupID(row.Account.ID, row.Target.GroupID)
+						if row.Configured == nil && row.Account.ID != "" && row.Target.GroupID > 0 && !joined[id] {
+							view.optimizationImportable[id] = true
+						}
+					}
+				}
 			}
 			if !preview && managementListView(ctx) && view.ProjectedModels {
 				out.DirectoryAccounts = append([]subAccount{}, view.Input.Accounts...)

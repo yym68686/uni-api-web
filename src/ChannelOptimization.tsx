@@ -13,6 +13,7 @@ import {
 } from "./channelOptimizationPlan";
 import type {
   OptimizationChange,
+  OptimizationDestination,
   OptimizationEvent,
   OptimizationSnapshot,
 } from "./channelOptimizationPlan";
@@ -22,13 +23,15 @@ export function ChannelOptimization({
   snapshot,
   disabled,
 }: {
-  snapshot: () => OptimizationSnapshot | Promise<OptimizationSnapshot>;
+  snapshot: (
+    includeFirstImports?: boolean,
+  ) => OptimizationSnapshot | Promise<OptimizationSnapshot>;
   disabled?: boolean;
 }) {
   const client = useQueryClient();
   const [input, setInput] = useState<OptimizationSnapshot | null>(null);
   const [events, setEvents] = useState<OptimizationEvent[]>(
-    optimizationEvents.map((e) => e.id),
+    optimizationEvents.filter((e) => e.id !== "first-import").map((e) => e.id),
   );
   const [selected, setSelected] = useState(new Set<string>());
   const [busy, setBusy] = useState(false),
@@ -37,14 +40,22 @@ export function ChannelOptimization({
   const [reading, setReading] = useState(false);
   const [readError, setReadError] = useState("");
   const readingRef = useRef(false);
+  const snapshotReader = useRef(snapshot);
+  const [destination, setDestination] = useState<OptimizationDestination>();
+  const [importReading, setImportReading] = useState(false);
+  const [importError, setImportError] = useState("");
+  const [importsLoaded, setImportsLoaded] = useState(false);
+  const firstImport = events.includes("first-import");
   const [progress, setProgress] = useState<
     Record<string, { state: string; message?: string }>
   >({});
   const locked = useRef(false);
   const plan = useMemo(
     () =>
-      input ? buildOptimizationPlan(input, events) : { changes: [], notes: [] },
-    [input, events],
+      input
+        ? buildOptimizationPlan(input, events, destination)
+        : { changes: [], notes: [] },
+    [input, events, destination],
   );
   const groups = useMemo(() => {
     const result = new Map<string, typeof plan.changes>();
@@ -120,6 +131,7 @@ export function ChannelOptimization({
     if (readingRef.current) return;
     readingRef.current = true;
     setReading(true);
+    snapshotReader.current = snapshot;
     try {
       setInput(structuredClone(await snapshot()));
       setReadError("");
@@ -134,11 +146,36 @@ export function ChannelOptimization({
     setFinished(false);
     setError("");
     setProgress({});
+    setEvents((old) => old.filter((event) => event !== "first-import"));
+    setDestination(undefined);
+    setImportError("");
+    setImportsLoaded(false);
+  }
+  async function readFirstImports() {
+    if (readingRef.current) return;
+    readingRef.current = true;
+    setImportReading(true);
+    setImportError("");
+    try {
+      const next = await snapshotReader.current(true);
+      if (!Array.isArray(next.importDestinations))
+        throw Error("首次接入服务待更新，请稍后重试。");
+      setInput(structuredClone(next));
+      setImportsLoaded(true);
+    } catch (error) {
+      setImportError(
+        error instanceof Error ? error.message : "首次接入候选读取失败",
+      );
+    } finally {
+      readingRef.current = false;
+      setImportReading(false);
+    }
   }
   async function apply() {
     if (
       !input ||
       locked.current ||
+      importReading ||
       finished ||
       !selected.size ||
       tierConflicts.size
@@ -172,6 +209,7 @@ export function ChannelOptimization({
           "sub-import-options",
           "configured-import-options",
           "management-query",
+          "sub2api",
           "service-tier-members",
         ].map((name) => client.invalidateQueries({ queryKey: [name] })),
       );
@@ -181,7 +219,7 @@ export function ChannelOptimization({
     <Dialog.Root
       open={!!input || !!readError}
       onOpenChange={(next) => {
-        if (busy || reading) return;
+        if (busy || reading || importReading) return;
         if (next) open();
         else {
           setInput(null);
@@ -243,7 +281,7 @@ export function ChannelOptimization({
             className="guide-dialog channel-optimization-dialog"
             onPointerDownOutside={(e) => e.preventDefault()}
             onEscapeKeyDown={(e) => {
-              if (busy) e.preventDefault();
+              if (busy || importReading) e.preventDefault();
             }}
           >
             <header>
@@ -254,7 +292,7 @@ export function ChannelOptimization({
               </Dialog.Description>
               <Dialog.Close
                 className="icon-button detail-close"
-                disabled={busy}
+                disabled={busy || importReading}
                 aria-label="关闭优化预览"
               >
                 <X size={18} />
@@ -263,7 +301,7 @@ export function ChannelOptimization({
             <div className="channel-optimization-body">
               <fieldset
                 className="optimization-events"
-                disabled={busy || finished}
+                disabled={busy || finished || importReading}
               >
                 <legend>优化事件</legend>
                 {optimizationEvents.map((event) => (
@@ -278,12 +316,108 @@ export function ChannelOptimization({
                             : old.filter((id) => id !== event.id),
                         );
                         setSelected(new Set());
+                        if (
+                          event.id === "first-import" &&
+                          e.target.checked &&
+                          !importsLoaded
+                        )
+                          void readFirstImports();
                       }}
                     />
                     {event.label}
                   </label>
                 ))}
               </fieldset>
+              {firstImport && (
+                <fieldset
+                  className="optimization-destination"
+                  disabled={busy || finished || importReading}
+                >
+                  <legend>首次接入目标</legend>
+                  <label>
+                    来源和 Key
+                    <select
+                      value={
+                        destination
+                          ? JSON.stringify([
+                              destination.source_id,
+                              destination.api_key_id,
+                            ])
+                          : ""
+                      }
+                      onChange={(e) => {
+                        setDestination(
+                          input.importDestinations?.find(
+                            (key) =>
+                              JSON.stringify([
+                                key.source_id,
+                                key.api_key_id,
+                              ]) === e.target.value,
+                          ),
+                        );
+                        setSelected(
+                          (old) =>
+                            new Set(
+                              [...old].filter(
+                                (id) =>
+                                  !plan.changes.some(
+                                    (change) =>
+                                      change.id === id &&
+                                      change.action === "first-import",
+                                  ),
+                              ),
+                            ),
+                        );
+                      }}
+                    >
+                      <option value="">选择目标来源和 Key</option>
+                      {importsLoaded &&
+                        input.importDestinations?.map((key) => (
+                          <option
+                            key={JSON.stringify([
+                              key.source_id,
+                              key.api_key_id,
+                            ])}
+                            value={JSON.stringify([
+                              key.source_id,
+                              key.api_key_id,
+                            ])}
+                          >
+                            {key.source_name} · Key {key.key_position}
+                            {key.key_prefix && ` · ${key.key_prefix}`}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                  <div className="optimization-destination-status">
+                    {importReading && (
+                      <span role="status">
+                        <Spinner small /> 正在读取首次接入候选…
+                      </span>
+                    )}
+                    {importError && (
+                      <div role="alert" className="error-banner">
+                        {importError}
+                        <button
+                          type="button"
+                          className="button small"
+                          onClick={() => void readFirstImports()}
+                        >
+                          重新读取首次接入候选
+                        </button>
+                      </div>
+                    )}
+                    {importsLoaded && !input.importDestinations?.length && (
+                      <span>没有支持批量首次接入的来源和 Key。</span>
+                    )}
+                    {importsLoaded &&
+                      !!input.importDestinations?.length &&
+                      !input.rows.some((row) => row.first_import) && (
+                        <span>当前筛选范围没有尚未接入的站点渠道。</span>
+                      )}
+                  </div>
+                </fieldset>
+              )}
               <details className="optimization-help">
                 <summary>优化规则</summary>
                 <p>
@@ -293,7 +427,8 @@ export function ChannelOptimization({
                   Astra，压缩仅作用于实际检测的模型。取消勾选后，原模型及指向它的别名路由也会列入预览。
                 </p>
                 <p>
-                  预览使用点击时读取的最新检测结果。仅优化已接入的渠道；新增模型放在路由末尾。
+                  预览使用点击时读取的最新检测结果。开启「首次接入新渠道」后，尚未接入的站点分组可以统一接入所选来源和
+                  Key。新增路由排在末尾。
                 </p>
                 <p>
                   协议冲突时优先复用同一分组、同一 Key
@@ -330,7 +465,9 @@ export function ChannelOptimization({
                   <input
                     type="checkbox"
                     aria-label="选择全部优化变更"
-                    disabled={busy || finished || !eligible.length}
+                    disabled={
+                      busy || finished || importReading || !eligible.length
+                    }
                     checked={
                       !!eligible.length &&
                       eligible.every((c) => selected.has(c.id))
@@ -349,6 +486,8 @@ export function ChannelOptimization({
                   {groups.length} 个接入 ·{" "}
                   {eligible.filter((c) => c.action === "add").length} 项新增 ·{" "}
                   {eligible.filter((c) => c.action === "remove").length} 项取消
+                  {!!eligible.some((c) => c.action === "first-import") &&
+                    ` · ${new Set(eligible.filter((c) => c.action === "first-import").map((c) => c.binding.id)).size} 个首次接入`}
                   {!!eligible.filter((c) => c.action === "switch").length &&
                     ` · ${eligible.filter((c) => c.action === "switch").length} 项协议切换`}
                   {!!eligible.filter((c) => c.action === "migrate").length &&
@@ -360,7 +499,11 @@ export function ChannelOptimization({
                 </span>
               </div>
               {!plan.changes.length && (
-                <p className="optimization-empty">没有可优化的已接入模型。</p>
+                <p className="optimization-empty">
+                  {firstImport
+                    ? "当前没有符合条件的优化或首次接入建议。"
+                    : "没有可优化的已接入模型。"}
+                </p>
               )}
               {groups.map((changes) => {
                 const b = changes[0].binding,
@@ -379,7 +522,12 @@ export function ChannelOptimization({
                         <input
                           type="checkbox"
                           aria-label={`选择 ${b.sourceName} ${keyLabel} ${b.name} 的优化变更`}
-                          disabled={busy || finished || !selectable.length}
+                          disabled={
+                            busy ||
+                            finished ||
+                            importReading ||
+                            !selectable.length
+                          }
                           checked={
                             !!selectable.length &&
                             selectable.every((c) => selected.has(c.id))
@@ -394,19 +542,21 @@ export function ChannelOptimization({
                         {b.sourceName} · {keyLabel}
                       </span>
                     </header>
-                    <div className="optimization-protocol">
-                      <strong>
-                        当前协议：{channelProtocolLabel(b.protocol)}
-                      </strong>
-                      <span>
-                        {channelEngineLabel({
-                          engine: b.engine,
-                          engine_mode: b.engineMode,
-                          engine_origin: b.engineOrigin,
-                        }) || "未取得实际引擎"}
-                      </span>
-                      <small>渠道标识：{b.provider}</small>
-                    </div>
+                    {!b.firstImport && (
+                      <div className="optimization-protocol">
+                        <strong>
+                          当前协议：{channelProtocolLabel(b.protocol)}
+                        </strong>
+                        <span>
+                          {channelEngineLabel({
+                            engine: b.engine,
+                            engine_mode: b.engineMode,
+                            engine_origin: b.engineOrigin,
+                          }) || "未取得实际引擎"}
+                        </span>
+                        <small>渠道标识：{b.provider}</small>
+                      </div>
+                    )}
                     {changes.map((c) => (
                       <label
                         className={`optimization-change${c.blockedReason ? " optimization-blocked" : ""}`}
@@ -414,9 +564,14 @@ export function ChannelOptimization({
                       >
                         <input
                           type="checkbox"
-                          aria-label={`${c.action === "migrate" ? "升级旧版默认协议" : `${c.action === "switch" ? "切换协议" : c.action === "add" || c.action === "tier-add" ? "新增" : "取消"} ${c.model}`} · ${b.sourceName} ${keyLabel} ${b.name}`}
+                          aria-label={`${c.action === "migrate" ? "升级旧版默认协议" : `${c.action === "first-import" ? "首次接入" : c.action === "switch" ? "切换协议" : c.action === "add" || c.action === "tier-add" ? "新增" : "取消"} ${c.model}`} · ${b.sourceName} ${keyLabel} ${b.name}`}
                           checked={selected.has(c.id)}
-                          disabled={busy || finished || !!c.blockedReason}
+                          disabled={
+                            busy ||
+                            finished ||
+                            importReading ||
+                            !!c.blockedReason
+                          }
                           onChange={(e) => selectChanges([c], e.target.checked)}
                         />
                         <span
@@ -428,19 +583,21 @@ export function ChannelOptimization({
                         >
                           {c.action === "migrate"
                             ? "协议 · 升级"
-                            : c.action === "switch"
-                              ? "协议 · 切换"
-                              : c.reuseBinding
-                                ? "协议 · 复用接入"
-                                : c.splitProtocol
-                                  ? "协议 · 新接入"
-                                  : c.tier
-                                    ? c.action === "tier-add"
-                                      ? "接入档位 · 新增"
-                                      : "接入档位 · 取消"
-                                    : c.action === "add"
-                                      ? "模型 · 新增"
-                                      : "模型 · 取消"}
+                            : c.action === "first-import"
+                              ? "首次接入"
+                              : c.action === "switch"
+                                ? "协议 · 切换"
+                                : c.reuseBinding
+                                  ? "协议 · 复用接入"
+                                  : c.splitProtocol
+                                    ? "协议 · 新接入"
+                                    : c.tier
+                                      ? c.action === "tier-add"
+                                        ? "接入档位 · 新增"
+                                        : "接入档位 · 取消"
+                                      : c.action === "add"
+                                        ? "模型 · 新增"
+                                        : "模型 · 取消"}
                         </span>
                         <span>
                           <strong>
@@ -556,7 +713,7 @@ export function ChannelOptimization({
                         </span>
                       </label>
                     ))}
-                    {!keptCount && (
+                    {!b.firstImport && !keptCount && (
                       <p className="coverage-note">
                         所选变更后原接入不再有模型，将从此 API key 移除。
                       </p>
@@ -575,14 +732,18 @@ export function ChannelOptimization({
             <footer>
               <span>已选 {selected.size} 项变更</span>
               <Dialog.Close asChild>
-                <button className="button" disabled={busy}>
+                <button className="button" disabled={busy || importReading}>
                   {finished ? "完成" : "取消"}
                 </button>
               </Dialog.Close>
               <button
                 className="button primary"
                 disabled={
-                  busy || finished || !selected.size || !!tierConflicts.size
+                  busy ||
+                  finished ||
+                  importReading ||
+                  !selected.size ||
+                  !!tierConflicts.size
                 }
                 onClick={() => void apply()}
               >

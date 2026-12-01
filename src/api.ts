@@ -184,7 +184,8 @@ function managementWriteImpact(path: string, method: string, backgroundChannelAd
      /^\/v1\/sources\/[^/]+\/channel-settings\/(?:validate|discover|discover-draft)$/.test(endpoint))
    return "none";
  if (/^\/v1\/(?:channel-management\/checks|model-fingerprints(?:\/settings)?|sub2api\/(?:checks|quality-checks|compaction-checks|tool-use-checks)|sub2api\/accounts\/[^/]+\/(?:stop|probe-limits|settings)|sources\/[^/]+\/(?:channel-checks|channel-controls)|automations\/(?:[^/]+\/run|audit\/[^/]+\/(?:review|apply|rollback)))$/.test(endpoint) ||
-     (backgroundChannelAdd && isChannelWrite(endpoint, method)))
+     (backgroundChannelAdd && (isChannelWrite(endpoint, method) ||
+       method === "POST" && /^\/v1\/sources\/[^/]+\/channel-batch$/.test(endpoint))))
    return "background";
  return "blocking";
 }
