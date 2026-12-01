@@ -37,6 +37,7 @@ it.each([
 it.each([
  ['gemini-4-hydrogen',1.5,7.5,.075],
  ['gemini-4-neon',3,15,.15],
+ ['gemini-3.1-flash-lite',.25,1.5,.025],
 ] as const)('keeps %s reference prices and operator overrides independent of other Gemini models',(model,input,output,cacheRead)=>{
  const reference=MODEL_PRICE_CATALOG.find(p=>p.model===model)!;
  expect(reference).toMatchObject({input,output,cache_read:cacheRead,cache_write:input,cache_write_1h:input,verified:true});

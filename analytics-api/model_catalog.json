@@ -326,6 +326,18 @@
     "note": "对应 Gemini 3.1 Pro Preview 标准文本价，≤200K；>200K 输入 $4、输出 $18、缓存读取 $0.4。不含缓存存储费用。"
   },
   {
+    "model": "gemini-3.1-flash-lite",
+    "input": 0.25,
+    "output": 1.5,
+    "cache_read": 0.025,
+    "cache_write": 0.25,
+    "cache_write_1h": 0.25,
+    "source": "https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite",
+    "verified": true,
+    "cache_write_kind": "input",
+    "note": "Gemini Developer API Standard 付费参考价，单位为美元 / 百万 token。文本、图片和视频输入 $0.25，缓存读取 $0.025，输出 $1.50（含思考 token）。音频输入 $0.50、音频缓存读取 $0.05，当前估算未区分输入模态。缓存写入按普通输入价估算，缓存存储另计 $1.00 / 百万 token / 小时；估算不含缓存存储及工具费用，也不套用 Batch 费率。"
+  },
+  {
     "model": "gemini-3.8-flash",
     "input": 0.75,
     "output": 3.75,

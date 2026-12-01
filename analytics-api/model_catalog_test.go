@@ -162,6 +162,43 @@ func TestHydrogenCatalogPreservesPricesAndManagementScope(t *testing.T) {
 	}
 }
 
+func TestFlashLiteCatalogAndCachedUsageCost(t *testing.T) {
+	const model = "gemini-3.1-flash-lite"
+	if !slices.Contains(managementPageModelCatalog(managementQueryInput{}, ""), model) ||
+		!slices.Contains(managementPageDetectionModels(nil), model) {
+		t.Fatal("Flash-Lite missing from management or detection catalog")
+	}
+	e := stateTestEngine(t)
+	ctx := context.Background()
+	input, output, read, write := int64(1_000_000), int64(100_000), int64(200_000), int64(100_000)
+	fact := Fact{
+		Schema: 1, Kind: "request", EventID: "flash-lite-cost", Provider: "fixture",
+		Model: "gemini-3.1-pro", UpstreamModel: "google/" + model + "-preview",
+		AtMS: time.Now().Add(-time.Minute).UnixMilli(), Outcome: "success",
+		InputTokens: &input, OutputTokens: &output, CacheReadTokens: &read, CacheWriteTokens: &write,
+	}
+	if err := e.Import(ctx, "flash-lite.jsonl", "v1", []Fact{fact}); err != nil {
+		t.Fatal(err)
+	}
+	checkCost := func(want float64) {
+		t.Helper()
+		result, err := e.Query(ctx, QueryFilter{Range: "all"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := result.Total["estimated_cost_usd"].(float64)
+		if !ok || math.Abs(got-want) > 1e-9 {
+			t.Fatalf("estimated cost = %v, want %v", result.Total["estimated_cost_usd"], want)
+		}
+	}
+	checkCost(.355)
+	manual := Price{Model: model, Input: .5, Output: 1.5, CacheRead: .025, CacheWrite: .5, CacheWrite1h: .5, Source: "manual", Verified: true}
+	if err := e.SavePrice(ctx, manual); err != nil {
+		t.Fatal(err)
+	}
+	checkCost(.555)
+}
+
 func TestFable52CatalogPreservesPricesAndManagementScope(t *testing.T) {
 	const model = "claude-fable-5-2"
 	prices := withCatalogPrices([]Price{{Model: model, Source: "fact-discovered"}})

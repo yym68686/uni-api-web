@@ -83,6 +83,21 @@ it.each([
  expect(dialog).toHaveTextContent('不支持显式缓存');
 });
 
+it("shows Flash-Lite Standard rates and explains the audio and storage limits", () => {
+  const model = "gemini-3.1-flash-lite";
+  render(<PriceSettings prices={[]} loading={false} connection={{ base: "", key: "", session: "test", account: true }} onSaved={vi.fn()} />);
+  openEditor(model);
+  expect(screen.getByLabelText(model + " 输入价格")).toHaveValue(.25);
+  expect(screen.getByLabelText(model + " 输出价格")).toHaveValue(1.5);
+  expect(screen.getByLabelText(model + " 缓存读取价格")).toHaveValue(.025);
+  fireEvent.click(screen.getByRole("button", { name: "查看 " + model + " 价格说明" }));
+  const dialog = screen.getByRole("dialog", { name: model });
+  expect(dialog).toHaveTextContent("音频输入 $0.50、音频缓存读取 $0.05");
+  expect(dialog).toHaveTextContent("缓存存储另计 $1.00");
+  expect(within(dialog).getByRole("link", { name: "查看官方价格来源" }))
+    .toHaveAttribute("href", "https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite");
+});
+
 it('shows Carbon promotional pricing and its expiration without inventing cache TTL rates',async()=>{
  render(<PriceSettings prices={[]} loading={false} connection={{base:'',key:'',session:'test',account:true}} onSaved={vi.fn()}/>);
  const model='gemini-4-carbon',user=userEvent.setup();
