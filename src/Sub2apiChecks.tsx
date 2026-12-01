@@ -17,6 +17,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
   ChevronDown,
+  CircleAlert,
   CircleHelp,
   ArrowRight,
   Ellipsis,
@@ -240,41 +241,56 @@ const latency = (value: number | null) =>
       ? `${value} ms`
       : `${(value / 1000).toFixed(2)} s`;
 
+// Match the balance endpoint's wallet cache lifetime.
+const siteBalanceRefreshMs = 5 * 60_000;
+
 function AccountBalance({ account, enabled, user }: { account: SubAccount; enabled: boolean; user: string }) {
+  const snapshot = account.balance;
   const query = useQuery({
     ...accountBalanceQuery(user, account.id, account.base),
-    // This header was read in the just-verified management transaction. Do
-    // not issue an identical balance GET for every account at first paint.
-    // Missing values still read once; page actions do not restart this query.
-    initialData: account.balance
-      ? { ...account.balance, provider_kind: account.provider_kind }
+    initialData: snapshot
+      ? { ...snapshot, provider_kind: account.provider_kind }
       : undefined,
-    initialDataUpdatedAt: Date.now(),
+    initialDataUpdatedAt: snapshot?.refresh_required ? 0 : (snapshot?.checked_at ?? 0) * 1000,
     enabled,
-    refetchInterval: false,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
+    staleTime: siteBalanceRefreshMs,
+    refetchInterval: siteBalanceRefreshMs,
+    refetchOnWindowFocus: true,
   });
-  const balance = account.balance && account.balance.checked_at > (query.data?.checked_at || 0)
-    ? account.balance : query.data || account.balance;
+  const balance = snapshot && snapshot.checked_at > (query.data?.checked_at ?? 0)
+    ? snapshot : query.data ?? snapshot;
+  // An unconfirmed refresh can omit the amount and timestamp. Keep the
+  // previously verified amount visible while reporting the refresh result.
+  const result = query.data ?? snapshot;
+  const failed = query.isError || (result && result.status !== "ok" && result.status !== "missing");
+  const balanceTime = balance?.checked_at ? `余额查询于 ${dateTime(balance.checked_at)}` : "尚无余额数据";
+  const failure = balance?.amount != null ? "余额更新失败 · 上次结果" : "余额更新失败";
+  const detail = query.error instanceof ApiError ? query.error.message
+    : result?.status === "error" ? walletFailureDetail(result) : "";
+
   return (
-    <div
-      className="sub-account-balance"
-      aria-label="账号余额"
-      title={
-        balance?.checked_at
-          ? `余额查询于 ${dateTime(balance.checked_at)}${query.isError || balance.status === "error" ? " · 更新失败，上次结果" : ""}`
-          : "尚无余额数据"
-      }
-    >
+    <div className="sub-account-balance" aria-label="账号余额" title={failed ? `${balanceTime} · ${failure}` : balanceTime}>
       <BalanceAmount value={balance?.amount} />
-      {query.isPending && !balance && <Spinner small />}
-      {(query.isError ||
-        (balance &&
-          balance.status !== "ok" &&
-          balance.status !== "missing")) && (
-        <small>更新失败{balance?.amount != null && " · 上次结果"}{!query.isError && balance?.status === "error" && walletFailureDetail(balance) && ` · ${walletFailureDetail(balance)}`}</small>
-      )}
+      <span className="sub-account-balance-status">
+        {failed ? (
+          <Dialog.Root>
+            <Dialog.Trigger type="button" className="icon-button sub-account-balance-error" aria-label={failure}>
+              <CircleAlert size={15} aria-hidden="true" />
+            </Dialog.Trigger>
+            <Dialog.Portal>
+              <Dialog.Overlay className="dialog-overlay" />
+              <Dialog.Content className="guide-dialog compact-dialog" aria-describedby={undefined}>
+                <CompactDialogHeader context={account.name}>余额更新失败</CompactDialogHeader>
+                <div className="compact-dialog-scroll sub-account-balance-detail">
+                  <p>{balanceTime}{balance?.amount != null && "，当前显示上次结果。"}</p>
+                  {detail && <p>{detail}</p>}
+                </div>
+              </Dialog.Content>
+            </Dialog.Portal>
+          </Dialog.Root>
+        ) : query.isFetching ? <Spinner small /> : null}
+      </span>
+      <span className="sr-only" aria-live="polite" aria-atomic="true">{enabled && failed ? failure : ""}</span>
     </div>
   );
 }
@@ -1650,7 +1666,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                       <SiteLink base={a.base}><span title={a.base}>{new URL(a.base).host}</span></SiteLink>
                     </div>
                     <div className="sub-account-email" title={a.login_name || a.email}>{a.login_name || a.email}</div>
-                    <AccountBalance account={a} enabled={!!metadata} user={user} />
+                    <AccountBalance account={a} enabled={section === "sites" && !!metadata} user={user} />
                     <div className="sub-account-status">
                       <span
                         className="sub-account-progress"

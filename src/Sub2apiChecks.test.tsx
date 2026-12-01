@@ -2462,6 +2462,56 @@ it("renders the current page's account balances without a duplicate first-paint 
   });
 });
 
+it.each(["expired", "refresh required"])("revalidates a %s account balance while keeping the last value visible", async (scenario) => {
+  const now = Math.floor(Date.now() / 1000);
+  const balance = {amount: -1.745138, status: "ok", checked_at: now - (scenario === "expired" ? 301 : 0), refresh_required: scenario === "refresh required"};
+  const data = [{...fixtures()[0], name: "stale-wallet", balance}];
+  let respond!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { respond = resolve; });
+  vi.stubGlobal("fetch", vi.fn(async (input: string) =>
+    input.endsWith("/accounts/one/balance") ? pending : Response.json({data})));
+  mount();
+  await openSites();
+
+  const cell = (await screen.findByRole("listitem", {name: "stale-wallet"})).querySelector(".sub-account-balance") as HTMLElement;
+  const slot = cell.querySelector(".sub-account-balance-status");
+  expect(within(cell).getByText("$-1.7451")).toBeVisible();
+  expect(await within(cell).findByLabelText("正在加载")).toBeVisible();
+  const previousTitle = cell.title;
+
+  respond(Response.json({amount: 7.81813, status: "ok", checked_at: now + 1}));
+  expect(await within(cell).findByText("$7.8181")).toBeVisible();
+  expect(cell.querySelector(".sub-account-balance-status")).toBe(slot);
+  expect(within(cell).queryByLabelText("正在加载")).not.toBeInTheDocument();
+  if (scenario === "expired") expect(cell.title).not.toEqual(previousTitle);
+});
+
+const longBalanceError = "余额服务返回的诊断：" + "wallet-upstream-failure-without-spaces".repeat(40);
+
+it.each([
+  ["HTTP failure", Response.json({message: longBalanceError}, {status: 503}), longBalanceError],
+  ["upstream failure", Response.json({status: "error", amount: -1.745138, checked_at: 1, error_reason: "login_required"}), "站点会话失效，请重新登录"],
+  ["unconfirmed balance", Response.json({status: "unknown", amount: null, checked_at: 0}), ""],
+] as const)("keeps the previous account balance and confines %s diagnostics to an accessible dialog", async (_scenario, response, detail) => {
+  const data = [{...fixtures()[0], name: "failed-wallet", balance: {amount: -1.745138, status: "ok", checked_at: 1}}];
+  vi.stubGlobal("fetch", vi.fn(async (input: string) =>
+    input.endsWith("/accounts/one/balance") ? response : Response.json({data})));
+  mount();
+  await openSites();
+
+  const accountRow = await screen.findByRole("listitem", {name: "failed-wallet"});
+  const error = await within(accountRow).findByRole("button", {name: "余额更新失败 · 上次结果"});
+  expect(within(accountRow).getByText("$-1.7451")).toBeVisible();
+  if (detail) expect(screen.queryByText(detail)).not.toBeInTheDocument();
+
+  await userEvent.click(error);
+  const dialog = screen.getByRole("dialog", {name: "余额更新失败"});
+  expect(within(dialog).getByText(/余额查询于 .*当前显示上次结果/)).toBeVisible();
+  if (detail) expect(within(dialog).getByText(detail)).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(error).toHaveFocus());
+});
+
 it("shows account wallet balances using the shared thresholds", async () => {
   const amounts = [-0.01, 0, 50, 50.01, null];
   const data = amounts.map((_, index) => ({
@@ -2485,6 +2535,7 @@ it("shows account wallet balances using the shared thresholds", async () => {
     }),
   );
   mount();
+  await openSites();
   for (const [index, tone] of [
     "negative",
     "balance-warning",

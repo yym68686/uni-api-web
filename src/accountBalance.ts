@@ -8,6 +8,7 @@ export interface AccountBalance {
   checked_at: number;
   provider_kind?: string;
   error_reason?: string;
+  refresh_required?: boolean;
 }
 
 export async function refreshAccountBalanceAfterLogin(client: QueryClient, user: string, id: string) {

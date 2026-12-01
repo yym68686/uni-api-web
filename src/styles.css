@@ -2478,9 +2478,11 @@ nav > button.active > svg {
 .balance-warning { color: var(--warning); }
 .balance-positive { color: var(--green); }
 
-.sub-account-balance { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; font-size: 12px; }
-.sub-account-balance .amount { font-family: "Geist Mono Variable", monospace; font-size: 13px; font-weight: 500; white-space: nowrap; }
-.sub-account-balance small { flex-basis: 100%; color: var(--muted); font-size: 11px; }
+.sub-account-balance { display: flex; align-items: center; gap: 4px; }
+.sub-account-balance .amount { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "Geist Mono Variable", monospace; font-size: 13px; font-weight: 500; }
+.sub-account-balance-status { flex: 0 0 24px; height: 24px; display: grid; place-items: center; }
+.sub-account-balance-status .sub-account-balance-error { width: 24px; height: 24px; color: var(--warning); }
+.sub-account-balance-detail { overflow-wrap: anywhere; }
 
 .site-link { color: inherit; display: inline-flex; align-items: center; gap: 5px; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 4px; overflow-wrap: anywhere; }
 .site-link:hover { color: var(--accent); text-decoration-color: currentColor; }

@@ -1,6 +1,8 @@
+.sub-account-list { position: relative; max-inline-size: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
 .sub-account-header, .sub-account { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(230px, 1.2fr) minmax(130px, .65fr) minmax(190px, 1fr) 300px; gap: 16px; align-items: center; min-width: 1144px; padding: 12px 21px; }
 .sub-account-header { position: sticky; top: 0; z-index: 1; background: var(--subtle); color: var(--muted); font-size: 11px; border-bottom: 1px solid var(--line); }
 .sub-account-header > :is(:last-child,.sub-account-balance-heading) { text-align: end; }
+.sub-account-balance-heading { padding-inline-end: 28px; }
 .sub-account .sub-account-balance { justify-content:flex-end;text-align:end;font-variant-numeric:tabular-nums; }
 .sub-account { min-height: 68px; border-bottom: 1px solid var(--line); }
 .sub-account:last-child { border-bottom: 0; }
@@ -33,7 +35,7 @@
 .sub-table summary { cursor: pointer; }
 .sub-table td { vertical-align: middle; }
 @media(max-width:780px) {
- .sub-accounts > .data-heading .sub-account-actions { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; }
+ .sub-accounts > .data-heading .sub-account-actions { position: relative; flex-wrap: nowrap; overflow-x: auto; min-width: 0; max-width: 100%; }
  .sub-accounts > .data-heading .sub-account-actions > .button { flex-shrink: 0; white-space: nowrap; }
  .sub-filters { margin:0 15px 12px; padding:10px 0; }
  .sub-model { margin-left: 0; }
