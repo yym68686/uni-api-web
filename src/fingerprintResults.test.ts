@@ -56,6 +56,10 @@ it("shares generated imports using exact live ownership plus the current credent
   const imported={...managed,kind:undefined,account_id:"one",group_id:1} as ManagedChannel;
   expect(sharedFingerprintIndex([site],[managed],[],[imported]).get(fingerprintKey(native))).toBe(site);
   expect(sharedFingerprintIndex([native],[managed],[],[imported]).get(fingerprintKey(site))).toBe(native);
+  const differentUpstream = { ...imported, site_address_mismatch: true };
+  const separate = sharedFingerprintIndex([site, native], [managed], [], [differentUpstream]);
+  expect(separate.get(fingerprintKey(site))).toBe(site);
+  expect(separate.get(fingerprintKey(native))).toBe(native);
   expect(sharedFingerprintIndex([{...native,revision:"old"}],[managed],[],[imported]).get(fingerprintKey(site))).toBeUndefined();
   for(const imports of [
     [{...imported,provider:"other"}],

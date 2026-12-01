@@ -2356,9 +2356,9 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                               } else if (imports.data?.data.some(i => i.kind === "configured" && boundGroups(i).some(g => g.account_id === account.id && g.group_id === t.group_id))) {
                                 label = "已配置 · 查看路由";
                               } else {
-                                const count = imports.data?.data.filter(i =>
-                                  i.kind !== "configured" && i.account_id === account.id && i.group_id === t.group_id,
-                                ).length || 0;
+                                const count = new Set(imports.data?.data
+                                  .filter(i => i.kind !== "configured" && i.account_id === account.id && i.group_id === t.group_id && i.api_key_id)
+                                  .map(i => JSON.stringify([i.source_id, i.api_key_id]))).size;
                                 label = count ? `已添加 · ${count} 个 key` : "添加到渠道";
                               }
                               return <>{label === "添加到渠道" ? <Plus /> : <ArrowRight />}<span className="management-row-action-label">{label}</span></>;

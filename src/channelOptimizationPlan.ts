@@ -560,6 +560,13 @@ export function buildOptimizationPlan(
     // after the original channel in the caller-key catalog.
     const validBindings = new Map<string, OptimizationBinding>();
     for (const binding of bindings.values()) {
+      // Site checks cannot establish model health at another upstream.
+      if (binding.installed?.site_address_mismatch) {
+        notes.add(
+          `${binding.name} · ${binding.sourceName} · Key ${binding.keyPosition}：已接入。路由上游与站点账号地址无法匹配，已跳过基于站点检测的模型和协议优化。`,
+        );
+        continue;
+      }
       const routeRows = routesByBinding.get(binding.id)!;
       const engines = [
         ...new Set(

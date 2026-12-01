@@ -53,6 +53,8 @@ type subInstalledChannel struct {
 	Positions          map[string]int    `json:"positions"`
 	Revision           string            `json:"revision"`
 	Manageable         bool              `json:"manageable"`
+
+	SiteAddressMismatch bool `json:"site_address_mismatch,omitempty"`
 }
 type subGatewayControls struct {
 	Revision   string `json:"revision"`

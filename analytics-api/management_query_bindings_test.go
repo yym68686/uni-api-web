@@ -81,30 +81,65 @@ func TestManagementBindingsUseFreshCredentialsAndTransactionalOwnedIndex(t *test
 	}
 }
 
-func TestManagementLiveTemporaryBindingsRejectChangedOrForeignSite(t *testing.T) {
+func TestManagementLiveTemporaryBindingsKeepSavedRoutesWithoutSharingForeignEvidence(t *testing.T) {
 	refs := []subChannelRef{{Account: "a", Group: 7, Base: "https://site.test/tenant"}}
-	name := subProviderName("a", 7, "caller")
+	name := protocolProvider(subProviderName("a", 7, "caller"), "gemini")
 	for _, test := range []struct {
-		name, base              string
+		name, base, key         string
 		controlChanged, changed bool
 		temporary               bool
-		want                    int
+		wantImport, wantQuality int
 	}{
-		{"same", "https://site.test/tenant/v1", false, false, true, 1},
-		{"other tenant", "https://site.test/other/v1", false, false, true, 0},
-		{"control changed", "https://site.test/tenant", true, false, true, 0},
-		{"effective changed", "https://site.test/tenant", false, true, true, 0},
-		{"no longer temporary", "https://site.test/tenant", false, false, false, 0},
+		{"same", "https://site.test/tenant/v1beta", "caller", false, false, true, 1, 1},
+		{"different host", "https://inference.test/v1beta", "caller", false, false, true, 1, 0},
+		{"other tenant", "https://site.test/other/v1beta", "caller", false, false, true, 1, 0},
+		{"wrong key", "https://site.test/tenant/v1beta", "other", false, false, true, 0, 0},
+		{"control changed", "https://site.test/tenant", "caller", true, false, true, 0, 0},
+		{"effective changed", "https://site.test/tenant", "caller", false, true, true, 0, 0},
+		{"no longer temporary", "https://site.test/tenant", "caller", false, false, false, 0, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			facts := managementGatewayFacts{Source: controlSource{sourceView: sourceView{ID: "source"}}, Keys: []managementGatewayKey{{ID: "caller"}}, Controls: map[string]any{"temporary_channels": []any{map[string]any{"provider": name, "api_key_id": "caller", "identity_changed": test.controlChanged}}}, Providers: []configuredProvider{{Provider: name, Base: test.base, Temporary: test.temporary, IdentityChanged: test.changed}}}
+			facts := managementGatewayFacts{
+				Source: controlSource{sourceView: sourceView{ID: "source", Name: "Fugue"}},
+				Keys:   []managementGatewayKey{{ID: "caller", Position: 1}, {ID: "other", Position: 2}},
+				Controls: map[string]any{"revision": "r1", "temporary_channels": []any{map[string]any{
+					"provider": name, "api_key_id": test.key, "identity_changed": test.controlChanged, "models": []string{"gemini"},
+				}}},
+				Providers: []configuredProvider{{Provider: name, Base: test.base, Temporary: test.temporary, IdentityChanged: test.changed}},
+				Catalog:   []managementModel{{Provider: name, Model: "gemini", Engine: "gemini"}},
+				Routes:    map[string][]managementModel{test.key: {{Provider: name, Model: "gemini", Engine: "gemini"}}},
+			}
 			got, err := managementQualityBindings(nil, refs, []managementGatewayFacts{facts})
-			if err != nil || len(got) != test.want {
+			if err != nil || len(got) != test.wantQuality {
 				t.Fatal("unsafe quality binding", got, err)
 			}
-			imports, err := assembleManagementImports(facts, refs)
-			if err != nil || len(imports) != test.want {
-				t.Fatal("unsafe installed binding", imports, err)
+			account := subAccount{ID: "a", Targets: []subTarget{{GroupID: 7}}}
+			row := managementQueryRow{ID: "a:7", Account: account, Target: account.Targets[0]}
+			page := managementQueryPage{Rows: []managementQueryRow{row}}
+			view := managementDatabaseView{References: refs, Input: managementQueryInput{Accounts: []subAccount{account}}}
+			if err := assembleManagementGatewayView(&view, []managementGatewayFacts{facts}, "owner"); err != nil {
+				t.Fatal(err)
+			}
+			context := managementContextForPage(view, page, "")
+			if len(context.Imports) != test.wantImport {
+				t.Fatal("unexpected installed bindings in management page", context.Imports)
+			}
+			if test.wantImport == 0 {
+				if managementRowJoined(row, view.Input) != "unjoined" {
+					t.Fatal("incorrectly joined a different channel")
+				}
+				return
+			}
+			item := context.Imports[0]
+			if item.SiteAddressMismatch != (test.wantQuality == 0) || item.KeyID != "caller" || item.Protocol != "gemini" ||
+				len(context.Routes["source"].Data) != 1 || managementRowJoined(row, view.Input) != "joined" {
+				t.Fatal("lost saved route identity or site verification", item, context.Routes)
+			}
+			preview := compactManagementOptimization(managementOptimizationResponse{
+				managementSelectionResponse: managementSelectionResponse{Rows: page.Rows, Input: view.Input},
+			})
+			if len(preview.Input.Imports) != 1 || preview.Input.Imports[0].SiteAddressMismatch != item.SiteAddressMismatch {
+				t.Fatal("optimization preview lost the route's verification status", preview.Input.Imports)
 			}
 		})
 	}

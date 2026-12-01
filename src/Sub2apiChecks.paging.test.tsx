@@ -14,6 +14,7 @@ import { useState } from "react";
 import type { ManagementPagePosition } from "./managementQuery";
 import { useConfiguredCheckResultRefresh } from "./configuredCheckProgress";
 import { managementColumnsStorageKey } from "./managementOverview";
+import { optimizationFixture } from "./channelOptimization.test-data";
 
 afterEach(() => vi.unstubAllGlobals());
 const target = (n: number): SubTarget => ({
@@ -763,6 +764,30 @@ it("updates a completed site row while another group is still running without re
   expect(screen.getByRole("row",{name:"查看 Owned site Channel 1 渠道详情"})).toBe(row1);
   expect(detailReads).toEqual([1]);
   expect(pageReads).toBe(1);
+});
+
+it("counts existing protocol routes on the same caller key once, including a different upstream address", async () => {
+  const binding = {
+    ...optimizationFixture().imports.data[0],
+    account_id: account.id,
+    group_id: 1,
+    site_address_mismatch: true,
+  };
+  const current = page();
+  current.context.imports = [binding, { ...binding, provider: "p--gemini" }];
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const { pathname } = new URL(input);
+    if (pathname.endsWith("/channel-management/query")) return Response.json(current);
+    if (pathname.endsWith("/accounts/progress")) return idleProgress();
+    if (pathname.endsWith("/detection-settings")) return Response.json({ disabled: [] });
+    return Response.json({ data: [] });
+  }));
+  mount("import-key-count");
+
+  const first = await screen.findByRole("row", { name: "查看 Owned site Channel 1 渠道详情" });
+  const second = screen.getByRole("row", { name: "查看 Owned site Channel 2 渠道详情" });
+  expect(within(first).getByRole("button", { name: "已添加 · 1 个 key" })).toBeVisible();
+  expect(within(second).getByRole("button", { name: "添加到渠道" })).toBeVisible();
 });
 
 it("opens optimization from a fresh full snapshot after results changed, while batches still reject the old page selection", async () => {

@@ -29,7 +29,7 @@ export function sharedFingerprintIndex(records: FingerprintRecord[], channels: M
   const unavailableImport = new Set(unavailableImports);
   const imported = new Map<string, InstalledChannel[]>();
   for (const item of imports) {
-    if (item.kind === "configured" || unavailableImport.has(item.source_id) || unavailableImport.has(item.source_name)) continue;
+    if (item.kind === "configured" || item.site_address_mismatch || unavailableImport.has(item.source_id) || unavailableImport.has(item.source_name)) continue;
     const key = JSON.stringify([item.source_id,item.provider]);
     imported.set(key,[...(imported.get(key) || []),item]);
   }

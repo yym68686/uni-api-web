@@ -24,7 +24,8 @@
 .guide-dialog.optimization-read-error {
   width: min(520px, calc(100vw - 32px));
 }
-.optimization-read-error .channel-optimization-body {
+.optimization-read-error .channel-optimization-body,
+.channel-optimization-body .coverage-note {
   overflow-wrap: anywhere;
 }
 .optimization-events {

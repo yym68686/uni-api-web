@@ -11,6 +11,24 @@ import {
   protocolSwitchFixture,
 } from "./channelOptimization.test-data";
 
+it("explains an existing route with a different upstream without offering changes based on site probes", async () => {
+  const snapshot = optimizationFixture();
+  snapshot.imports.data[0].site_address_mismatch = true;
+  snapshot.accounts[0].targets[0].models![0] = modelCheck("old", "error");
+  const user = userEvent.setup();
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelOptimization snapshot={() => snapshot} />
+    </QueryClientProvider>,
+  );
+
+  await user.click(screen.getByRole("button", { name: "优化渠道模型" }));
+  const dialog = within(screen.getByRole("dialog", { name: "优化渠道模型" }));
+  expect(dialog.getByText(/Site-0.1 · Fugue · Key 1：已接入。路由上游与站点账号地址无法匹配/)).toBeVisible();
+  expect(dialog.queryByRole("checkbox", { name: /^新增 new|^取消 old/ })).not.toBeInTheDocument();
+  expect(dialog.getByRole("button", { name: "一键应用优化" })).toBeDisabled();
+});
+
 it("shows the request match probability and every fingerprint candidate on the mismatch row", async () => {
   const snapshot = fingerprintOptimizationFixture();
   render(

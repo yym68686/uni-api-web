@@ -356,11 +356,14 @@ func assembleManagementImports(facts managementGatewayFacts, refs []subChannelRe
 		if _, exists := keys[channel.KeyID]; !exists {
 			continue
 		}
-		matches := providerRefs.matches(channel.Provider, channel.KeyID, provider.Base)
+		// The exact caller-owned import ID identifies the saved route even
+		// when the site panel and inference endpoints use different addresses.
+		matches := providerRefs.candidates(channel.Provider, channel.KeyID)
 		if len(matches) != 1 {
 			continue
 		}
-		ref := matches[0]
+		ref := refs[matches[0]]
+		routeSite := subBindingSite(provider.Base)
 		positions := map[string]int{}
 		for _, model := range channel.Models {
 			for _, key := range []scope{{channel.KeyID, model}, {channel.KeyID, ""}, {"", model}, {"", ""}} {
@@ -382,6 +385,7 @@ func assembleManagementImports(facts managementGatewayFacts, refs []subChannelRe
 			}
 		}
 		out = append(out, subInstalledChannel{Protocol: protocol, Engine: engines[channel.Provider], EngineMode: modes[channel.Provider], ModelMappings: mappings[channel.Provider], Base: ref.Base, AccountID: ref.Account, GroupID: ref.Group, SourceID: facts.Source.ID, SourceName: facts.Source.Name, KeyID: channel.KeyID, KeyPosition: key.Position, KeyPrefix: key.Prefix, Provider: channel.Provider, Name: ref.Name, Models: channel.Models, Positions: positions, Revision: controls.Revision, Manageable: controls.Manageable})
+		out[len(out)-1].SiteAddressMismatch = routeSite == "" || providerRefs.sites[matches[0]] != routeSite
 		out[len(out)-1].ServiceTierScope = serviceTierScope(facts.Source, provider.ServiceTierScope)
 		out[len(out)-1].ServiceTierRouting = provider.ServiceTierRouting
 	}

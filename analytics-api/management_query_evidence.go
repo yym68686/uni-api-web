@@ -63,7 +63,8 @@ func managementSharedFingerprints(in managementQueryInput) map[string]management
 	}
 	imports := map[string][]subInstalledChannel{}
 	for _, channel := range in.Imports {
-		if channel.Kind == "configured" || slices.Contains(in.UnavailableImports, channel.SourceID) || slices.Contains(in.UnavailableImports, channel.SourceName) {
+		if channel.Kind == "configured" || channel.SiteAddressMismatch ||
+			slices.Contains(in.UnavailableImports, channel.SourceID) || slices.Contains(in.UnavailableImports, channel.SourceName) {
 			continue
 		}
 		id := qualityChannelID(channel.SourceID, channel.Provider)

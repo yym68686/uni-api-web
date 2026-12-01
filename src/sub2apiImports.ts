@@ -13,6 +13,7 @@ export interface InstalledChannel {
   kind?: "configured";
   binding_status?:
     "matched" | "partial" | "unmatched" | "ambiguous" | "no_account";
+  site_address_mismatch?: boolean;
   binding_checked_at?: number;
   bound_keys?: BoundKey[];
   base?: string;
