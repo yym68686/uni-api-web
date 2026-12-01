@@ -91,7 +91,10 @@ it.each(["success", "failure", "partial"])(
       expect(
         dialog.getByRole("button", { name: "一键应用优化" }),
       ).toBeDisabled();
-      expect(dialog.getByText(/Gemini NX.*已跳过.*incomplete/)).toBeVisible();
+      const skipped = dialog.getByText(/Gemini NX.*已跳过.*incomplete/);
+      expect(skipped).not.toBeVisible();
+      await user.click(dialog.getByText(/首次接入跳过说明/));
+      expect(skipped).toBeVisible();
       await user.click(
         dialog.getByRole("checkbox", { name: "选择全部优化变更" }),
       );

@@ -142,6 +142,7 @@ export interface OptimizationChange {
 export interface OptimizationPlan {
   changes: OptimizationChange[];
   notes: string[];
+  firstImportNotes: string[];
 }
 export const optimizationTarget = (change: OptimizationChange) =>
   change.reuseBinding ?? change.binding;
@@ -602,6 +603,7 @@ export function buildOptimizationPlan(
 ): OptimizationPlan {
   const notes = new Set<string>(),
     changes: OptimizationChange[] = [];
+  const firstImportNotes = new Set<string>();
   const fingerprints = sharedFingerprintIndex(
     (snapshot.fingerprints || []).map((record) =>
       snapshot.fingerprintReference &&
@@ -1125,10 +1127,11 @@ export function buildOptimizationPlan(
       ),
       ...optimizationTierChanges(snapshot, events),
       ...(destination && events.includes("first-import")
-        ? firstImportChanges(snapshot, destination, fingerprints, notes)
+        ? firstImportChanges(snapshot, destination, fingerprints, firstImportNotes)
         : []),
     ],
     notes: [...notes],
+    firstImportNotes: [...firstImportNotes],
   };
 }
 

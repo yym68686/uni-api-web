@@ -54,7 +54,7 @@ export function ChannelOptimization({
     () =>
       input
         ? buildOptimizationPlan(input, events, destination)
-        : { changes: [], notes: [] },
+        : { changes: [], notes: [], firstImportNotes: [] },
     [input, events, destination],
   );
   const groups = useMemo(() => {
@@ -498,6 +498,16 @@ export function ChannelOptimization({
                     ` · ${plan.changes.length - eligible.length} 项需处理`}
                 </span>
               </div>
+              {!!plan.firstImportNotes.length && (
+                <details className="optimization-help">
+                  <summary>首次接入跳过说明（{plan.firstImportNotes.length} 条）</summary>
+                  <ul className="optimization-skip-notes">
+                    {plan.firstImportNotes.map((note) => (
+                      <li key={note}>{note}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
               {!plan.changes.length && (
                 <p className="optimization-empty">
                   {firstImport
