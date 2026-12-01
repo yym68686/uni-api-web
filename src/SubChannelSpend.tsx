@@ -60,9 +60,56 @@ export type SubChannelSpendResult = Pick<
   "data" | "isPending" | "isError"
 >;
 
+type SpendRow = SubChannelSpend & Pick<Channel, "provider" | "model" | "upstream_model"> & { source_id: string };
+
+const receiptPending = (row: SubChannelSpend) =>
+  row.refreshing || row.status === "pending" ||
+  (row.status !== "complete" && (row.pending_attempts ?? Math.max(
+    0, (row.total_attempts || 0) - (row.matched_attempts || 0) -
+    (row.confirmed_unbilled_attempts || 0) - (row.missing_identifiers || 0) -
+    (row.ambiguous_attempts || 0) - (row.absent_receipt_attempts || 0),
+  )) > 0);
+const receiptError = (row: SubChannelSpend) => row.sync_error || row.status === "error";
+const spendIdentity = (row: Pick<Channel, "source_id" | "provider" | "model" | "upstream_model">) =>
+  JSON.stringify([row.source_id || "", row.provider, row.model, row.upstream_model]);
+
+type PollState = {
+  data?: { data: SpendRow[] };
+  error: unknown;
+  dataUpdateCount: number;
+  errorUpdateCount: number;
+};
+const overviewPolls = new WeakMap<object, {
+  updates: string; progress: string; repeats: number; interval: number | false;
+}>();
+
+function spendPollInterval(query: { state: PollState }, overview: boolean, auto: boolean) {
+  const { state } = query;
+  const updates = `${state.dataUpdateCount}:${state.errorUpdateCount}`;
+  const previous = overview ? overviewPolls.get(query) : undefined;
+  if (previous?.updates === updates) return previous.interval;
+  const rows = state.data?.data || [];
+  // Missing old observations must not mask receipts that are still syncing.
+  const base = state.error || rows.some(receiptError) ? 15_000 : rows.some(receiptPending) ? 5_000 :
+    rows.some(row => (row.absent_receipt_attempts || 0) > 0) ? 60_000 : false;
+  if (!overview) return base || (auto ? 30_000 : false);
+  if (!base) { overviewPolls.delete(query); return false; }
+  // Ignore transport text, check timestamps and response ordering. Reset the
+  // delay only for a real change in receipt coverage, status or cost.
+  const progress = state.error ? "transport-error" : JSON.stringify(rows.map(row => JSON.stringify([
+    spendIdentity(row), row.status, !!row.sync_error, !!row.refreshing, row.total_attempts, row.matched_attempts,
+    row.pending_attempts, row.absent_receipt_attempts, row.confirmed_unbilled_attempts,
+    row.missing_identifiers, row.ambiguous_attempts, row.actual_cost_usd, row.observed_cost_usd, row.matched_cost_usd,
+  ])).sort());
+  const repeats = previous?.progress === progress ? Math.min(5, previous.repeats + 1) : 0;
+  const interval = Math.min(120_000, base * 2 ** repeats);
+  overviewPolls.set(query, { updates, progress, repeats, interval });
+  return interval;
+}
+
 // One scoped request for the table. Business-key totals remain a separate API
 // for account views; they must never feed per-caller channel profit.
-export function useScopedChannelSpend({
+export function useScopedChannelSpendResult({
   rows,
   session,
   sourceId,
@@ -79,11 +126,13 @@ export function useScopedChannelSpend({
   snapshotError = false,
   snapshotUpdatedAt,
   paused = false,
+  overview = false,
 }: {
   snapshot?: Metrics;
   snapshotError?: boolean;
   snapshotUpdatedAt?: number;
   paused?: boolean;
+  overview?: boolean;
   rows: Channel[];
   session: string;
   sourceId: string;
@@ -129,14 +178,7 @@ export function useScopedChannelSpend({
   const query = useQuery({
     queryKey: ["channel-spend", session, scope, refresh],
     queryFn: ({ signal }) =>
-      controlRequest<{
-        data: (SubChannelSpend & {
-          source_id: string;
-          provider: string;
-          model: string;
-          upstream_model: string;
-        })[];
-      }>("/v1/channel-spend?" + params, { signal }),
+      controlRequest<{ data: SpendRow[] }>("/v1/channel-spend?" + params, { signal }),
     initialData: snapshot?.channel_spend
       ? {
           data: snapshot.channel_spend.map((item) => ({
@@ -148,62 +190,23 @@ export function useScopedChannelSpend({
     initialDataUpdatedAt: snapshotUpdatedAt,
     enabled:
       enabled && rows.length > 0 && !paused && !snapshot?.channel_spend_error && from != null && to != null,
-    staleTime: 15000,
+    staleTime: overview ? 60_000 : 15_000,
     retry: false,
-    refetchInterval: (query) => {
-      if (query.state.error) return 15000;
-      const data = query.state.data?.data || [];
-      if (data.some((r) => r.sync_error || r.status === "error")) return 15000;
-      // Missing old observations must not mask receipts that are still syncing.
-      // The fallback also works during a rolling update of the backend.
-      if (
-        data.some(
-          (r) =>
-            r.refreshing ||
-            r.status === "pending" ||
-            (r.status !== "complete" &&
-              (r.pending_attempts ??
-                Math.max(
-                  0,
-                  (r.total_attempts || 0) -
-                    (r.matched_attempts || 0) -
-                    (r.confirmed_unbilled_attempts || 0) -
-                    (r.missing_identifiers || 0) -
-                    (r.ambiguous_attempts || 0) -
-                    (r.absent_receipt_attempts || 0),
-                )) > 0),
-        )
-      )
-        return 5000;
-      if (data.some((r) => (r.absent_receipt_attempts || 0) > 0)) return 60000;
-      return auto ? 30000 : false;
-    },
+    refetchInterval: (query) => spendPollInterval(query, overview, auto),
   });
-  const identity = (
-    item: Pick<Channel, "source_id" | "provider" | "model" | "upstream_model">,
-  ) =>
-    JSON.stringify([
-      item.source_id || "",
-      item.provider,
-      item.model,
-      item.upstream_model,
-    ]);
-  const found = new Map(
-    (snapshot?.channel_spend_error
-      ? []
-      : snapshot?.channel_spend &&
-          (snapshotUpdatedAt ?? Infinity) >= query.dataUpdatedAt
-        ? snapshot.channel_spend
-        : query.data?.data || []
-    ).map((item) => [identity(item), item]),
-  );
-  return new Map(
-    rows.map((row) => [
+  const snapshotFailed = !!snapshot?.channel_spend_error;
+  const data = snapshotFailed ? undefined : snapshot?.channel_spend &&
+    (snapshotUpdatedAt ?? Infinity) >= query.dataUpdatedAt ? snapshot.channel_spend : query.data?.data;
+  const isPending = !combined && query.isPending;
+  const isError = combined ? snapshotFailed || snapshotError || (overview && query.isError) : query.isError;
+  const byRow = useMemo(() => {
+    const found = new Map(data?.map(item => [spendIdentity(item), item]));
+    return new Map(rows.map((row) => [
       rowId(row),
       {
         data:
-          found.get(identity(row)) ||
-          ((combined ? snapshot?.channel_spend : query.data)
+          found.get(spendIdentity(row)) ||
+          (data
             ? {
                 status: "no_records" as const,
                 actual_cost_usd: null,
@@ -216,13 +219,17 @@ export function useScopedChannelSpend({
                 message: "当前范围暂无账单关联记录，不能确认消费金额",
               }
             : undefined),
-        isPending: combined ? false : query.isPending,
-        isError: combined
-          ? !!snapshot?.channel_spend_error || snapshotError
-          : query.isError,
+        isPending,
+        isError,
       },
-    ]),
-  );
+    ]));
+  }, [rows, data, from, to, isPending, isError]);
+  return { byRow, isPending, isError, isFetching: query.isFetching,
+    dataUpdatedAt: Math.max(query.dataUpdatedAt, combined ? snapshotUpdatedAt ?? 0 : 0) };
+}
+
+export function useScopedChannelSpend(options: Parameters<typeof useScopedChannelSpendResult>[0]) {
+  return useScopedChannelSpendResult(options).byRow;
 }
 
 export function useSubChannelSpend({

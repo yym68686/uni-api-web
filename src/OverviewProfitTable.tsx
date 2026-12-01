@@ -1,13 +1,12 @@
 import { channelObservationName } from "./channelBilling";
-import { overviewProfitAmount, type OverviewChannelProfit } from "./overviewProfit";
-import type { Channel } from "./types";
+import { overviewProfitAmount, type OverviewChannelProfit, type OverviewProfitChannel } from "./overviewProfit";
 
 export function OverviewProfitTable({ title, entries, empty, showSource, onChannel }: {
   title: string;
   entries: OverviewChannelProfit[];
   empty: string;
   showSource: boolean;
-  onChannel: (row: Channel) => void;
+  onChannel: (row: OverviewProfitChannel) => void;
 }) {
   return (
     <section className="overview-panel" aria-label={title}>

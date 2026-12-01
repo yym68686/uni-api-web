@@ -8,6 +8,7 @@ import App from "./App";
 import { emptyStats } from "./analytics";
 import { defaultFilters, saveFilters } from "./preferences";
 import { readWorkspace, workspaceHash } from "./workspaceLocation";
+import { clearOverviewProfitSnapshots } from "./overviewProfitSnapshot";
 
 it("recovers channel names and balances on refresh even if only billing rates remain unavailable", async () => {
   localStorage.setItem("uni-console:channel-columns:v1", JSON.stringify(["success", "balance"]));
@@ -265,5 +266,87 @@ it("opens the exact source, channel and model from the profit rankings", async (
     app.unmount();
     client.clear();
     history.replaceState(null, "", "/");
+  }
+});
+
+it("retains a scope's profit and rankings across reload and failed checks, then replaces both with a labeled partial result", async () => {
+  history.replaceState(null, "", workspaceHash("overview", defaultFilters));
+  const make = (provider: string) => ({ provider, model: "gpt-a", upstream_model: "gpt-a", source_id: "primary",
+    eligible: true, reason: "eligible", endpoint: "all", stream: null,
+    stats: { ...emptyStats(), started: 1, requests: 1, usage_samples: 1, priced_samples: 1,
+      estimated_cost_usd: 100, sale_percent: 10 } });
+  const rows = [make("only-old-gain"), make("only-new-gain")];
+  let release: ((value: Response) => void) | undefined;
+  let next = 200;
+  let defer = false;
+  const pending = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const {pathname, searchParams} = new URL(input, location.origin);
+    if (pathname.endsWith("/auth/me")) return Response.json({enabled: true, authenticated: true, username: "retained-profit-test"});
+    if (pathname.endsWith("/sources")) return Response.json({data: [{id: "primary", name: "Fugue", base: "https://primary.test", has_storage: true}]});
+    if (pathname.endsWith("/api-keys")) return Response.json({can_inspect_all: true, data: []});
+    if (pathname.endsWith("/analytics")) return Response.json({data: rows, total: emptyStats(), from: 100, to: next, coverage: "full"});
+    if (pathname.endsWith("/model-channels") || pathname.endsWith("/channel-metrics")) return Response.json({data: rows});
+    if (pathname.endsWith("/channel-spend")) {
+      pending(searchParams.get("to"));
+      if (defer) return new Promise<Response>(resolve => { release = resolve; });
+      return Response.json({data: rows.map((row, index) => ({...row, scope: "matched_requests", status: "complete",
+        actual_cost_usd: index ? 80 : 1, from: 100, to: next}))});
+    }
+    return Response.json({data: [], unavailable_sources: []});
+  }));
+  function mount() {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const app = render(<QueryClientProvider client={client}><MotionConfig reducedMotion="always"><LazyMotion features={domAnimation}><Tooltip.Provider><App /></Tooltip.Provider></LazyMotion></MotionConfig></QueryClientProvider>);
+    return () => { app.unmount(); client.clear(); };
+  }
+  const user = userEvent.setup();
+  const gain = (name: string) => within(screen.getByRole("region", { name: "盈利渠道 TOP 8" }))
+    .getByRole("button", { name: `在渠道观测筛选 ${name} · gpt-a` });
+  const amount = () => screen.getByText("利润总额").closest(".metric-card")!.querySelector(".metric-card-number")!.textContent;
+  let unmount = mount();
+  try {
+    await waitFor(() => expect(gain("only-old-gain")).toBeVisible());
+    const oldAmount = amount();
+    expect(oldAmount).not.toBe("—");
+    expect(pending).toHaveBeenCalledTimes(1);
+    unmount();
+
+    defer = true;
+    next++;
+    unmount = mount(); // New QueryClient, as on a full page reload.
+    expect(await screen.findByText("上次结果 · 核对中")).toHaveAttribute("title", expect.stringContaining("统计截至"));
+    expect(amount()).toBe(oldAmount);
+    expect(gain("only-old-gain")).toBeVisible();
+    await waitFor(() => expect(pending).toHaveBeenLastCalledWith("201"));
+    await act(async () => release?.(new Response("暂不能查账", {status: 503})));
+    expect(await screen.findByText("上次结果 · 未能更新")).toBeVisible();
+    expect(amount()).toBe(oldAmount);
+    expect(gain("only-old-gain")).toBeVisible();
+
+    next++;
+    await user.click(screen.getByRole("button", {name: "刷新数据"}));
+    expect(await screen.findByText("上次结果 · 核对中")).toBeVisible();
+    await waitFor(() => expect(pending).toHaveBeenLastCalledWith("202"));
+    await act(async () => release?.(Response.json({data: [
+      {...rows[0], scope: "matched_requests", status: "error", sync_error: true, actual_cost_usd: null, from: 100, to: next},
+      {...rows[1], scope: "matched_requests", status: "complete", actual_cost_usd: 2, from: 100, to: next},
+    ]})));
+    expect(await screen.findByText("读取不完整 · 1/2 渠道")).toBeVisible();
+    expect(amount()).not.toBe(oldAmount);
+    expect(gain("only-new-gain")).toBeVisible();
+    expect(screen.queryByRole("button", {name: /筛选 only-old-gain/})).not.toBeInTheDocument();
+
+    next++;
+    await user.selectOptions(screen.getByRole("combobox", {name: "总览时间范围"}), "1h");
+    await waitFor(() => expect(pending).toHaveBeenLastCalledWith("203"));
+    await waitFor(() => expect(amount()).toBe("—"));
+    expect(screen.queryByRole("button", {name: /筛选 only-new-gain/})).not.toBeInTheDocument();
+    expect(screen.queryByText(/上次结果/)).not.toBeInTheDocument();
+  } finally {
+    unmount();
+    clearOverviewProfitSnapshots();
+    history.replaceState(null, "", "/");
+    vi.unstubAllGlobals();
   }
 });

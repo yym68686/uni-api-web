@@ -131,10 +131,11 @@ import {
 import { observationColumns, observationPreset, type ChannelMetricLayout } from "./observationColumns";
 import { TableColumns, useTableColumns } from "./TableColumns";
 import { actualCostRange } from "./actualCost";
-import { useScopedChannelSpend } from "./SubChannelSpend";
+import { useScopedChannelSpendResult } from "./SubChannelSpend";
 import { balanceSpend } from "./balanceSpend";
 import { OverviewProfitTable } from "./OverviewProfitTable";
-import { overviewProfitAmount, summarizeOverviewProfit } from "./overviewProfit";
+import { overviewProfitAmount, summarizeOverviewProfit, type OverviewProfitChannel } from "./overviewProfit";
+import { useOverviewProfitSnapshot, type OverviewProfitSnapshot } from "./overviewProfitSnapshot";
 import { useChannelAccountBalances, walletGroups, type SiteBalanceResult } from "./ChannelAccountBalances";
 import { balanceSite, scheduleBalance } from "./balanceRequests";
 import { balanceThresholdState, rankBalanceProviders } from "./balanceFilters";
@@ -166,6 +167,9 @@ function Overview({
   catalogReady,
   historyError,
   profit,
+  profitSnapshot,
+  profitRefreshing,
+  profitRetained,
   showProfitSources,
   onLogs,
   onChannel,
@@ -179,10 +183,13 @@ function Overview({
   catalogReady: boolean;
   historyError?: string;
   profit?: ReturnType<typeof summarizeOverviewProfit>;
+  profitSnapshot?: OverviewProfitSnapshot;
+  profitRefreshing: boolean;
+  profitRetained: boolean;
   showProfitSources: boolean;
   onLogs: (model?: string, failed?: boolean) => void;
   onChannel: (row: Channel) => void;
-  onProfitChannel: (row: Channel) => void;
+  onProfitChannel: (row: OverviewProfitChannel) => void;
 }) {
   const total = metrics?.total;
   const models = (metrics?.models || []).filter((item): item is {
@@ -231,13 +238,20 @@ function Overview({
   const [showAllChannels, setShowAllChannels] = useState(false);
   const previewCount = 8;
   const profitCoverage = profit?.omitted ? ` · ${profit.counted}/${profit.counted + profit.omitted} 渠道` : "";
-  const profitBasis = !profit
+  const liveProfitBasis = !profit
     ? undefined
     : (profit.failed ? "读取不完整"
       : profit.pending ? "账单核对中"
       : profit.provisional ? "暂计参考"
       : profit.omitted ? "部分渠道小计"
       : "经营参考") + profitCoverage;
+  const profitBasis = profitRetained
+    ? `${profit?.omitted ? "上次小计" : profit?.provisional ? "上次暂计" : "上次结果"} · ${profitRefreshing ? "核对中" : "未能更新"}`
+    : liveProfitBasis;
+  const profitDetail = profitSnapshot
+    ? [profitBasis, profitRetained && liveProfitBasis, `统计截至 ${dateTime(profitSnapshot.to)}`,
+      `核对于 ${dateTime(profitSnapshot.checkedAt / 1_000)}`].filter(Boolean).join(" · ")
+    : profitBasis;
   const emptyProfit = profit?.failed ? "账单读取不完整，暂无可排名结果。"
     : profit?.pending ? "正在核对账单…"
     : profit?.omitted || profit?.provisional ? "当前可计算的数据中没有该类渠道与模型。" : undefined;
@@ -267,7 +281,8 @@ function Overview({
         label="利润总额"
         value={profit.amount == null ? "—" : overviewProfitAmount(profit.amount)}
         note={profitBasis}
-        help={`按所选范围逐请求核对消费，与渠道观测的利润参考使用同一公式。未定价或消费无法核对的渠道不计入总额，缺失账单不按零处理；榜单按渠道与模型分别核对。${profit.omitted ? "当前金额仅为可计算渠道的小计。" : ""}${profit.provisional ? "含历史暂计数据，可能调整。" : ""}仅供经营参考，不用于结算。`}
+        noteDetail={profitDetail}
+        help={`按所选范围逐请求核对消费，与渠道观测的利润参考使用同一公式。未定价或消费无法核对的渠道不计入总额，缺失账单不按零处理；榜单按渠道与模型分别核对。${profit.omitted ? "所示金额仅为可计算渠道的小计。" : ""}${profit.provisional ? "含历史暂计数据，可能调整。" : ""}${profitDetail ? `${profitDetail}。` : ""}仅供经营参考，不用于结算。`}
       />}
       <MetricCard
         label="渠道总并发"
@@ -352,20 +367,22 @@ function MetricCard({
   value,
   help,
   note,
+  noteDetail,
 }: {
   label: string;
   help?: ReactNode;
   value: string;
   note?: string;
+  noteDetail?: string;
 }) {
   return (
-    <div className="metric-card">
+    <div className="metric-card" data-note={note ? "" : undefined}>
       <div className="metric-card-label">
         {label}
         {help ? <Tip text={help}><span className="overview-metric-info" aria-label={`${label}说明`}><CircleHelp /></span></Tip> : null}
       </div>
       <div className="metric-card-number" title={value}>{value}</div>
-      {note && <p className="overview-profit-basis" title={note}>{note}</p>}
+      {note && <p className="overview-profit-basis" title={noteDetail || note}>{note}</p>}
     </div>
   );
 }
@@ -902,7 +919,7 @@ export default function Dashboard({
         effectiveEndpoint,
         effectiveStream,
       ),
-    staleTime: 30_000,
+    staleTime: view === "overview" ? 60_000 : 30_000,
     enabled: needsChannelData && !noSources && !keyRemoved && (baseConnection.account || (keysLoaded && !!catalog.data)),
     refetchInterval: (query) => initializationRetryInterval(query) || (auto ? 30_000 : false),
     refetchIntervalInBackground: false,
@@ -1193,7 +1210,8 @@ export default function Dashboard({
       ...row, source_name: row.source_name || names.get(row.source_id || ""),
     }, imported.data));
   }, [view, metrics.data, imported.data, sourceRemoved, keyRemoved, sourceQuery.data]);
-  const channelSpend = useScopedChannelSpend({ rows: view === "overview" ? overviewRows : filtered, session: connection.session, sourceId: selectedSourceId, keyId, model, endpoint: effectiveEndpoint, stream: effectiveStream, from: metrics.data?.from, to: metrics.data?.to, snapshot: metrics.data, snapshotError: metrics.isError, snapshotUpdatedAt: metrics.dataUpdatedAt, refresh, auto, paused: metrics.isFetching, enabled: (view === "overview" || view === "balances" && balanceView === "channels" && balanceDetails || channelView && showSpendColumn) && !!baseConnection.account });
+  const billing = useScopedChannelSpendResult({ rows: view === "overview" ? overviewRows : filtered, session: connection.session, sourceId: selectedSourceId, keyId, model, endpoint: effectiveEndpoint, stream: effectiveStream, from: metrics.data?.from, to: metrics.data?.to, snapshot: metrics.data, snapshotError: metrics.isError, snapshotUpdatedAt: metrics.dataUpdatedAt, refresh, auto, paused: metrics.isFetching, overview: view === "overview", enabled: (view === "overview" || view === "balances" && balanceView === "channels" && balanceDetails || channelView && showSpendColumn) && !!baseConnection.account });
+  const channelSpend = billing.byRow;
   const balanceFinance = useMemo(() => {
     const result = new Map<
       string,
@@ -1406,7 +1424,7 @@ export default function Dashboard({
     setMenu(false);
     focusWorkspace.current = true;
   }
-  function openProfitChannel(row: Channel) {
+  function openProfitChannel(row: OverviewProfitChannel) {
     const sourceId = row.source_id || selectedSourceId;
     const carryKey = sourceId === selectedSourceId || !selectedSourceId && (!keyId.includes("::") || keyId.split("::")[0] === sourceId);
     const next = { ...defaultFilters, sourceId, keyId: carryKey ? keyId : "", provider: row.provider,
@@ -1486,10 +1504,26 @@ export default function Dashboard({
       (historyImport.error_class ? `采集异常：${historyImport.error_class}` : historyImport.audit_complete === false ? "来源上报尚未追平或存在记录缺口。" : "正在接收请求记录，统计尚不完整。"),
     metrics.data?.coverage === "partial" && "当前筛选范围的历史记录不完整。",
   ];
-  const overviewProfit = view === "overview" && baseConnection.account
-    ? summarizeOverviewProfit(overviewRows, channelSpend,
-      !metrics.data || !!error || historyMessages.some(Boolean) || !!metrics.data.unavailable_sources?.length)
-    : undefined;
+  const profitScopeAvailable = view === "overview" && !!baseConnection.account && !sourceRemoved && !keyRemoved && !noSources;
+  const historyIncomplete = !metrics.data || !!error || historyMessages.some(Boolean) || !!metrics.data.unavailable_sources?.length;
+  const liveProfit = useMemo(() => view === "overview" && baseConnection.account
+    ? summarizeOverviewProfit(overviewRows, channelSpend, historyIncomplete) : undefined,
+  [view, baseConnection.account, overviewRows, channelSpend, historyIncomplete]);
+  const profitRefreshing = metrics.isFetching || historyInitializing || billing.isFetching ||
+    (overviewRows.length > 0 && billing.isPending);
+  const profitCheckedAt = Math.max(metrics.dataUpdatedAt, billing.dataUpdatedAt);
+  const currentProfit = useMemo<OverviewProfitSnapshot | undefined>(() => {
+    if (!profitScopeAvailable || profitRefreshing || metrics.isError || billing.isError || cachedDashboardAt ||
+      !metrics.data || liveProfit?.amount == null) return undefined;
+    const { from, to, timezone } = metrics.data;
+    if (!Number.isFinite(from) || !Number.isFinite(to) || from > to) return undefined;
+    return { from, to, timezone, checkedAt: profitCheckedAt, profit: { ...liveProfit, amount: liveProfit.amount } };
+  }, [profitScopeAvailable, profitRefreshing, metrics.isError, billing.isError, cachedDashboardAt,
+    metrics.data, liveProfit, profitCheckedAt]);
+  const lastProfit = useOverviewProfitSnapshot(profitScopeAvailable ? baseConnection.session : "", [
+    JSON.stringify([selectedSourceId, keyId, window, model, effectiveEndpoint, effectiveStream]), window,
+  ], currentProfit);
+  const shownProfit = currentProfit ?? lastProfit;
   const observationMessages = [
     ...historyMessages,
     previewingSort && "排序预览 · 未应用到路由",
@@ -1694,7 +1728,7 @@ export default function Dashboard({
                 void queryClient.invalidateQueries({ queryKey: ["metrics"] });
               }}
             />
-          ) : view === "overview" && ((!metrics.data && (metrics.isPending || historyInitializing)) || (!catalog.data && catalog.isPending)) ? (
+          ) : view === "overview" && !shownProfit && ((!metrics.data && (metrics.isPending || historyInitializing)) || (!catalog.data && catalog.isPending)) ? (
             <PageLoading view="overview" />
           ) : view === "overview" ? (
             <Overview
@@ -1705,7 +1739,10 @@ export default function Dashboard({
               livePending={liveMetrics.isPending}
               catalogReady={!!catalog.data && !catalog.isError && !catalog.data.unavailable_sources?.length}
               historyError={metrics.error?.message}
-              profit={overviewProfit}
+              profit={shownProfit?.profit ?? liveProfit}
+              profitSnapshot={shownProfit}
+              profitRefreshing={profitRefreshing}
+              profitRetained={!!lastProfit && !currentProfit}
               showProfitSources={!selectedSourceId && sourceList.length > 1 && !keyId}
               onLogs={openRelatedLogs}
               onProfitChannel={openProfitChannel}

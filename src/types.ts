@@ -89,6 +89,7 @@ export interface Catalog {
   snapshot_revision: string;
 }
 export interface Metrics extends Catalog {
+  timezone?: string;
   channel_spend?: (import("./SubChannelSpend").SubChannelSpend &
     Pick<Channel, "source_id" | "provider" | "model" | "upstream_model">)[];
   channel_spend_error?: string;

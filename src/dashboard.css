@@ -77,6 +77,7 @@
 .observation-provider-scope .button > span {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .observation-provider-scope .button > svg {flex:none}
 .overview-grid .metric-card .overview-profit-basis {margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.overview-grid .metric-card[data-note] .metric-card-number {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .overview-profit-table .overview-empty {text-align:start}
 @media (max-width:1319px) {
   .overview-grid {grid-template-columns:repeat(3,minmax(0,1fr))}

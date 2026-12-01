@@ -1,4 +1,5 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { clearOverviewProfitSnapshots } from "./overviewProfitSnapshot";
 
 // Only authenticated, read-only dashboard results may be persisted. Never store
 // login credentials, revealed keys, editable configuration, or probe requests.
@@ -82,6 +83,7 @@ export function saveDashboardSnapshot(client: QueryClient, user: string, metrics
   } catch { /* Optional storage never changes rendering or live requests. */ }
 }
 export function clearDashboardSnapshots(client?: QueryClient) {
+  clearOverviewProfitSnapshots();
   if (client) {restored.delete(client);lastWrite.delete(client);}
   try {
     for (const name of Object.keys(localStorage)) if (name.startsWith(prefix)) localStorage.removeItem(name);

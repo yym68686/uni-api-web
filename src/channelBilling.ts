@@ -7,7 +7,7 @@ import { channelName, dateTime } from "./format";
 const billingSuffix = /-(?:\d+(?:\.\d+)?|未知倍率)$/;
 const importedProvider = /^sub2api-[a-f0-9]{24}(?:--[\w-]+)?$/;
 
-export function channelObservationName(row: Channel): string {
+export function channelObservationName(row: Pick<Channel, "provider" | "provider_name" | "observation_name">): string {
   return row.observation_name || channelName(row);
 }
 

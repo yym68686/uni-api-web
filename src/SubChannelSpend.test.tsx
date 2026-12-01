@@ -8,7 +8,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Tooltip from "@radix-ui/react-tooltip";
-import { SubChannelSpendValue, useSubChannelSpend } from "./SubChannelSpend";
+import { SubChannelSpendValue, useScopedChannelSpend, useSubChannelSpend } from "./SubChannelSpend";
 import type { SubChannelSpend } from "./SubChannelSpend";
 import type { InstalledChannel } from "./sub2apiImports";
 import { providerId } from "./format";
@@ -582,6 +582,60 @@ it("distinguishes completed ledger scans from downloads and rechecks absent bill
   } finally {
     app.unmount();
     client.clear();
+    vi.useRealTimers();
+  }
+});
+
+it("shares exact overview reconciliation and backs off only until receipt coverage changes", async () => {
+  const row = {source_id: "s", provider: "p", model: "m", upstream_model: "m"} as import("./types").Channel;
+  const rows = [row];
+  const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
+  const calls: number[] = [];
+  const fetch = vi.fn(async () => {
+    calls.push(Date.now());
+    return Response.json({data: [{...row, from: 100, to: 200, scope: "matched_requests",
+      status: calls.length >= 5 ? "complete" : "pending", total_attempts: 2,
+      matched_attempts: calls.length >= 5 ? 2 : calls.length >= 4 ? 1 : 0,
+      actual_cost_usd: calls.length >= 5 ? 1 : null, checked_at: Date.now() / 1000}]});
+  });
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", fetch);
+  function Observer({refresh = 0}: {refresh?: number}) {
+    useScopedChannelSpend({ rows, session: "overview-backoff", sourceId: "s", keyId: "", model: "m",
+      endpoint: "all", stream: "all", from: 100, to: 200, refresh, auto: true, enabled: true, overview: true });
+    return null;
+  }
+  const view = (refresh = 0) => <QueryClientProvider client={client}><Observer refresh={refresh} /><Observer refresh={refresh} /></QueryClientProvider>;
+  let app = render(view());
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  try {
+    await tick(4_999);
+    expect(calls).toHaveLength(1);
+    await tick(1);
+    expect(calls).toHaveLength(2);
+    await tick(9_999);
+    expect(calls).toHaveLength(2);
+    await tick(1);
+    expect(calls).toHaveLength(3);
+    await tick(20_000);
+    expect(calls).toHaveLength(4);
+    await tick(5_000);
+    expect(calls).toHaveLength(5);
+    expect(calls.map(time => time - calls[0])).toEqual([0, 5_000, 15_000, 35_000, 40_000]);
+    app.unmount();
+    await tick(40_000); // Within overview staleTime, even after revisiting the view.
+    app = render(view());
+    await tick(1);
+    expect(calls).toHaveLength(5);
+    app.rerender(view(1)); // Manual refresh bypasses reuse and the backoff.
+    await tick(1);
+    expect(calls).toHaveLength(6);
+    await tick(31_000);
+    expect(calls).toHaveLength(6); // No extra poll of an already completed cutoff.
+  } finally {
+    app.unmount();
+    client.clear();
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   }
 });

@@ -23,6 +23,7 @@ function bill(actual: number | null, data: Partial<SubChannelSpend> = {}): SubCh
     status: "complete", scope: "matched_requests", from: 100, to: 200, actual_cost_usd: actual, ...data,
   } };
 }
+const rankIdentity = ({ provider, source_id, model }: Channel) => ({ provider, source_id, model });
 
 it("nets the total by channel but ranks the top eight channel and model pairs on each side", () => {
   const gains = Array.from({ length: 10 }, (_, i) => row(`gain-${i}`));
@@ -40,8 +41,8 @@ it("nets the total by channel but ranks the top eight channel and model pairs on
   expect(profit).toMatchObject({ amount: 63, counted: 21, omitted: 0, provisional: false });
   expect(profit.gains.map(entry => entry.row.provider)).toEqual(["gain-0","gain-9","gain-8","gain-7","gain-6","gain-5","gain-4","gain-3"]);
   expect(profit.losses.map(entry => entry.row.provider)).toEqual(["gain-0","loss-9","loss-8","loss-7","loss-6","loss-5","loss-4","loss-3"]);
-  expect(profit.gains[0].row).toBe(anotherModel);
-  expect(profit.losses[0].row).toBe(anotherSource);
+  expect(profit.gains[0].row).toMatchObject(rankIdentity(anotherModel));
+  expect(profit.losses[0].row).toMatchObject(rankIdentity(anotherSource));
   expect(profit.gains[0].id).not.toEqual(profit.losses[0].id);
 });
 
@@ -58,7 +59,7 @@ it("ranks sibling models separately, combining only historical mappings of the s
   const profit = summarizeOverviewProfit(rows, spend, false);
   expect(profit).toMatchObject({ amount: -33, counted: 2, omitted: 0, gains: [] });
   expect(profit.losses).toMatchObject([
-    { row: sibling, amount: -20 }, { row: original, amount: -10 }, { row: otherSource, amount: -3 },
+    { row: rankIdentity(sibling), amount: -20 }, { row: rankIdentity(original), amount: -10 }, { row: rankIdentity(otherSource), amount: -3 },
   ]);
 });
 
@@ -84,8 +85,8 @@ it("ranks reconciled models, omits uncertain channels from the total and keeps p
   ]);
   const total = summarizeOverviewProfit([history, unknown, unknownSibling, unpriced, failedAttempt, account, noActivity], spend, false);
   expect(total).toMatchObject({ amount: 23, counted: 2, omitted: 3, provisional: true, pending: true });
-  expect(total.gains).toMatchObject([{ row: unknown, amount: 64 }, { row: history, amount: 30, provisional: true }]);
-  expect(total.losses).toMatchObject([{ row: failedAttempt, amount: -7 }]);
+  expect(total.gains).toMatchObject([{ row: rankIdentity(unknown), amount: 64 }, { row: rankIdentity(history), amount: 30, provisional: true }]);
+  expect(total.losses).toMatchObject([{ row: rankIdentity(failedAttempt), amount: -7 }]);
   expect(summarizeOverviewProfit([unknown], new Map([[rowId(unknown), { data: undefined, isPending: false, isError: true }]]), false))
     .toMatchObject({ amount: null, failed: true, omitted: 1 });
   expect(summarizeOverviewProfit([], new Map(), true).amount).toBeNull();
@@ -107,7 +108,7 @@ it("shows the exact model and source on each link and marks provisional results"
   expect(table.getByText("gpt-6 · 来源 b")).toBeTruthy();
   expect(table.getByText("暂计")).toBeTruthy();
   table.getByRole("button", { name: "在渠道观测筛选 current · gpt-6 · 来源 a" }).click();
-  expect(onChannel).toHaveBeenCalledWith(current);
+  expect(onChannel).toHaveBeenCalledWith(expect.objectContaining(rankIdentity(current)));
   table.getByRole("button", { name: "在渠道观测筛选 removed · gpt-6 · 来源 b" }).click();
-  expect(onChannel).toHaveBeenLastCalledWith(removed);
+  expect(onChannel).toHaveBeenLastCalledWith(expect.objectContaining(rankIdentity(removed)));
 });

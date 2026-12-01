@@ -12,9 +12,12 @@ const yuan = new Intl.NumberFormat("en-US", {
 
 export const overviewProfitAmount = (amount: number) => `¥${yuan.format(amount)}`;
 
+export type OverviewProfitChannel = Pick<Channel,
+  "provider" | "model" | "source_id" | "source_name" | "provider_name" | "observation_name">;
+
 export interface OverviewChannelProfit {
   id: string;
-  row: Channel;
+  row: OverviewProfitChannel;
   amount: number;
   provisional: boolean;
 }
@@ -41,7 +44,10 @@ export function summarizeOverviewProfit(
     // A public model can have multiple historical upstream mappings. Combine
     // those mappings, but never combine distinct models or sources on the list.
     const id = JSON.stringify([row.source_id || "", row.provider, row.model]);
-    const group = models.get(id) ?? { id, row, amount: 0, provisional: false, incomplete: false };
+    const group = models.get(id) ?? { id, row: {
+      provider: row.provider, model: row.model, source_id: row.source_id, source_name: row.source_name,
+      provider_name: row.provider_name, observation_name: row.observation_name,
+    }, amount: 0, provisional: false, incomplete: false };
     models.set(id, group);
     pending ||= !!(query?.isPending || bill?.refreshing || bill?.status === "pending");
     failed ||= !!(query?.isError || bill?.sync_error || bill?.status === "error");
@@ -91,3 +97,5 @@ export function summarizeOverviewProfit(
       .sort((a, b) => a.amount - b.amount || stable(a, b)).slice(0, 8),
   };
 }
+
+export type OverviewProfitSummary = ReturnType<typeof summarizeOverviewProfit>;
