@@ -1,13 +1,17 @@
 import { useState } from "react";
-import { Layers, RefreshCw, Server } from "./icons";
+import { KeyRound, Layers, RefreshCw, Server } from "./icons";
 import { RouteGroupSettings, RoutingReadError } from "./RouteGroupSettings";
 import type { ConsoleSourcesQuery } from "./consoleSources";
 
-export function RouteGroupManagement({catalog, sourceID, onSource, onSettings}: {
+export function RouteGroupManagement({catalog, sourceID, onSource, onSettings, mode = "groups", filterKey, onFilterKey, onManageOther}: {
   catalog: ConsoleSourcesQuery;
   sourceID: string;
   onSource: (sourceID: string) => void;
   onSettings: () => void;
+  mode?: "groups" | "keys";
+  filterKey?: string;
+  onFilterKey?: (keyID: string, sourceID: string) => void;
+  onManageOther?: (sourceID: string, keyID?: string) => void;
 }) {
   const sources = catalog.data?.data || [];
   const active = sourceID ? sources.find(item => item.id === sourceID) : sources[0];
@@ -15,8 +19,9 @@ export function RouteGroupManagement({catalog, sourceID, onSource, onSettings}: 
   return <div className="routing-management">
     <header className="routing-page-heading">
       <div>
-        <h2><Layers aria-hidden="true" />分组管理</h2>
-        <p>按来源管理每个模型的渠道顺序。多个调用 Key 可以共享同一个分组。</p>
+        <h2>{mode === "keys" ? <><KeyRound aria-hidden="true" />API Key 管理</> : <><Layers aria-hidden="true" />分组管理</>}</h2>
+        <p>{mode === "keys" ? "按来源管理调用凭据。为 Key 授权模型，并为每个模型指定一个路由分组。"
+          : "按来源管理模型的渠道顺序。可以按 API Key 查看它使用的分组。"}</p>
       </div>
       <label className="routing-source-select">
         <Server aria-hidden="true" /><span>来源</span>
@@ -26,7 +31,9 @@ export function RouteGroupManagement({catalog, sourceID, onSource, onSettings}: 
         </select>
       </label>
     </header>
-    {active ? <RouteGroupSettings key={active.id} page source={active.id} sourceName={active.name} /> :
+    {active ? <RouteGroupSettings key={mode + ":" + active.id} page={mode} source={active.id} sourceName={active.name}
+      filterKey={filterKey} onFilterKey={onFilterKey && (keyID => onFilterKey(keyID,active.id))}
+      onManageOther={onManageOther && (keyID => onManageOther(active.id,keyID))} /> :
       <section className="routing-page-unavailable">
         {catalog.isPending ? <p role="status">正在读取来源…</p> :
           catalog.isError ? <>

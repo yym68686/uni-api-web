@@ -13,6 +13,8 @@ export const hasChannelScope = (view: View): view is "channels" | "routing" | "b
 
 export type LogPosition = { id: string; source: string; instance?: string };
 export type LogWindow = { from: number; to: number };
+export const isRoutingWorkspace = (view: View | undefined): view is "route-groups" | "api-keys" =>
+  view === "route-groups" || view === "api-keys";
 export function readWorkspace(hash: string, account: boolean) {
   const params = new URLSearchParams(hash.slice(1));
   const view = consoleView(params.get("view"), account);
@@ -22,16 +24,18 @@ export function readWorkspace(hash: string, account: boolean) {
   const from = Number(params.get("from")), to = Number(params.get("to"));
   const id = params.get("request")?.slice(0, 512);
   return { view, filters,
-    groupSource: view === "route-groups" ? params.get("source")?.slice(0, 512) || "" : "",
+    routingSource: isRoutingWorkspace(view) ? params.get("source")?.slice(0, 512) || "" : "",
+    groupKey: view === "route-groups" ? params.get("key")?.slice(0, 512) || "" : "",
     detail: view === "channels" || view === "routing" || view === "balances" ? params.get("channel")?.slice(0, 1400) || null : null,
     request: view === "requests" && id ? {id, source:params.get("source")?.slice(0,512) || "", instance:params.get("instance")?.slice(0,512)} : null,
     logWindow: view === "requests" && validLogWindow(from,to) ? {from,to} : null,
   };
 }
 
-export function routeGroupLocation(sourceID: string) {
-  const params = new URLSearchParams({view:"route-groups"});
+export function routingWorkspaceLocation(view: "route-groups" | "api-keys", sourceID: string, keyID = "") {
+  const params = new URLSearchParams({view});
   if (sourceID) params.set("source", sourceID);
+  if (sourceID && keyID && view === "route-groups") params.set("key", keyID);
   return "#" + params;
 }
 

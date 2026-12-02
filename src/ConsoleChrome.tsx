@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
-  Bot, Gauge, Layers, ListTree, Menu, Moon, Network, Route, Search,
+  Bot, Gauge, KeyRound, Layers, ListTree, Menu, Moon, Network, Route, Search,
   Settings, Sun, Tag, Wallet, Waypoints, X,
 } from "./icons";
 import type { View } from "./preferences";
@@ -19,6 +19,7 @@ const groups = [
   { name: "管理", pages: [
     { view: "sub2api", label: "渠道管理", icon: Route, account: true },
     { view: "route-groups", label: "分组管理", icon: Layers, account: true },
+    { view: "api-keys", label: "API Key", icon: KeyRound, account: true },
     { view: "balances", label: "余额管理", icon: Wallet },
     { view: "prices", label: "模型价格", icon: Tag },
     { view: "automations", label: "自动化", icon: Bot, account: true },

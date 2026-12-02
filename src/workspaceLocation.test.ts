@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { defaultFilters } from "./preferences";
-import { readWorkspace, requestLocation, routeGroupLocation, workspaceHash } from "./workspaceLocation";
+import { readWorkspace, requestLocation, routingWorkspaceLocation, workspaceHash } from "./workspaceLocation";
 
 it("round trips shareable workspace context without free-text diagnostic input or credentials", () => {
   const filters = {...defaultFilters, sourceId:"source-a", keyId:"source-a::opaque", model:"model-a", provider:"channel-a",
@@ -22,8 +22,12 @@ it("preserves the exact log scope and rejects malformed or future absolute windo
   expect(readWorkspace("#view=requests&from=1&to=2.5",true).logWindow).toBeNull();
   expect(readWorkspace(requestLocation(defaultFilters,null,{...window,to:Date.now()+600_000}),true).logWindow).toBeNull();
 });
-it("round-trips a selected routing source in account mode only", () => {
-  expect(readWorkspace(routeGroupLocation("east/+ backup"), true)).toMatchObject({view:"route-groups", groupSource:"east/+ backup"});
-  expect(readWorkspace(routeGroupLocation("east/+ backup"), false)).toMatchObject({view:undefined, groupSource:""});
-  expect(routeGroupLocation("")).toBe("#view=route-groups");
+it("round-trips source and opaque group-filter Key in account mode only", () => {
+  const hash = routingWorkspaceLocation("route-groups","east/+ backup","opaque/key");
+  expect(readWorkspace(hash, true)).toMatchObject({view:"route-groups", routingSource:"east/+ backup", groupKey:"opaque/key"});
+  expect(readWorkspace(hash, false)).toMatchObject({view:undefined, routingSource:"", groupKey:""});
+  expect(routingWorkspaceLocation("route-groups","","opaque/key")).toBe("#view=route-groups");
+  const keyPage = routingWorkspaceLocation("api-keys","east","opaque/key");
+  expect(readWorkspace(keyPage,true)).toMatchObject({view:"api-keys",routingSource:"east",groupKey:""});
+  expect(readWorkspace(keyPage,false).view).toBeUndefined();
 });

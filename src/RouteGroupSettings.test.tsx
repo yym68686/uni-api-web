@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { RouteGroupSettings, type RouteGroups } from "./RouteGroupSettings";
+import { SUB_MODELS } from "./sub2apiModels";
 
 const base: RouteGroups = {revision:"r1", writable:true, keys:[{id:"k",name:"旧服务",prefix:"••••",enabled:true,protected:false,models:{m:"g"}}],
   groups:[{id:"g",name:"mdefault",model:"m",channels:["second","first"],disabled:[],legacy_key_id:"k"}],providers:{first:["m"],second:["m"]}};
@@ -23,7 +24,10 @@ function setup(reply:(body:Record<string,unknown>)=>Response, view=base, props:P
     const result = reply(body);
     return result.ok ? Response.json({...await result.json(),last_operation:body.operation_id}) : result;
   }));
-  render(<QueryClientProvider client={client}><RouteGroupSettings source="one" sourceName="来源" close={() => {}} {...props} /></QueryClientProvider>);
+  render(<QueryClientProvider client={client}>{props.channel || props.site
+    ? <RouteGroupSettings source="one" sourceName="来源" close={() => {}} {...props} />
+    : <RouteGroupSettings source="one" sourceName="来源" page="keys" />}
+  </QueryClientProvider>);
   return {mutations,client};
 }
 
@@ -62,7 +66,7 @@ it("keeps other keys' authorizations out of the detail table and exposes the def
   const inspect = await screen.findByRole("button",{name:"查看分组 mdefault（m）"});
   expect(inspect).toHaveTextContent("默认分组");
   expect(screen.getByText("受保护")).toBeVisible();
-  expect(screen.queryByRole("button",{name:"撤销 Key"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"删除 Key"})).toBeNull();
   expect(screen.queryByRole("rowheader",{name:"other"})).toBeNull();
   fireEvent.click(inspect);
   const details = screen.getByRole("dialog",{name:"路由分组详情"});
@@ -73,7 +77,7 @@ it("keeps other keys' authorizations out of the detail table and exposes the def
   fireEvent.click(screen.getByRole("button",{name:/实验服务/}));
   expect(screen.getByRole("rowheader",{name:"other"})).toBeVisible();
   expect(screen.queryByRole("rowheader",{name:"m"})).toBeNull();
-  expect(screen.getByRole("button",{name:"启用"})).toBeEnabled();
+  expect(screen.getByRole("button",{name:"恢复启用"})).toBeEnabled();
   fireEvent.change(screen.getByRole("searchbox",{name:"搜索模型或分组"}),{target:{value:"无匹配"}});
   expect(screen.getByText("没有匹配的模型或分组。")).toBeVisible();
 });
@@ -90,6 +94,54 @@ it("changes only the selected model without editing the group's channels", async
   fireEvent.click(save);
   await screen.findByText("已保存并核对。");
   expect(mutations).toEqual([expect.objectContaining({action:"assign",id:"k",model:"m",group:"g-reserve"})]);
+});
+
+it("reuses the complete built-in model list and requires a same-model group to grant access", async () => {
+  const [unrouted,routed] = SUB_MODELS;
+  const view = {...overview,groups:[...overview.groups,{id:"ready",name:`${routed}default`,model:routed,channels:["first"],disabled:[]}]};
+  const {mutations} = setup(() => Response.json({...view,revision:"r2"}),view);
+  fireEvent.click(await screen.findByRole("button",{name:"授权模型"}));
+  const dialog = within(screen.getByRole("dialog",{name:"授权模型"}));
+  const models = dialog.getByRole("combobox",{name:"对外模型"});
+  expect(within(models).getByRole("group",{name:"内置模型"}).textContent).toBe(SUB_MODELS.join(""));
+  expect(within(models).getByRole("group",{name:"来源已有模型"})).toHaveTextContent("other");
+  const group = dialog.getByRole("combobox",{name:"路由分组"});
+  const save = dialog.getByRole("button",{name:"确认保存"});
+  fireEvent.change(models,{target:{value:unrouted}});
+  expect(group).toBeDisabled();
+  expect(save).toBeDisabled();
+  expect(dialog.getByText(/还没有这个模型的路由分组/)).toBeVisible();
+  expect(mutations).toHaveLength(0);
+  fireEvent.change(dialog.getByRole("searchbox"),{target:{value:routed}});
+  fireEvent.change(models,{target:{value:routed}});
+  expect(within(group).getAllByRole("option").map(node=>node.getAttribute("value"))).toEqual(["","ready"]);
+  fireEvent.change(group,{target:{value:"ready"}});
+  fireEvent.click(save);
+  await screen.findByText("已保存并核对。");
+  expect(mutations).toEqual([expect.objectContaining({action:"assign",id:"k",model:routed,group:"ready"})]);
+});
+
+it("stops, restores and deletes an ordinary Key without overwriting its model grants or groups", async () => {
+  let view = base;
+  const {mutations} = setup(body => {
+    view = {...view,revision:`r${mutations.length + 1}`,keys:body.action === "delete_key" ? []
+      : [{...view.keys[0],enabled:body.enabled === true}]};
+    return Response.json(view);
+  });
+  for (const [button,title] of [["停用","停用调用 Key"],["恢复启用","启用调用 Key"],["删除 Key","撤销并删除调用 Key"]]) {
+    fireEvent.click(await screen.findByRole("button",{name:button}));
+    const dialog = within(screen.getByRole("dialog",{name:title}));
+    fireEvent.click(dialog.getByRole("button",{name:"确认保存"}));
+    await screen.findByText("已保存并核对。");
+    if (button !== "删除 Key") expect(screen.getByRole("rowheader",{name:"m"})).toBeVisible();
+  }
+  expect(mutations).toEqual([
+    expect.objectContaining({action:"key_status",id:"k",enabled:false}),
+    expect.objectContaining({action:"key_status",id:"k",enabled:true}),
+    expect.objectContaining({action:"delete_key",id:"k"}),
+  ]);
+  expect(view.groups).toBe(base.groups);
+  expect(screen.getByRole("heading",{name:"还没有调用 Key"})).toBeVisible();
 });
 
 it("preserves the channel attachment entry point without exposing Key lifecycle actions", async () => {

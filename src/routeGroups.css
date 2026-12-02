@@ -159,8 +159,9 @@
 .routing-page-directory .routing-toolbar { padding-block: 8px; }
 .routing-page-directory .routing-group-filters { padding-block: 10px; }
 .routing-page-directory .routing-table tbody th { padding-block: 9px; }
-.routing-page-directory .routing-group-filters .routing-search { flex-grow: 0; flex-basis: 300px; }
-.routing-page-directory .routing-group-filters select { flex-grow: 0; flex-basis: 220px; }
+.routing-page-directory .routing-group-filters .routing-search { flex-grow: 0; flex-basis: 285px; }
+.routing-page-directory .routing-group-filters select { flex-grow: 0; flex-basis: 190px; }
+.routing-edit-note .button { margin-top: 6px; }
 .routing-page-directory .routing-row-meta { align-items: center; }
 .routing-default-tag { border-radius: 4px; background: var(--subtle); padding: 1px 5px; }
 .routing-page-unavailable { padding: 22px; font-size: 13px; color: var(--muted); }
@@ -195,8 +196,9 @@
   .routing-page-heading .routing-source-select { flex: 1 1 100%; }
   .routing-page-heading .routing-source-select select { flex: 1; width: 0; }
   .routing-page-directory { height: clamp(415px, calc(100dvh - 250px), 52rem); }
-  .routing-page-directory .routing-group-filters .routing-search { flex-grow: 1; flex-basis: 142px; }
-  .routing-page-directory .routing-group-filters select { flex-grow: 1; flex-basis: 95px; }
+  .routing-page-directory .routing-group-filters { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .routing-page-directory .routing-group-filters .routing-search { grid-column: 1 / -1; }
+  .routing-page-directory .routing-group-filters select { width: 100%; max-width: none; }
 }
 @media (max-width: 365px) {
   .routing-toolbar { gap: 5px; }
