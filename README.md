@@ -104,6 +104,8 @@ The gateway must advertise `create_provider` in `/v1/channel-settings/schema`. C
 key-scoped channel settings and the existing encrypted retention workflow.
 
 “设置”（原“来源设置”）为每个来源提供“全局设置”：模型超时、按端点 / 流式状态 / 模型匹配的超时规则、心跳间隔、渠道与密钥冷却，以及 hedging 开关和并行尝试数。渠道页显示继承值、渠道自定义值和运行时默认值；“继承全局设置”删除渠道覆盖，“恢复基础值”恢复基础配置，两者不会混淆。仅打开编辑器不会将继承值保存为渠道覆盖。设置修改需要先预览，再通过原有加密保留及操作记录流程保存；开启保留时会随来源重启恢复。`AUTO_RETRY` 实际由调用 API key 控制，渠道页会明确提示。需先更新所有来源网关至支持 `schema.global_settings` 的版本；部署本身不会更改现有设置。
+
+「设置 → 来源 → 管理 → 调用 API Key 与路由分组」可创建、停用、启用或撤销调用 Key，并为每个 Key 的每个对外模型切换分组。每组维护独立的渠道顺序和组内停用状态，支持多个 Key 复用；新增渠道可直接接入分组。现有路由显示为 `模型名default`，同模型但原顺序不同的 Key 独立保留。未改动的默认组继续使用原路由；保存或共享旧组时改用组内固定顺序。调用 Key 不是上游站点业务 Key，也不是主站计费分组。写入要求完整配置托管，或已开启保留临时配置且网关已接入启动恢复。新 Key 只显示一次；结果待确认时用原操作核对，请勿重复创建。
 An interrupted save is reconciled by operation ID before another write.
 
 JEV uses `POST /v1/systemone` with `model`, `state`, and `questions`; it supports

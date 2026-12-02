@@ -16,9 +16,11 @@ import type { ModelAlias } from "./ModelAliases";
 import { Spinner } from "./ui";
 import { automaticChannelDocument } from "./channelProtocol";
 import { CompactDialogHeader } from "./CompactDialog";
+import { routeGroupsPath, type RouteGroups } from "./RouteGroupSettings";
 
 type Document = Record<string, unknown>;
 interface Schema {
+  route_groups?: boolean;
   create_provider?: boolean;
   automatic_engine?: boolean;
   engines: string[];
@@ -139,6 +141,7 @@ export function CreateChannel({
   const [open, setOpen] = useState(false);
   const [source, setSource] = useState("");
   const [key, setKey] = useState("");
+  const [routeGroup, setRouteGroup] = useState("");
   const [draft, setDraft] = useState<Document>(initialDocument);
   const [knownModels, setKnownModels] = useState<string[]>([]);
   const [selectedModels, setSelectedModels] = useState<string[]>([]);
@@ -167,7 +170,7 @@ export function CreateChannel({
   const [raw, setRaw] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [pending, setPending] = useState<{ source: string; id: string } | null>(
+  const [pending, setPending] = useState<{ source: string; id: string; routing?: boolean } | null>(
     null,
   );
   const path = `/v1/sources/${encodeURIComponent(source)}/channel-settings`;
@@ -179,6 +182,14 @@ export function CreateChannel({
     staleTime: 0,
     retry: false,
   });
+  const grouped = !!schema.data?.route_groups;
+  const routing = useQuery({
+    queryKey: ["route-groups", source],
+    queryFn: ({signal}) => controlRequest<RouteGroups>(routeGroupsPath(source), {signal}),
+    enabled: open && !!source && grouped,
+    retry: false,
+  });
+  const selectedGroup = routing.data?.groups.find(group => group.id === routeGroup);
   const remoteKeys = useQuery({
     queryKey: ["create-channel-keys", source],
     queryFn: ({ signal }) =>
@@ -186,7 +197,7 @@ export function CreateChannel({
         `/v1/sources/${encodeURIComponent(source)}/proxy/v1/api-keys`,
         { signal },
       ),
-    enabled: open && !!source && !keys.length,
+    enabled: open && !!source && !keys.length && !grouped,
     retry: false,
   });
   const available = keys.length
@@ -341,6 +352,7 @@ export function CreateChannel({
         "channel-sites",
         "channel-info",
         "channel-settings-audit",
+        "route-groups",
       ])
         void cache.invalidateQueries({ queryKey: [name] });
     } else if (result.status === "rejected") {
@@ -356,6 +368,13 @@ export function CreateChannel({
     let dispatched = false;
     try {
       if (pending) {
+        if (pending.routing) {
+          await controlRequest<RouteGroups>(routeGroupsPath(pending.source), {method:"POST", body:JSON.stringify({
+            action:"reconcile", operation_id:pending.id,
+          })});
+          finish({status:"applied",operation_id:pending.id});
+          return;
+        }
         finish(
           await controlRequest<Result>(
             `/v1/sources/${encodeURIComponent(pending.source)}/channel-settings/operations/${encodeURIComponent(pending.id)}`,
@@ -363,13 +382,31 @@ export function CreateChannel({
         );
         return;
       }
-      if (!available.some((k) => k.key_id === key))
+      if (!grouped && !available.some((k) => k.key_id === key))
         throw Error("请选择当前来源下的 API key。");
       // Recheck capabilities at submission in case the gateway changed while editing.
       const current = await controlRequest<Schema>(`${path}/schema`);
       if (!current.create_provider)
         throw Error("该来源尚不支持通用渠道创建，请先更新 uni-api。");
       const documents = [automaticChannelDocument(readDocument())];
+      if (current.route_groups || grouped) {
+        if (!current.route_groups || !selectedGroup || !routing.data?.writable)
+          throw Error("请选择已启用持久化的来源和路由分组。");
+        const definition = documents[0];
+        creationSettings(definition, current);
+        const exposed = (definition.model as unknown[]).flatMap(model => typeof model === "string" ? [model] : isObject(model) ? Object.values(model) : []);
+        if (!exposed.includes(selectedGroup.model)) throw Error(`渠道必须提供分组对应的对外模型：${selectedGroup.model}`);
+        const id = crypto.randomUUID();
+        setPending({source, id, routing:true});
+        dispatched = true;
+        const result = await controlRequest<RouteGroups>(routeGroupsPath(source), {method:"POST", body:JSON.stringify({
+          action:"create_channel", id:selectedGroup.id, model:selectedGroup.model, definition,
+          revision:routing.data.revision, operation_id:id,
+        })});
+        finish({status:result.persistence_pending ? "applied_unretained" : "applied",operation_id:id,
+          message:result.persistence_pending ? "渠道已添加，恢复配置待确认。请核对原操作。" : undefined});
+        return;
+      }
       const changes = documents.map((doc) => ({
         provider: doc.provider,
         create_to_key: key.includes("::")
@@ -404,6 +441,7 @@ export function CreateChannel({
         !pending &&
         dispatched &&
         error instanceof ApiError &&
+        error.code !== "routing_unconfirmed" &&
         [400, 401, 403, 404, 409].includes(error.status)
       )
         setPending(null);
@@ -415,16 +453,18 @@ export function CreateChannel({
   function changeOpen(next: boolean) {
     if (busy) return;
     setOpen(next);
-    if (!next) {
+    if (!next && !pending?.routing) {
       clearDraft();
       return;
     }
+    if (!next) {setOpen(true);return;}
     if (!pending) {
       const initial = sourceId || keyId.split("::")[0];
       setSource(
         sources.some((s) => s.id === initial) ? initial : sources[0]?.id || "",
       );
       setKey(keyId);
+      setRouteGroup("");
       setMessage("");
     }
   }
@@ -461,6 +501,7 @@ export function CreateChannel({
                       cancelDiscovery();
                       setSource(e.target.value);
                       setKey("");
+                      setRouteGroup("");
                       setMessage("");
                     }}
                   >
@@ -472,7 +513,15 @@ export function CreateChannel({
                     ))}
                   </select>
                 </label>
-                <label>
+                {grouped ? <label>
+                  路由分组
+                  <select value={routeGroup} onChange={event => setRouteGroup(event.target.value)}
+                    disabled={routing.isFetching || !routing.data?.writable}>
+                    <option value="">{routing.isFetching ? "读取中…" : "选择路由分组"}</option>
+                    {routing.data?.groups.map(group => <option key={group.id} value={group.id}>{group.name} · {group.model}
+                      {group.legacy_key_id ? ` · ${routing.data?.keys.find(key => key.id === group.legacy_key_id)?.name || "旧路由"}` : ""}</option>)}
+                  </select>
+                </label> : <label>
                   调用 API key
                   <select
                     value={key}
@@ -487,9 +536,14 @@ export function CreateChannel({
                       </option>
                     ))}
                   </select>
-                </label>
+                </label>}
               </div>
-              {remoteKeys.error && (
+              {grouped && <p className="create-routing-note" role="status">
+                {routing.isError ? routing.error.message : routing.data && !routing.data.writable ? "请在设置中启用来源配置持久化。" :
+                  selectedGroup?.legacy_key_id ? "添加后，旧模型路由将切换到该分组的固定渠道顺序。" :
+                  selectedGroup ? `新渠道加入「${selectedGroup.name}」末尾。` : ""}
+              </p>}
+              {!grouped && remoteKeys.error && (
                 <p role="alert" className="negative">
                   {remoteKeys.error.message}
                   <button
@@ -682,9 +736,9 @@ export function CreateChannel({
             </fieldset>
           </div>
           <footer className="compact-dialog-footer">
-            {message && <p role="status" className="error-banner create-channel-feedback">{message}</p>}
+            <p role={message ? "alert" : "status"} className="create-channel-feedback">{message}</p>
             <Dialog.Close asChild>
-              <button className="button small ghost" disabled={busy}>
+              <button className="button small ghost" disabled={busy || !!pending?.routing}>
                 取消
               </button>
             </Dialog.Close>
@@ -694,12 +748,15 @@ export function CreateChannel({
                 busy ||
                 discovering ||
                 (!pending &&
-                  (!source || !key || !supported || schema.isFetching))
+                  (!source || (grouped ? !selectedGroup || !routing.data?.writable : !key) || !supported || schema.isFetching))
               }
               onClick={() => void save()}
             >
               {busy ? "处理中…" : pending ? "核对保存结果" : "校验并添加"}
             </button>
+            {pending?.routing && <button type="button" className="button small ghost" disabled={busy} onClick={() => {
+              setPending(null);clearDraft();setOpen(false);void routing.refetch();
+            }}>停止核对</button>}
           </footer>
         </Dialog.Content>
       </Dialog.Portal>

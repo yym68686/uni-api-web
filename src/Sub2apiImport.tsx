@@ -31,6 +31,7 @@ import type { SubAccount, SubTarget } from "./Sub2apiChecks";
 import type { InstalledChannel, SubImportsQuery } from "./sub2apiImports";
 import { boundGroups } from "./sub2apiImports";
 import { ConfiguredChannelDialog, RouteModelTable } from "./ChannelRoutes";
+import { RouteGroupSettings } from "./RouteGroupSettings";
 import {
   ChannelBindingActions,
   BindingRemoveDialog,
@@ -313,6 +314,7 @@ function Sub2apiImportForm({
   );
   const adding = showForm && !editing && (!initialEdit || view === "new");
   const [source, setSource] = useDefaultChannelChoice(destinationSources, adding, initialAdd?.source);
+  const [routingSource, setRoutingSource] = useState("");
   const keyDirectory = keyDirectories[destinationSources.indexOf(source)];
   const [key, setKey] = useDefaultChannelChoice(
     keyDirectory?.data?.keys.map((key) => key.key_id) ?? [],
@@ -816,6 +818,8 @@ function Sub2apiImportForm({
         >
           <CompactDialogHeader context={`${account.name} / ${target.name}`} busy={busy} closeLabel="关闭添加渠道">添加到渠道</CompactDialogHeader>
           <nav className="route-mode-tabs" aria-label="渠道接入视图">
+            <button type="button" disabled={busy || !available.length || !destinationSources.length}
+              onClick={() => setRoutingSource(source || destinationSources[0])}>接入路由分组</button>
             <button
               type="button"
               aria-pressed={!showForm}
@@ -841,6 +845,10 @@ function Sub2apiImportForm({
               {editing ? "编辑接入" : "新增接入"}
             </button>
           </nav>
+          {routingSource && <RouteGroupSettings key={routingSource} source={routingSource}
+            sourceName={sources.data?.data.find(item => item.id === routingSource)?.name || routingSource}
+            site={{account:account.id,group:target.group_id,models:available}}
+            sources={sources.data?.data || []} onSource={setRoutingSource} close={() => setRoutingSource("")} />}
           <div className="compact-dialog-scroll route-import-body">
             {!showForm && imports.isPending && <LoadingIndicator className="route-import-loading" label="读取接入记录" />}
             {imports.error && (

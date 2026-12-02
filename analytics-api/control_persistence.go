@@ -32,12 +32,14 @@ type retainedChannel struct {
 	Models     []string        `json:"models"`
 }
 type retainedSnapshot struct {
+	Routing  json.RawMessage            `json:"routing,omitempty"`
 	Settings map[string]json.RawMessage `json:"channel_settings,omitempty"`
 	Version  int                        `json:"version"`
 	Rules    []retainedRule             `json:"rules"`
 	Channels []retainedChannel          `json:"temporary_channels"`
 }
 type retainedLive struct {
+	RoutingDigest     string            `json:"routing_digest"`
 	Bootstrap         *bootstrapReceipt `json:"bootstrap_restore,omitempty"`
 	DefinitionsDigest string            `json:"channel_definitions_digest"`
 	CustomDefinitions bool              `json:"channel_definitions"`
@@ -255,7 +257,7 @@ func (s *Service) captureControls(ctx context.Context, src controlSource, live r
 	}
 	definitions := map[string]json.RawMessage{}
 	snapshot := retainedSnapshot{Version: 1, Rules: append([]retainedRule{}, live.Rules...), Channels: []retainedChannel{}}
-	if live.SettingsSupported && (live.SettingsDigest != tokenHash("{}") || live.CustomDefinitions) {
+	if live.SettingsSupported && (live.SettingsDigest != tokenHash("{}") || live.CustomDefinitions || live.RoutingDigest != "") {
 		admin := src
 		if admin.ConfigKey != "" {
 			admin.Key = admin.ConfigKey
@@ -272,6 +274,22 @@ func (s *Service) captureControls(ctx context.Context, src controlSource, live r
 		}
 		if err = decodeMap(exported["channel_settings"], &snapshot.Settings); err != nil {
 			return err
+		}
+		if live.RoutingDigest != "" {
+			state := exported["routing"]
+			if state == nil || tokenHash(canonicalSettings(state)) != live.RoutingDigest {
+				return errors.New("路由分组备份版本不一致，保留原备份")
+			}
+			snapshot.Routing, err = json.Marshal(state)
+			if err != nil {
+				return err
+			}
+			snapshot.Version = 2
+		} else if old.Encrypted != "" && old.Target == controlTarget(src) {
+			prior, err := s.control.retainedSnapshot(old)
+			if err != nil || len(prior.Routing) > 0 {
+				return errors.New("来源未返回已保存的路由分组，保留原备份")
+			}
 		}
 		if len(snapshot.Settings) > 0 {
 			snapshot.Version = 2
@@ -335,6 +353,14 @@ func (s *Service) captureControls(ctx context.Context, src controlSource, live r
 	return e
 }
 func controlEquivalent(live retainedLive, saved retainedSnapshot) bool {
+	if len(saved.Routing) > 0 {
+		var routing any
+		if json.Unmarshal(saved.Routing, &routing) != nil || live.RoutingDigest != tokenHash(canonicalSettings(routing)) {
+			return false
+		}
+	} else if live.RoutingDigest != "" {
+		return false
+	}
 	if len(saved.Settings) > 0 {
 		if live.SettingsDigest != tokenHash(canonicalSettings(saved.Settings)) {
 			return false
@@ -352,6 +378,7 @@ func controlEquivalent(live retainedLive, saved retainedSnapshot) bool {
 		return false
 	}
 	saved.Settings = nil
+	saved.Routing = nil
 	saved.Version = 1
 
 	scrub := func(v retainedSnapshot) string {
@@ -445,7 +472,7 @@ func (s *Service) reconcileControls(ctx context.Context, src controlSource) (map
 		return raw, e
 	}
 	continuing := record.Restoring == live.Instance && record.RestoreRevision == live.Revision
-	if !continuing && (live.Bootstrap != nil || len(live.Rules) > 0 || len(live.Channels) > 0 || (live.SettingsDigest != "" && live.SettingsDigest != tokenHash("{}"))) {
+	if !continuing && (live.Bootstrap != nil || len(live.Rules) > 0 || len(live.Channels) > 0 || live.RoutingDigest != "" || (live.SettingsDigest != "" && live.SettingsDigest != tokenHash("{}"))) {
 		if e = s.control.verifyBootstrap(ctx, src, live); e != nil {
 			return nil, e
 		}
@@ -590,6 +617,13 @@ func (s *Service) controlPersistence(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "配置存储暂不可用", 503)
 			return
 		}
+		if before.Enabled && !*in.Enabled && before.Encrypted != "" {
+			saved, err := s.control.retainedSnapshot(before)
+			if err != nil || len(saved.Routing) > 0 {
+				http.Error(w, "已保存的路由分组或 Key 状态需要启动恢复，不能关闭。", 409)
+				return
+			}
+		}
 		// Enabling starts with current state, never revives a disabled old snapshot.
 		if before.Enabled != *in.Enabled {
 			_, err = s.control.db.ExecContext(r.Context(), `UPDATE console_control_snapshots SET enabled=$2,encrypted_snapshot='',instance_id='',revision='',restoring_instance='',restore_revision='',status=CASE WHEN $2 THEN 'pending' ELSE 'disabled' END,message='',rule_count=0,channel_count=0 WHERE source_id=$1`, src.ID, *in.Enabled)
@@ -697,6 +731,10 @@ func (s *Service) bootstrapControls(w http.ResponseWriter, r *http.Request) {
 	}
 	if saved.Version > 1 && r.Header.Get("X-Uni-Channel-Settings-Version") != "1" {
 		http.Error(w, "saved channel settings require a compatible gateway", 409)
+		return
+	}
+	if len(saved.Routing) > 0 && r.Header.Get("X-Uni-Route-Groups-Version") != "1" {
+		http.Error(w, "saved routing groups require a compatible gateway", 409)
 		return
 	}
 	if requiresUpstreamStreamMode([]byte(mustJSON(saved))) && r.Header.Get("X-Uni-Upstream-Stream-Mode") != "1" {

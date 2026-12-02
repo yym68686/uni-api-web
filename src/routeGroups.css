@@ -1,0 +1,58 @@
+.routing-dialog {
+  --dialog-width: 56rem;
+  height: min(46rem, calc(100dvh - 24px));
+}
+.routing-edit-dialog { --dialog-width: 42rem; }
+.routing-toolbar, .routing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+.routing-toolbar {
+  flex: none;
+  justify-content: space-between;
+  padding: 0 24px;
+}
+.routing-toolbar input {
+  width: min(9rem, 100%);
+  min-width: 0;
+  min-height: 34px;
+}
+.routing-toolbar [aria-pressed="true"] { border-color: var(--ink); }
+.routing-results { flex: 1; }
+.routing-row, .routing-order li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.routing-row-text { display: grid; gap: 3px; min-width: 0; }
+.routing-row-text small { color: var(--muted); }
+.routing-model {
+  text-align: left;
+  color: var(--ink);
+  background: none;
+  border: none;
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+.routing-model:not(:disabled) { text-decoration: underline; cursor: pointer; }
+.routing-order { padding: 0; margin: 0; min-width: 0; }
+.routing-add { align-self: end; justify-self: start; }
+.routing-notice, .routing-feedback {
+  box-sizing: border-box;
+  font-size: 12px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.routing-notice { flex: 0 0 3.5rem; padding: 6px 24px; }
+.routing-feedback { height: 3.75rem; padding-top: 8px; }
+.routing-feedback[role="alert"] { color: var(--danger, #b91c1c); }

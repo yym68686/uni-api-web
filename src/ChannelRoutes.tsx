@@ -42,6 +42,7 @@ import { ModelAliases, aliasMappings } from "./ModelAliases";
 import type { ModelAlias } from "./ModelAliases";
 import type { KeyInfo, ModelPrice } from "./types";
 import type { ChannelRoute } from "./channelRouteData";
+import { RouteGroupSettings } from "./RouteGroupSettings";
 import {
   ModelPositions,
   selectedModelPositions,
@@ -267,6 +268,7 @@ export function ConfiguredChannelDialog({
   const routes = useAllChannelRoutes(sources);
   const counts = managedRouteCount(group, sources, routes);
   const [adding, setAdding] = useState(!!initialAdd);
+  const [addingToGroup, setAddingToGroup] = useState(false);
   const modeChosen = useRef(!!initialAdd);
   useEffect(() => {
     if (!catalog && !modeChosen.current && counts && !counts.partial) {
@@ -774,6 +776,9 @@ export function ConfiguredChannelDialog({
             </Dialog.Close>
           </header>
           <nav className="route-mode-tabs" aria-label="渠道接入视图">
+            <button type="button" disabled={busy || !item.models.length} onClick={() => setAddingToGroup(true)}>
+              加入路由分组
+            </button>
             <button
               type="button"
               aria-pressed={!adding}
@@ -1088,6 +1093,8 @@ export function ConfiguredChannelDialog({
           onPointerDownOutside={e => { if (busy) e.preventDefault(); }}
         >
           {content}
+          {addingToGroup && <RouteGroupSettings source={item.source_id} sourceName={item.source_name}
+            channel={{name:item.provider,models:item.models}} close={() => setAddingToGroup(false)} />}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

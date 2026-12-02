@@ -2833,7 +2833,8 @@ nav > button.active > svg {
 @media(max-width:600px){.settings-key-toolbar{align-items:flex-start;gap:8px;flex-wrap:wrap}.settings-key-toolbar .button{margin-left:auto}.settings-key-row:has(.settings-copy-key){flex-wrap:wrap;justify-content:flex-end}.settings-key-row:has(.settings-copy-key) label{flex-basis:100%}.settings-key-row:has(.settings-copy-key) .settings-icon-button{height:32px;width:32px}}
 
 .compact-dialog.create-channel-dialog {--dialog-width:43rem;z-index:90;}
-.create-channel-dialog .compact-dialog-footer .create-channel-feedback {flex-basis:100%;max-height:18dvh;overflow:auto;margin:0;}
+.create-channel-dialog .compact-dialog-footer .create-channel-feedback {flex-basis:100%;height:2.5rem;overflow:auto;overflow-wrap:anywhere;margin:0;}
+.create-channel-dialog .create-routing-note {height:2.5rem;overflow:auto;overflow-wrap:anywhere;}
 .create-channel-body fieldset {display:grid;gap:12px;border:0;padding:0;margin:0;min-width:0;}
 .create-channel-body label {display:grid;align-content:start;gap:5px;font-size:12px;min-width:0;}
 .create-channel-body :is(input:not([type="checkbox"]), select, textarea) {width:100%;min-width:0;padding:7px 9px;border:1px solid var(--line);border-radius:6px;color:var(--ink);background:var(--bg);font:inherit;line-height:1.6;}

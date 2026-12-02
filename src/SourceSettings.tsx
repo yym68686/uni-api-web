@@ -8,6 +8,7 @@ import { Spinner } from "./ui";
 import { ChannelConfigurationDialog, GLOBAL_SETTINGS_SCOPE } from "./ChannelSettings";
 import { ControlPersistence } from "./ControlPersistence";
 import { ManagedConfiguration } from "./ManagedConfiguration";
+import { RouteGroupSettings } from "./RouteGroupSettings";
 import { FingerprintSettings } from "./FingerprintSettings";
 import { WorkbenchNotice, WorkbenchTabs } from "./Workbench";
 import { IntentMenu } from "./IntentMenu";
@@ -24,7 +25,7 @@ export interface ConsoleSource {
 function sourceHost(base: string) {
   try { return new URL(base).host; } catch { return base; }
 }
-type SourceAction = "global" | "retention" | "managed";
+type SourceAction = "global" | "retention" | "managed" | "routes";
 
 export function SourceSettings({
   sources,
@@ -56,7 +57,7 @@ export function SourceSettings({
     opener.current = document.activeElement as HTMLElement;
     setManagement({src, action});
   };
-  const setupTitles = {retention: "保留临时配置设置", managed: "完整配置托管"} as const;
+  const setupTitles = {retention: "保留临时配置设置", managed: "完整配置托管", routes: "调用 API Key 与路由分组"} as const;
   function edit(source: ConsoleSource | null) {
     opener.current = document.activeElement as HTMLElement;
     setEditing(source);
@@ -136,6 +137,7 @@ export function SourceSettings({
           </div>
           <IntentMenu label={`管理 ${src.name}`} context={src.name} items={[
             {label: "全局设置", run: () => manage(src, "global")},
+            {label: setupTitles.routes, run: () => manage(src, "routes")},
             {label: "配置托管", children: [
               {label: setupTitles.retention, run: () => manage(src, "retention")},
               {label: setupTitles.managed, run: () => manage(src, "managed")},
@@ -153,7 +155,10 @@ export function SourceSettings({
       {management?.action === "global" && <ChannelConfigurationDialog
         row={{provider: GLOBAL_SETTINGS_SCOPE, provider_name: "全局设置", source_id: management.src.id, source_name: management.src.name, model: ""}}
         open onOpenChange={next => { if (!next) setManagement(null); }} returnFocus={() => opener.current?.focus()} />}
-      {management && management.action !== "global" && <Dialog.Root open onOpenChange={next => { if (!next) setManagement(null); }}>
+      {management?.action === "routes" && <RouteGroupSettings key={management.src.id}
+        source={management.src.id} sourceName={management.src.name} close={() => setManagement(null)}
+        restoreFocus={() => opener.current?.focus()} />}
+      {management && management.action !== "global" && management.action !== "routes" && <Dialog.Root open onOpenChange={next => { if (!next) setManagement(null); }}>
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay" />
           <Dialog.Content className="connection-dialog compact-dialog" onCloseAutoFocus={event => { event.preventDefault(); opener.current?.focus(); }}>

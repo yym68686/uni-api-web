@@ -45,7 +45,14 @@ for (const [i, log] of logs.entries()) {
 let managementRows;
 const prices = models.map(model => ({model, input: 2.75, output: 12, cache_read: 0.25, cache_write: 2.75, cache_write_1h: 2.75, long_context_premium: false, sale_percent: 100, source: 'manual', verified: true}));
 const sortStatus = new Map();
-const scenarioModes = new Set(['success', 'failure', 'uncertain', 'long']);
+const scenarioModes = new Set(['success', 'failure', 'uncertain', 'long', 'partial']);
+const auditRouteOperations = new Map();
+function auditRouteView(sid) {
+  const model = models[0];
+  return {revision:'r1',writable:true,groups:[{id:'audit-default',name:model+'default',model,channels:[longName,'备用渠道'],disabled:[],legacy_key_id:'fixture-key'}],
+    keys:[{id:'fixture-key',name:'演示 Key',prefix:'demo-…1234',enabled:true,protected:false,models:{[model]:'audit-default'}}],
+    providers:{[longName]:[model],'备用渠道':[model]},last_operation:auditRouteOperations.get(sid)||''};
+}
 const longError = '模拟网关错误：' + '上游未确认配置，请人工核对。 audit-upstream-diagnostic-without-wrapping '.repeat(30);
 const delay = () => new Promise(resolve => setTimeout(resolve, 900));
 const authCookie = 'visual_audit_local=1';
@@ -74,11 +81,11 @@ const plugin = {
         res.setHeader('Set-Cookie', 'visual_audit_metrics='+mode+'; Path=/; SameSite=Strict');
         return json({mode});
       }
-      const mode = /(?:^|; *)visual_audit_mode=(success|failure|uncertain|long)(?:;|$)/.exec(req.headers.cookie || '')?.[1] ?? 'success';
+      const mode = /(?:^|; *)visual_audit_mode=(success|failure|uncertain|long|partial)(?:;|$)/.exec(req.headers.cookie || '')?.[1] ?? 'success';
       const fail = () => json({message:mode==='long'?longError:mode==='uncertain'?'模拟网关未回执，请核对原操作':'模拟配置版本冲突'},mode==='uncertain'?502:409);
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         // In-memory fixture only. All unlisted writes are denied.
-        if (!/^\/analytics\/v1\/(?:prices\/[^/]+|channel-management(?:\/checks)?|sources\/source-\d+\/(?:channel-sort|channel-checks|channel-settings(?:\/validate)?)|automations\/audit\/1\/(?:apply|review|rollback))$/.test(path))
+        if (!/^\/analytics\/v1\/(?:prices\/[^/]+|channel-management(?:\/checks)?|sources\/source-\d+\/(?:channel-sort|channel-checks|route-groups|channel-settings(?:\/validate)?)|automations\/audit\/1\/(?:apply|review|rollback))$/.test(path))
           return json({message:'该写操作未在本地审查夹具中实现'},409);
         let data;
         try {
@@ -91,6 +98,13 @@ const plugin = {
         } catch { return json({message:'无效的模拟请求'},400); }
         if (!data || typeof data !== 'object' || Array.isArray(data)) return json({message:'无效的模拟请求'},400);
         await delay();
+        if (path.endsWith('/route-groups')) {
+          if (data.action==='reconcile' && auditRouteOperations.get(sid)===data.operation_id) return json(auditRouteView(sid));
+          if (mode==='failure'||mode==='long') return fail();
+          auditRouteOperations.set(sid,data.operation_id);
+          if (mode==='uncertain') return fail();
+          return json({...auditRouteView(sid),persistence_pending:mode==='partial'});
+        }
         if (path.endsWith('/channel-sort')) {
           if (data.action==='prepare') return json({receipt:'fixture-sort-'+sid,revision:'r1',changes:(Array.isArray(data.models)?data.models:[]).filter(m=>Array.isArray(m?.providers)&&m.providers.length>1).map(m=>({api_key_id:'demo',key_position:1,model:m.model,before:[...m.providers].reverse(),after:m.providers,upstreams:{}}))});
           if (data.action==='status') return json({status:sortStatus.get(sid)||'pending',revision:'r1'});
@@ -129,6 +143,7 @@ const plugin = {
       if (path.endsWith('/prices')) return json({data:prices});
       if (path.endsWith('/channel-options')) return json({revision:'r1',keys:scope(keys).map(k=>({...k,key_id:'demo'})),channels:[]});
       if (path.endsWith('/channel-controls')) return json({revision:'r1',rules:[]});
+      if (path.endsWith('/route-groups')) return json(auditRouteView(sid));
       if (path.endsWith('/service-tier-routing')) {
         await delay();
         const provider = url.searchParams.get('provider');
