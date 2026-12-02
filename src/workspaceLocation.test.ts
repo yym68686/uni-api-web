@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { defaultFilters } from "./preferences";
-import { readWorkspace, requestLocation, workspaceHash } from "./workspaceLocation";
+import { readWorkspace, requestLocation, routeGroupLocation, workspaceHash } from "./workspaceLocation";
 
 it("round trips shareable workspace context without free-text diagnostic input or credentials", () => {
   const filters = {...defaultFilters, sourceId:"source-a", keyId:"source-a::opaque", model:"model-a", provider:"channel-a",
@@ -21,4 +21,9 @@ it("preserves the exact log scope and rejects malformed or future absolute windo
   expect(readWorkspace(hash,true)).toMatchObject({view:"requests",request:selected,logWindow:window,filters:{sort:"wait-desc",search:""}});
   expect(readWorkspace("#view=requests&from=1&to=2.5",true).logWindow).toBeNull();
   expect(readWorkspace(requestLocation(defaultFilters,null,{...window,to:Date.now()+600_000}),true).logWindow).toBeNull();
+});
+it("round-trips a selected routing source in account mode only", () => {
+  expect(readWorkspace(routeGroupLocation("east/+ backup"), true)).toMatchObject({view:"route-groups", groupSource:"east/+ backup"});
+  expect(readWorkspace(routeGroupLocation("east/+ backup"), false)).toMatchObject({view:undefined, groupSource:""});
+  expect(routeGroupLocation("")).toBe("#view=route-groups");
 });

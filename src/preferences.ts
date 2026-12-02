@@ -23,6 +23,7 @@ export type Filters = typeof defaultFilters;
 const views = [
   "sub2api",
   "routing",
+  "route-groups",
   "channels",
   "balances",
   "overview",
@@ -34,7 +35,7 @@ const views = [
 export type View = (typeof views)[number];
 const viewStorageKey = (base: string) => `uni-console-view:v1:${base}`;
 export const consoleView = (value: string | null, account: boolean) =>
-  views.find(view => view === value && (account || !["sub2api","routing","sources","automations"].includes(view)));
+  views.find(view => view === value && (account || !["sub2api","routing","route-groups","sources","automations"].includes(view)));
 
 export function loadView(base: string, account: boolean): View {
   try {

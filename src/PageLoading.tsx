@@ -33,6 +33,7 @@ export function TaskLoading() {
 const pageLabels: Record<View, string> = {
   overview: "统计指标",
   routing: "路由顺序",
+  "route-groups": "分组管理",
   channels: "渠道",
   balances: "余额",
   requests: "请求日志",

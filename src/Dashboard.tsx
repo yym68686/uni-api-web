@@ -145,11 +145,12 @@ import { ConsoleHeader, ConsoleLocator, ConsoleNavigation } from "./ConsoleChrom
 import { useCompactWorkbench, useWorkbenchTools, WorkbenchDisclosure, WorkbenchNotice, WorkbenchTabs } from "./Workbench";
 import { PageBoundary } from "./PageBoundary";
 import type { PriceDrafts } from "./PriceSettings";
-import { hasChannelScope, readWorkspace, requestLocation, validLogWindow, workspaceHash } from "./workspaceLocation";
+import { hasChannelScope, readWorkspace, requestLocation, routeGroupLocation, validLogWindow, workspaceHash } from "./workspaceLocation";
 import { useTheme } from "./theme";
 import { loadManagementModule } from "./workspaceModules";
 import "./dashboard.css";
 const SourceSettings = lazy(() => import("./SourceSettings").then(m => ({default:m.SourceSettings})));
+const RouteGroupManagement = lazy(() => import("./RouteGroupManagement").then(m => ({default:m.RouteGroupManagement})));
 const Sub2apiChecks = lazy(() => loadManagementModule().then(m => ({default:m.Sub2apiChecks})));
 const RequestLogsPage = lazy(() => import("./RequestLogs").then(m => ({default:m.RequestLogsPage})));
 const PriceSettings = lazy(() => import("./PriceSettings").then(m => ({default:m.PriceSettings})));
@@ -724,6 +725,7 @@ export default function Dashboard({
   const [view, setView] = useState<View>(() =>
     incoming.view || loadView(baseConnection.base, !!baseConnection.account),
   );
+  const [routeGroupSource, setRouteGroupSource] = useState(incoming.groupSource);
   const sortStorageScope = baseConnection.account ? JSON.stringify([baseConnection.base, baseConnection.session]) : baseConnection.base;
   const [sortPreferences, setSortPreferences] = useState(() => loadChannelSortPreferences(sortStorageScope, pageFilters.channels));
   const routeView = view === "routing";
@@ -1398,15 +1400,17 @@ export default function Dashboard({
       刷新数据
     </button>
   );
-  function selectView(next: View, scope?: Filters) {
+  function selectView(next: View, scope?: Filters, groupSource = routeGroupSource) {
     if (view !== next) {
-      history.pushState({workspaceOwner:preferenceScope}, "", workspaceHash(next, scope ?? (hasChannelScope(next) ? pageFilters[next] : undefined)));
+      history.pushState({workspaceOwner:preferenceScope}, "", next === "route-groups" ? routeGroupLocation(groupSource)
+        : workspaceHash(next, scope ?? (hasChannelScope(next) ? pageFilters[next] : undefined)));
       setDetailId(null);
       setLocatedChannel(null);
       setBalanceAudit(null);
       setShowTrend(false);
       focusWorkspace.current = true;
     }
+    if (next === "route-groups") setRouteGroupSource(groupSource);
     setView(next);
     setPage(0);
     setMenu(false);
@@ -1471,6 +1475,7 @@ export default function Dashboard({
       if (!next.view) return;
       const scope = next.view;
       setView(scope);
+      if (scope === "route-groups") setRouteGroupSource(next.groupSource);
       setDetailId(next.detail);
       setLocatedChannel(null);
       if (scope !== "channels" && scope !== "routing") setEditingRoutes(null);
@@ -1684,12 +1689,20 @@ export default function Dashboard({
               onPositionChange={setManagementPosition}
               onRouting={() => selectView("routing")}
             />
+          ) : baseConnection.account && view === "route-groups" ? (
+            <RouteGroupManagement catalog={sourceQuery} sourceID={routeGroupSource}
+              onSource={sourceID => {
+                history.replaceState({workspaceOwner:preferenceScope}, "", routeGroupLocation(sourceID));
+                setRouteGroupSource(sourceID);
+              }}
+              onSettings={() => selectView("sources")} />
           ) : baseConnection.account && view === "sources" ? (
             <SourceSettings
               sources={sourceList}
               loading={sourceQuery.isPending}
               readError={sourceQuery.error?.message}
               refreshAction={refreshButton}
+              onManageGroups={sourceID => selectView("route-groups", undefined, sourceID)}
               onSaved={() => {
                 queryClient.removeQueries({ queryKey: ["channel-import-keys"] });
                 queryClient.removeQueries({ queryKey: ["sub-import-options"] });

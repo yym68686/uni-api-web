@@ -45,28 +45,77 @@ try {
   const click=(selector,text)=>until(()=>run(`(() => {const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find(x => (x.getAttribute('aria-label') || x.textContent.trim()) === ${JSON.stringify(text)} && !x.disabled); if (!el) return false; el.click(); return true;})()`),text);
   const bounds=()=>run(`(() => {
     const box = e => Array.from(['x','y','width','height'], k => Math.round(e.getBoundingClientRect()[k] * 10)/10);
-    const root=document.documentElement, dlg=document.querySelector('.routing-dialog');
-    return {toolbar:box(dlg.querySelector('.routing-toolbar')),row:box(dlg.querySelector('.routing-row')),
-      overflow:root.scrollWidth-root.clientWidth, panels:[...document.querySelectorAll('.routing-dialog,.routing-edit-dialog,.routing-results,.routing-feedback')].map(x=>x.scrollWidth-x.clientWidth)};
+    const root=document.documentElement, dlg=document.querySelector('.routing-workspace');
+    return {toolbar:box(dlg.querySelector('.routing-toolbar')),row:box(dlg.querySelector('.routing-row')),scroll:window.scrollY,
+      overflow:root.scrollWidth-root.clientWidth, panels:[...document.querySelectorAll('.routing-management,.routing-workspace,.routing-edit-dialog,.routing-inspect-dialog,.routing-results,.routing-scroll,.routing-feedback,.routing-notice,.routing-read-error')].map(x=>x.scrollWidth-x.clientWidth)};
   })()`);
   const same=(before,after,label)=>{
-    assert.deepEqual(after.toolbar,before.toolbar,label+' toolbar moved');
+    assert.deepEqual(after.toolbar,before.toolbar,label+' toolbar moved (document scroll '+before.scroll+' → '+after.scroll+')');
     assert.deepEqual(after.row,before.row,label+' route row moved');
     assert.ok(after.overflow<=1 && after.panels.every(n=>n<=1),label+' horizontal overflow: '+JSON.stringify(after));
   };
   await command('Page.navigate',{url:origin+'/_audit/session'});
   await until(()=>run(`document.cookie.includes('visual_audit_local=1')`), 'fixture session');
-  for (const width of [1280,375]) {
+  for (const width of [1280,375,320]) {
     await command('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false});
     for (const mode of ['success','long','partial','uncertain']) {
       await command('Network.setCookie',{name:'visual_audit_mode',value:mode,url:origin});
-      await command('Page.navigate',{url:origin+'/?layout='+width+'-'+mode+'#view=sources'});
-      await click('button','管理 华东 A');
-      await click('[role=menuitem]','调用 API Key 与路由分组');
-      await click('.routing-toolbar button','路由分组');
+      if (mode==='success') {
+        await command('Page.navigate',{url:origin+'/?layout='+width+'-'+mode+'#view=sources'});
+        await click('button','管理 华东 A');
+        await click('[role=menuitem]','调用 API Key 管理');
+        await until(()=>run(`document.querySelectorAll('.routing-model-table tbody tr').length === 35`),'default key model table');
+        const keyBounds=await bounds();
+        const switcher=`(() => {const el=document.querySelector('.routing-key-select select');el.value='alternate';el.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`;
+        if (width>640) await until(()=>run(`(() => {const el=document.querySelectorAll('.routing-key-option')[1];if(!el)return false;el.click();return true;})()`),'pick alternate Key');
+        else await run(switcher);
+        await until(()=>run(`document.querySelectorAll('.routing-model-table tbody tr').length === 1`),'alternate key model table');
+        assert.ok((await bounds()).panels.every(n=>n<=1),'key view overflow at '+width);
+        if (width>640) await run(`document.querySelectorAll('.routing-key-option')[0].click()`);
+        else await run(switcher.replace("'alternate'","'fixture-key'"));
+        await until(()=>run(`document.querySelectorAll('.routing-model-table tbody tr').length === 35`),'restore default key');
+        await click('.routing-scroll button','查看分组 claude-fable-5-2default（claude-fable-5-2）');
+        await until(()=>run(`document.querySelector('.routing-inspect-order')?.children.length===2`),'read-only group detail');
+        same(keyBounds,await bounds(),`${width} group inspection`);
+        await click('.routing-inspect-dialog button','完成');
+        await command('Network.setCookie',{name:'visual_audit_mode',value:'read-error',url:origin});
+        await click('.routing-toolbar button','刷新配置');
+        same(keyBounds,await bounds(),`${width} refresh pending`);
+        await click('.routing-notice button','配置读取失败 · 查看详情');
+        await until(()=>run(`document.querySelector('.routing-read-error')?.textContent.length>500`),'long refresh error');
+        same(keyBounds,await bounds(),`${width} refresh failure`);
+        await click('.routing-inspect-dialog button','关闭详情');
+        await command('Network.setCookie',{name:'visual_audit_mode',value:'success',url:origin});
+        await click('.routing-toolbar button','刷新配置');
+        await until(()=>run(`document.querySelector('.routing-notice')?.textContent.includes('在线配置')`),'refresh recovery');
+        same(keyBounds,await bounds(),`${width} refresh recovery`);
+        await click('.routing-toolbar button','前往分组管理');
+        await until(()=>run(`location.hash === '#view=route-groups&source=source-1' && !!document.querySelector('.routing-page-directory .routing-row')`),'same-source page shortcut');
+        const change=(selector,value)=>run(`(() => {const el=document.querySelector(${JSON.stringify(selector)});el.value=${JSON.stringify(value)};el.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);
+        await change('.routing-page-heading select','source-2');
+        await until(()=>run(`location.hash.endsWith('source-2') && [...document.querySelectorAll('.routing-group-name')].some(x=>x.textContent==='备用来源分组')`),'source B, distinct directory');
+        await change('.routing-group-filters select','gemini-4-hydrogen');
+        await until(()=>run(`document.querySelectorAll('.routing-page-directory .routing-row').length === 1`),'model filter for source B');
+        await change('.routing-page-heading select','source-1');
+        await until(()=>run(`document.querySelectorAll('.routing-page-directory .routing-row').length === 36`),'source filter resets model');
+      } else {
+        await command('Page.navigate',{url:origin+'/?layout='+width+'-'+mode+'#view=route-groups&source=source-1'});
+      }
       await until(()=>run(`document.querySelector('.routing-row')?.textContent.includes('default')`),'old route');
       await pause(150);
       const before=await bounds();
+      if (mode==='success') {
+        await command('Network.setCookie',{name:'visual_audit_mode',value:'read-error',url:origin});
+        await click('.routing-toolbar button','刷新配置');
+        await click('.routing-notice button','配置读取失败 · 查看详情');
+        await until(()=>run(`document.querySelector('.routing-read-error')?.textContent.length>500`),'long group refresh error');
+        same(before,await bounds(),`${width} groups refresh failure`);
+        await click('.routing-inspect-dialog button','关闭详情');
+        await command('Network.setCookie',{name:'visual_audit_mode',value:'success',url:origin});
+        await click('.routing-toolbar button','刷新配置');
+        await until(()=>run(`document.querySelector('.routing-notice')?.textContent.includes('在线配置')`),'groups refresh recovery');
+        same(before,await bounds(),`${width} groups refresh recovery`);
+      }
       await click('.routing-row button','编辑渠道顺序');
       await pause(150);
       same(before,await bounds(),`${width}/${mode} initial`);

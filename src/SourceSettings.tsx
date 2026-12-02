@@ -31,12 +31,14 @@ export function SourceSettings({
   sources,
   onSaved,
   refreshAction,
+  onManageGroups,
   loading = false,
   readError,
 }: {
   sources: ConsoleSource[];
   onSaved: () => void;
   refreshAction?: ReactNode;
+  onManageGroups?: (sourceID: string) => void;
   loading?: boolean;
   readError?: string;
 }) {
@@ -57,7 +59,7 @@ export function SourceSettings({
     opener.current = document.activeElement as HTMLElement;
     setManagement({src, action});
   };
-  const setupTitles = {retention: "保留临时配置设置", managed: "完整配置托管", routes: "调用 API Key 与路由分组"} as const;
+  const setupTitles = {retention: "保留临时配置设置", managed: "完整配置托管", routes: "调用 API Key 管理"} as const;
   function edit(source: ConsoleSource | null) {
     opener.current = document.activeElement as HTMLElement;
     setEditing(source);
@@ -157,6 +159,10 @@ export function SourceSettings({
         open onOpenChange={next => { if (!next) setManagement(null); }} returnFocus={() => opener.current?.focus()} />}
       {management?.action === "routes" && <RouteGroupSettings key={management.src.id}
         source={management.src.id} sourceName={management.src.name} close={() => setManagement(null)}
+        onManageGroups={onManageGroups && (() => {
+          setManagement(null);
+          onManageGroups(management.src.id);
+        })}
         restoreFocus={() => opener.current?.focus()} />}
       {management && management.action !== "global" && management.action !== "routes" && <Dialog.Root open onOpenChange={next => { if (!next) setManagement(null); }}>
         <Dialog.Portal>

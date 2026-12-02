@@ -22,10 +22,17 @@ export function readWorkspace(hash: string, account: boolean) {
   const from = Number(params.get("from")), to = Number(params.get("to"));
   const id = params.get("request")?.slice(0, 512);
   return { view, filters,
+    groupSource: view === "route-groups" ? params.get("source")?.slice(0, 512) || "" : "",
     detail: view === "channels" || view === "routing" || view === "balances" ? params.get("channel")?.slice(0, 1400) || null : null,
     request: view === "requests" && id ? {id, source:params.get("source")?.slice(0,512) || "", instance:params.get("instance")?.slice(0,512)} : null,
     logWindow: view === "requests" && validLogWindow(from,to) ? {from,to} : null,
   };
+}
+
+export function routeGroupLocation(sourceID: string) {
+  const params = new URLSearchParams({view:"route-groups"});
+  if (sourceID) params.set("source", sourceID);
+  return "#" + params;
 }
 
 export function workspaceHash(view: View, filters?: Filters, detail?: string | null) {

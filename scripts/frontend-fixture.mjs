@@ -45,13 +45,16 @@ for (const [i, log] of logs.entries()) {
 let managementRows;
 const prices = models.map(model => ({model, input: 2.75, output: 12, cache_read: 0.25, cache_write: 2.75, cache_write_1h: 2.75, long_context_premium: false, sale_percent: 100, source: 'manual', verified: true}));
 const sortStatus = new Map();
-const scenarioModes = new Set(['success', 'failure', 'uncertain', 'long', 'partial']);
+const scenarioModes = new Set(['success', 'failure', 'uncertain', 'long', 'partial', 'read-error']);
 const auditRouteOperations = new Map();
 function auditRouteView(sid) {
-  const model = models[0];
-  return {revision:'r1',writable:true,groups:[{id:'audit-default',name:model+'default',model,channels:[longName,'备用渠道'],disabled:[],legacy_key_id:'fixture-key'}],
-    keys:[{id:'fixture-key',name:'演示 Key',prefix:'demo-…1234',enabled:true,protected:false,models:{[model]:'audit-default'}}],
-    providers:{[longName]:[model],'备用渠道':[model]},last_operation:auditRouteOperations.get(sid)||''};
+  const routeModels = [...models, 'model-with-an-unbroken-identifier-'.repeat(4), ...Array.from({length:30},(_,i)=>`model-fixture-${i}`)];
+  return {revision:'r1',writable:true,
+    groups:[...routeModels.map((model,i)=>({id:`audit-default-${i}`,name:model+'default',model,channels:[longName,'备用渠道'],disabled:[],legacy_key_id:'fixture-key'})),
+      {id:'custom-experiment',name:sid==='source-2' ? '备用来源分组' : '实验分组',model:models[0],channels:['备用渠道'],disabled:[]}],
+    keys:[{id:'fixture-key',name:'演示 Key',prefix:'demo-…1234',enabled:true,protected:true,models:Object.fromEntries(routeModels.map((model,i)=>[model,`audit-default-${i}`]))},
+      {id:'alternate',name:'实验 Key',prefix:'demo-…5678',enabled:false,protected:false,models:{[models[0]]:'custom-experiment'}}],
+    providers:{[longName]:routeModels,'备用渠道':routeModels},last_operation:auditRouteOperations.get(sid)||''};
 }
 const longError = '模拟网关错误：' + '上游未确认配置，请人工核对。 audit-upstream-diagnostic-without-wrapping '.repeat(30);
 const delay = () => new Promise(resolve => setTimeout(resolve, 900));
@@ -81,7 +84,7 @@ const plugin = {
         res.setHeader('Set-Cookie', 'visual_audit_metrics='+mode+'; Path=/; SameSite=Strict');
         return json({mode});
       }
-      const mode = /(?:^|; *)visual_audit_mode=(success|failure|uncertain|long|partial)(?:;|$)/.exec(req.headers.cookie || '')?.[1] ?? 'success';
+      const mode = /(?:^|; *)visual_audit_mode=(success|failure|uncertain|long|partial|read-error)(?:;|$)/.exec(req.headers.cookie || '')?.[1] ?? 'success';
       const fail = () => json({message:mode==='long'?longError:mode==='uncertain'?'模拟网关未回执，请核对原操作':'模拟配置版本冲突'},mode==='uncertain'?502:409);
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         // In-memory fixture only. All unlisted writes are denied.
@@ -143,7 +146,10 @@ const plugin = {
       if (path.endsWith('/prices')) return json({data:prices});
       if (path.endsWith('/channel-options')) return json({revision:'r1',keys:scope(keys).map(k=>({...k,key_id:'demo'})),channels:[]});
       if (path.endsWith('/channel-controls')) return json({revision:'r1',rules:[]});
-      if (path.endsWith('/route-groups')) return json(auditRouteView(sid));
+      if (path.endsWith('/route-groups')) {
+        await delay();
+        return mode==='read-error' ? json({message:longError},502) : json(auditRouteView(sid));
+      }
       if (path.endsWith('/service-tier-routing')) {
         await delay();
         const provider = url.searchParams.get('provider');
