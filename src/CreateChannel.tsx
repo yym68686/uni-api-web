@@ -16,7 +16,7 @@ import type { ModelAlias } from "./ModelAliases";
 import { Spinner } from "./ui";
 import { automaticChannelDocument } from "./channelProtocol";
 import { CompactDialogHeader } from "./CompactDialog";
-import { routeGroupsPath, type RouteGroups } from "./RouteGroupSettings";
+import { routeGroupsPath, type RouteGroups } from "./routeGroupData";
 
 type Document = Record<string, unknown>;
 interface Schema {

@@ -9,6 +9,50 @@ import { emptyStats } from "./analytics";
 import { defaultFilters, saveFilters } from "./preferences";
 import { readWorkspace, workspaceHash } from "./workspaceLocation";
 import { clearOverviewProfitSnapshots } from "./overviewProfitSnapshot";
+import { observationGroupID } from "./routeGroupData";
+
+it("selects a source-qualified routing group without a second model or Key filter", async () => {
+  const model = "gpt-a";
+  const sources = ["east","west"].map(id => ({id,name:id,has_storage:true}));
+  const rows = sources.flatMap(({id:source_id}) => ["first","middle","last"].map(provider => ({
+    source_id,model,provider,upstream_model:model,eligible:true,reason:"eligible",endpoint:"all",stream:null,stats:emptyStats(),
+  })));
+  const reads:URL[] = [];
+  vi.stubGlobal("fetch",vi.fn(async (input:string) => {
+    const url = new URL(input,location.origin);
+    const source = url.pathname.split("/sources/")[1]?.split("/")[0];
+    if (url.pathname.endsWith("/auth/me")) return Response.json({enabled:true,authenticated:true,username:"group-admin"});
+    if (url.pathname.endsWith("/sources")) return Response.json({data:sources});
+    if (url.pathname.endsWith("/route-groups")) return Response.json({revision:"r1",writable:true,keys:[],providers:{},groups:[{
+      id:"same",name:"精选",model,channels:source === "east" ? ["last","first"] : ["middle"],disabled:["first"],
+    }]});
+    if (url.pathname.endsWith("/channel-metrics") || url.pathname.endsWith("/model-channels") || url.pathname.endsWith("/analytics")) {
+      reads.push(url);
+      const scope = url.searchParams.get("source_id") || source;
+      return Response.json({data:rows.filter(row => !scope || scope === "all" || row.source_id === scope),total:emptyStats(),from:100,to:200,coverage:"full"});
+    }
+    return Response.json({data:[],can_inspect_all:true});
+  }));
+  history.replaceState(null,"","#view=channels");
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const app = render(<QueryClientProvider client={client}><MotionConfig reducedMotion="always"><LazyMotion features={domAnimation}><Tooltip.Provider><App /></Tooltip.Provider></LazyMotion></MotionConfig></QueryClientProvider>);
+  const user = userEvent.setup();
+  await screen.findByRole("heading",{name:"渠道观测"});
+  await user.click(document.querySelector<HTMLElement>(".channel-filter-disclosure > summary")!);
+  const selector = await screen.findByRole("combobox",{name:"分组筛选"});
+  expect(screen.queryByLabelText("模型筛选")).toBeNull();
+  expect(screen.queryByLabelText("API key 筛选")).toBeNull();
+  const labels = () => within(screen.getByRole("region",{name:"渠道观测表"})).getAllByRole("button",{name:/^查看 .* 详情$/}).map(node => node.getAttribute("aria-label"));
+  await user.selectOptions(selector,observationGroupID("east","same"));
+  await waitFor(() => expect(labels()).toEqual(["查看 last gpt-a 详情","查看 first gpt-a 详情"]));
+  expect(reads.some(url => url.pathname.endsWith("/analytics") && url.searchParams.get("source_id") === "east" && url.searchParams.get("model") === model && !url.searchParams.get("api_key_id"))).toBe(true);
+  expect(readWorkspace(location.hash,true).filters?.routeGroup).toBe(observationGroupID("east","same"));
+  await user.selectOptions(selector,observationGroupID("west","same"));
+  await waitFor(() => expect(labels()).toEqual(["查看 middle gpt-a 详情"]));
+  await user.selectOptions(selector,"");
+  await waitFor(() => expect(labels()).toHaveLength(6));
+  app.unmount(); client.clear();
+});
 
 it("recovers channel names and balances on refresh even if only billing rates remain unavailable", async () => {
   localStorage.setItem("uni-console:channel-columns:v1", JSON.stringify(["success", "balance"]));

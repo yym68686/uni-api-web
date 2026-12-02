@@ -47,14 +47,23 @@ const prices = models.map(model => ({model, input: 2.75, output: 12, cache_read:
 const sortStatus = new Map();
 const scenarioModes = new Set(['success', 'failure', 'uncertain', 'long', 'partial', 'read-error']);
 const auditRouteOperations = new Map();
-function auditRouteView(sid) {
+const auditRouteChanges = new Map();
+function auditRouteView(sid, scope) {
   const routeModels = [...models, 'model-with-an-unbroken-identifier-'.repeat(4), ...Array.from({length:30},(_,i)=>`model-fixture-${i}`)];
-  return {revision:'r1',writable:true,
+  const result = {revision:'r1',writable:true,
     groups:[...routeModels.map((model,i)=>({id:`audit-default-${i}`,name:model+'default',model,channels:[longName,'备用渠道'],disabled:[],legacy_key_id:'fixture-key'})),
       {id:'custom-experiment',name:sid==='source-2' ? '备用来源分组' : '实验分组',model:models[0],channels:['备用渠道'],disabled:[]}],
     keys:[{id:'fixture-key',name:'演示 Key',prefix:'demo-…1234',enabled:true,protected:true,models:Object.fromEntries(routeModels.map((model,i)=>[model,`audit-default-${i}`]))},
       {id:'alternate',name:'实验 Key',prefix:'demo-…5678',enabled:false,protected:false,models:{[models[0]]:'custom-experiment'}}],
-    providers:{[longName]:routeModels,'备用渠道':routeModels},last_operation:auditRouteOperations.get(sid)||''};
+    providers:{[longName]:routeModels,'备用渠道':routeModels},last_operation:auditRouteOperations.get(scope)||''};
+  for (const change of auditRouteChanges.get(scope) || []) {
+    const key = result.keys.find(key => key.id===change.id);
+    const group = result.groups.find(group => group.id===change.id);
+    if (change.action==='assign' && key) key.models[change.model] = change.group;
+    if (change.action==='key_status' && key) key.enabled = change.enabled;
+    if (change.action==='rename_group' && group) group.name = change.name;
+  }
+  return result;
 }
 const longError = '模拟网关错误：' + '上游未确认配置，请人工核对。 audit-upstream-diagnostic-without-wrapping '.repeat(30);
 const delay = () => new Promise(resolve => setTimeout(resolve, 900));
@@ -85,6 +94,7 @@ const plugin = {
         return json({mode});
       }
       const mode = /(?:^|; *)visual_audit_mode=(success|failure|uncertain|long|partial|read-error)(?:;|$)/.exec(req.headers.cookie || '')?.[1] ?? 'success';
+      const routeScope = sid+':'+(/(?:^|; *)visual_audit_route_scope=([a-z0-9-]+)(?:;|$)/.exec(req.headers.cookie || '')?.[1] || '');
       const fail = () => json({message:mode==='long'?longError:mode==='uncertain'?'模拟网关未回执，请核对原操作':'模拟配置版本冲突'},mode==='uncertain'?502:409);
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         // In-memory fixture only. All unlisted writes are denied.
@@ -102,11 +112,12 @@ const plugin = {
         if (!data || typeof data !== 'object' || Array.isArray(data)) return json({message:'无效的模拟请求'},400);
         await delay();
         if (path.endsWith('/route-groups')) {
-          if (data.action==='reconcile' && auditRouteOperations.get(sid)===data.operation_id) return json(auditRouteView(sid));
+          if (data.action==='reconcile' && auditRouteOperations.get(routeScope)===data.operation_id) return json(auditRouteView(sid, routeScope));
           if (mode==='failure'||mode==='long') return fail();
-          auditRouteOperations.set(sid,data.operation_id);
+          auditRouteOperations.set(routeScope,data.operation_id);
+          auditRouteChanges.set(routeScope,[...(auditRouteChanges.get(routeScope) || []),data]);
           if (mode==='uncertain') return fail();
-          return json({...auditRouteView(sid),persistence_pending:mode==='partial'});
+          return json({...auditRouteView(sid, routeScope),persistence_pending:mode==='partial'});
         }
         if (path.endsWith('/channel-sort')) {
           if (data.action==='prepare') return json({receipt:'fixture-sort-'+sid,revision:'r1',changes:(Array.isArray(data.models)?data.models:[]).filter(m=>Array.isArray(m?.providers)&&m.providers.length>1).map(m=>({api_key_id:'demo',key_position:1,model:m.model,before:[...m.providers].reverse(),after:m.providers,upstreams:{}}))});
@@ -148,7 +159,7 @@ const plugin = {
       if (path.endsWith('/channel-controls')) return json({revision:'r1',rules:[]});
       if (path.endsWith('/route-groups')) {
         await delay();
-        return mode==='read-error' ? json({message:longError},502) : json(auditRouteView(sid));
+        return mode==='read-error' ? json({message:longError},502) : json(auditRouteView(sid, routeScope));
       }
       if (path.endsWith('/service-tier-routing')) {
         await delay();

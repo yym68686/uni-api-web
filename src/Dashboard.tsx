@@ -147,10 +147,12 @@ import { PageBoundary } from "./PageBoundary";
 import type { PriceDrafts } from "./PriceSettings";
 import { hasChannelScope, isRoutingWorkspace, readWorkspace, requestLocation, routingWorkspaceLocation, validLogWindow, workspaceHash } from "./workspaceLocation";
 import { useTheme } from "./theme";
+import { observationGroupID, routeGroupsOptions, scopedGroupChannels } from "./routeGroupData";
 import { loadManagementModule } from "./workspaceModules";
 import "./dashboard.css";
 const SourceSettings = lazy(() => import("./SourceSettings").then(m => ({default:m.SourceSettings})));
 const RouteGroupManagement = lazy(() => import("./RouteGroupManagement").then(m => ({default:m.RouteGroupManagement})));
+const RouteGroupEditor = lazy(() => import("./RouteGroupSettings").then(m => ({default:m.RouteGroupSettings})));
 const Sub2apiChecks = lazy(() => loadManagementModule().then(m => ({default:m.Sub2apiChecks})));
 const RequestLogsPage = lazy(() => import("./RequestLogs").then(m => ({default:m.RequestLogsPage})));
 const PriceSettings = lazy(() => import("./PriceSettings").then(m => ({default:m.PriceSettings})));
@@ -755,19 +757,48 @@ export default function Dashboard({
   const checks = withSubQuality(rawChecks, imported.data?.data || [], subQuality.data?.data || []);
   const { siteFor } = useChannelSites(baseConnection, imported.data?.data || [], needsChannelData);
   const selectedSourceId = filters.sourceId;
+  const observationGroup = view === "channels" && baseConnection.account ? filters.routeGroup : "";
+  const groupSources = view === "channels" && baseConnection.account
+    ? sourceList.filter(source => !selectedSourceId || source.id === selectedSourceId) : [];
+  const groupDirectories = useQueries({queries:groupSources.map(source => ({...routeGroupsOptions(source.id),staleTime:20_000}))});
+  const groupedSources = groupSources.flatMap((source, index) => {
+    const directory = groupDirectories[index].data;
+    return directory ? [{source,directory,groups:[...directory.groups].sort((a,b) => a.model.localeCompare(b.model) || a.name.localeCompare(b.name))}] : [];
+  });
+  const groupChoices = groupedSources.map(({source,directory,groups}) => {
+    const keyLabels = new Map(directory.keys.map(key => [key.id, key.name]));
+    const names = new Map<string, number>();
+    const label = (name: string, model: string) => name === `${model}default` ? name : `${name} · ${model}`;
+    for (const group of groups) {
+      const name = label(group.name, group.model);
+      names.set(name,(names.get(name) || 0) + 1);
+    }
+    const options = groups.map(group => {
+      const name = label(group.name, group.model);
+      const owner = group.legacy_key_id && keyLabels.get(group.legacy_key_id);
+      return {source,directory,group,id:observationGroupID(source.id,group.id), label:(names.get(name) || 0) > 1 ? `${name} · ${owner || group.id.slice(-8)}` : name};
+    });
+    return {source,options};
+  });
+  const selectedGroup = observationGroup ? groupChoices.flatMap(({options}) => options).find(item => item.id === observationGroup) : undefined;
+  const groupFilterEnabled = !!observationGroup || groupedSources.length > 0;
+  const groupScopePending = !!observationGroup && !selectedGroup && (sourceQuery.isPending || groupDirectories.some(query => query.isPending));
+  const groupEditorButton = useRef<HTMLElement | null>(null);
+  const [editingGroup,setEditingGroup] = useState("");
+  const selectedConnectionSource = selectedGroup?.source.id || selectedSourceId;
   const connection = useMemo(
     () => ({
       ...baseConnection,
-      sourceId: selectedSourceId || undefined,
+      sourceId: selectedConnectionSource || undefined,
       session: baseConnection.account
-        ? baseConnection.session + ":" + (selectedSourceId || "all")
+        ? baseConnection.session + ":" + (selectedConnectionSource || "all")
         : baseConnection.session,
     }),
-    [baseConnection, selectedSourceId],
+    [baseConnection, selectedConnectionSource],
   );
   const {
     keyId,
-    model,
+    model: savedModel,
     provider,
     window,
     balanceFilter,
@@ -779,11 +810,12 @@ export default function Dashboard({
     endpoint,
     stream,
   } = filters;
+  const model = selectedGroup?.group.model || savedModel;
   const [page, setPage] = useState(0),
     [editingRoutes, setEditingRoutes] = useState<"channels" | "routing" | null>(null);
   const [filterTab, setFilterTab] = useState("conditions");
-  const adjustingChannels = channelView && editingRoutes === view;
-  const canEditRoutes = channelView && !!baseConnection.account;
+  const adjustingChannels = channelView && editingRoutes === view && !observationGroup;
+  const canEditRoutes = channelView && !!baseConnection.account && !observationGroup;
   const previewingSort = channelView && sortPreview?.scope === channelScope;
   const routeHelpId = useId();
   useEffect(() => setSortPreview(null), [channelScope, view]);
@@ -800,7 +832,7 @@ export default function Dashboard({
   const activeFilters = (Object.keys(defaultFilters) as (keyof Filters)[]).filter(
     (key) =>
       ((view === "channels" && key === "provider") ||
-        (channelView && ["keyId", "sourceId", "model", "window", "search", "balanceFilter", "statusFilter", "failureReason", "endpoint", "stream", "sort", "sortRules"].includes(key)) ||
+        (channelView && ["keyId", "sourceId", "model", "routeGroup", "window", "search", "balanceFilter", "statusFilter", "failureReason", "endpoint", "stream", "sort", "sortRules"].includes(key)) ||
         (view === "balances" && ["keyId", "sourceId", "model", "window", "search", "balanceTopN", "balanceThreshold"].includes(key))) &&
       !["sort", "sortRules", "window"].includes(key) && filters[key] !== defaultFilters[key],
   );
@@ -824,9 +856,10 @@ export default function Dashboard({
   const showSpendColumn = visibleColumns.includes("actual") || visibleColumns.includes("profit");
   const qualityColumns = visibleColumns.includes("quality") || visibleColumns.includes("fingerprint");
   const { observeHeading, level: toolsLevel } = useWorkbenchTools();
-  const inlineModel = !routeView && toolsLevel >= 1;
-  const inlineKey = !routeView && toolsLevel >= 2;
-  const inlineRoute = canEditRoutes && toolsLevel >= (routeView ? 1 : 3);
+  const inlineModel = !groupFilterEnabled && !routeView && toolsLevel >= 1;
+  const inlineKey = !groupFilterEnabled && !routeView && toolsLevel >= 2;
+  const inlineGroup = groupFilterEnabled && toolsLevel >= 1;
+  const inlineRoute = (canEditRoutes || groupFilterEnabled) && toolsLevel >= (routeView ? 1 : 3);
   const [balanceView, setBalanceView] = useState("channels");
   const [balanceDetails, setBalanceDetails] = useState(false);
   const [locatedChannel, setLocatedChannel] = useState<Channel | null>(null);
@@ -1005,7 +1038,7 @@ export default function Dashboard({
       ...(endpoint === "all" ? [] : [endpoint]),
     ]),
   ].sort();
-  const modelRemoved = !!model && !!catalog.data && !models.includes(model);
+  const modelRemoved = !observationGroup && !!model && !!catalog.data && !models.includes(model);
   const sourceRemoved =
     !!selectedSourceId &&
     !!sourceQuery.data &&
@@ -1014,6 +1047,7 @@ export default function Dashboard({
   const error =
     sourceQuery.error?.message ||
     (sourceRemoved ? "所选来源已移除，请重新选择。" : "") ||
+    (observationGroup && !selectedGroup && !groupScopePending ? "所选分组无法读取或已移除，请重新选择。" : "") ||
     (keyRemoved
       ? "所选 API key 已移除，请重新选择。"
       : modelRemoved && !(view === "channels" && provider)
@@ -1023,12 +1057,12 @@ export default function Dashboard({
           catalog.error?.message);
   const rows = useMemo(
     () =>
-      (keyRemoved || modelRemoved || sourceRemoved || (error && !catalog.data))
+      (keyRemoved || modelRemoved || sourceRemoved || (observationGroup && !selectedGroup) || (error && !catalog.data))
         ? []
-        : catalogMetrics(catalog.data, metrics.data)
-            .filter((row) => !model || row.model === model)
-            .map((row) => channelBilling(row, imported.data)),
-    [catalog.data, metrics.data, model, error, imported.data, keyRemoved, modelRemoved, sourceRemoved],
+        : (selectedGroup ? scopedGroupChannels(catalogMetrics(catalog.data,metrics.data), selectedGroup.source.id, selectedGroup.group)
+          : catalogMetrics(catalog.data, metrics.data).filter(row => !model || row.model === model))
+          .map(row => channelBilling(row, imported.data)),
+    [catalog.data, metrics.data, model, error, imported.data, keyRemoved, modelRemoved, sourceRemoved, observationGroup, selectedGroup],
   );
   const controls = useChannelControls({
     connection: baseConnection,
@@ -1089,7 +1123,7 @@ export default function Dashboard({
   const balanceCatalog = balanceRanks?.providers || [...new Set(candidateRows.map(providerId))];
   const pageBounds = (n: number) => Math.min(page,Math.max(0,Math.ceil(n/25)-1))*25;
   const actualRange = useMemo(() => actualCostRange(window), [window]);
-  const auditScope = JSON.stringify([view, preferenceScope, selectedSourceId, keyId, model, exactProvider, window, endpoint, stream, search, statusFilter, failureReason, balanceFilter, balanceTopN, balanceThreshold, actualRange.startDate, actualRange.endDate]);
+  const auditScope = JSON.stringify([view, preferenceScope, selectedConnectionSource, observationGroup, keyId, model, exactProvider, window, endpoint, stream, search, statusFilter, failureReason, balanceFilter, balanceTopN, balanceThreshold, actualRange.startDate, actualRange.endDate]);
   const [balanceAudit, setBalanceAudit] = useState<{ scope: string; targets: string[] } | null>(null);
   const activeAudit = balanceAudit?.scope === auditScope ? balanceAudit : null;
   useEffect(() => setBalanceAudit(previous => previous?.scope === auditScope ? previous : null), [auditScope]);
@@ -1176,14 +1210,14 @@ export default function Dashboard({
     if (balanceIsLow(query.data)) lowCount++;
   }
   const unknownBalances = Math.max(0,balanceCatalog.length - knownBalances);
-  const channelDataComplete = !!catalog.data && !!metrics.data && !!liveMetrics.data && !!keyRequestStats.data &&
+  const channelDataComplete = !groupScopePending && !!catalog.data && !!metrics.data && !!liveMetrics.data && !!keyRequestStats.data &&
     (!baseConnection.account || (!!queryClient.getQueryData(["channel-checks", baseConnection.session]) && !!subQuality.data && !!imported.data && !!sourceQuery.data));
   const filtered = channelView && balanceFilter ? candidateRows.filter(row => {
     const result = balanceMap.get(providerId(row));
     return balanceIsLow(result?.data);
   }) : candidateRows;
   const firstSource = filtered[0]?.source_id || filtered[0]?.source_name;
-  const showObservationSources = channelView && !selectedSourceId &&
+  const showObservationSources = channelView && !selectedConnectionSource &&
     filtered.some(row => (row.source_id || row.source_name) !== firstSource);
   const firstProviders = useMemo(() => {
     const index = (items: Channel[]) => {
@@ -1213,7 +1247,7 @@ export default function Dashboard({
       ...row, source_name: row.source_name || names.get(row.source_id || ""),
     }, imported.data));
   }, [view, metrics.data, imported.data, sourceRemoved, keyRemoved, sourceQuery.data]);
-  const billing = useScopedChannelSpendResult({ rows: view === "overview" ? overviewRows : filtered, session: connection.session, sourceId: selectedSourceId, keyId, model, endpoint: effectiveEndpoint, stream: effectiveStream, from: metrics.data?.from, to: metrics.data?.to, snapshot: metrics.data, snapshotError: metrics.isError, snapshotUpdatedAt: metrics.dataUpdatedAt, refresh, auto, paused: metrics.isFetching, overview: view === "overview", enabled: (view === "overview" || view === "balances" && balanceView === "channels" && balanceDetails || channelView && showSpendColumn) && !!baseConnection.account });
+  const billing = useScopedChannelSpendResult({ rows: view === "overview" ? overviewRows : filtered, session: connection.session, sourceId: selectedConnectionSource, keyId, model, endpoint: effectiveEndpoint, stream: effectiveStream, from: metrics.data?.from, to: metrics.data?.to, snapshot: metrics.data, snapshotError: metrics.isError, snapshotUpdatedAt: metrics.dataUpdatedAt, refresh, auto, paused: metrics.isFetching, overview: view === "overview", enabled: (view === "overview" || view === "balances" && balanceView === "channels" && balanceDetails || channelView && showSpendColumn) && !!baseConnection.account });
   const channelSpend = billing.byRow;
   const balanceFinance = useMemo(() => {
     const result = new Map<
@@ -1316,7 +1350,7 @@ export default function Dashboard({
     );
   const detail = focusedBalance || null;
   // A background poll for the same filter does not remove its usable data.
-  const loadingScope = !metrics.data || !catalog.data || (!baseConnection.account && !keys.data);
+  const loadingScope = groupScopePending || !metrics.data || !catalog.data || (!baseConnection.account && !keys.data);
   const fetching = metrics.isFetching || catalog.isFetching || keys.isFetching;
   const routePage = new Map(adjustingChannels && !previewingSort ? pageRows.map(row => [rowId(row), row]) : []);
   const routeDrag = useChannelRouteDrag(JSON.stringify([adjustingChannels, previewingSort, auditScope, currentPage]), routePage,
@@ -1325,8 +1359,12 @@ export default function Dashboard({
     setPage(0);
     setPageFilters((current) => ({
       ...current,
-      [filterScope]: { ...current[filterScope], ...(name === "sourceId" && current[filterScope].sourceId !== value ? {provider:""} : {}), [name]: value },
+      [filterScope]: { ...current[filterScope], ...(name === "sourceId" && current[filterScope].sourceId !== value ? {provider:"",routeGroup:""} : {}), [name]: value },
     }));
+  }
+  function setObservationGroup(value: string) {
+    setPage(0);
+    setPageFilters(current => ({...current,channels:{...current.channels,routeGroup:value,model:"",keyId:"",provider:""}}));
   }
   function reload() {
     if (
@@ -1363,6 +1401,7 @@ export default function Dashboard({
       void queryClient.invalidateQueries({ queryKey: ["channel-controls"] });
       void queryClient.invalidateQueries({ queryKey: ["control-catalog"] });
     }
+    if (view === "channels" && baseConnection.account) void queryClient.invalidateQueries({queryKey:["route-groups"]});
     if (baseConnection.account && channelView) { void checks.refetch(); void subQuality.refetch(); }
     if (baseConnection.account && balanceEnabled) void imported.refetch({ cancelRefetch: false });
     void keys.refetch();
@@ -1420,7 +1459,7 @@ export default function Dashboard({
     setMenu(false);
   }
   function openRelatedLogs(nextModel?: string, failed = false, target?: Channel) {
-    const sourceId = target?.source_id || selectedSourceId;
+    const sourceId = target?.source_id || selectedConnectionSource;
     const carryKey = sourceId === selectedSourceId || !selectedSourceId && (!keyId.includes("::") || keyId.split("::")[0] === sourceId);
     const scope = {...defaultFilters, model:nextModel || model, sourceId, keyId:carryKey ? keyId : "", window, endpoint, stream,
       statusFilter:failed ? "failed" : ""};
@@ -1560,6 +1599,13 @@ export default function Dashboard({
       setEditingRoutes(view);
       requestAnimationFrame(() => mainRef.current?.querySelector<HTMLElement>(".route-editor-actions button:not(:disabled)")?.focus({preventScroll: true}));
     }}><SlidersHorizontal size={14} aria-hidden="true" />调整顺序</button>;
+  const groupRouteButton = selectedGroup && <button className="button small route-edit-trigger" type="button"
+    disabled={!selectedGroup.directory.writable || routingSort.busy || controls.pending || controls.drafts.size > 0}
+    onClick={event => {
+      groupEditorButton.current = event.currentTarget;
+      setEditingGroup(selectedGroup.id);
+    }}><SlidersHorizontal size={14} aria-hidden="true" />调整顺序</button>;
+  const activeRouteButton = observationGroup ? groupRouteButton : routeButton;
   const finishRouteEdit = () => {
     controls.discardAll();
     setEditingRoutes(null);
@@ -1608,6 +1654,18 @@ export default function Dashboard({
       {models.map(name => <option key={name}>{name}</option>)}
     </select>
     <ChevronDown size={13} aria-hidden="true" />
+  </label>;
+  const retainedScope = !observationGroup && !!(savedModel || keyId);
+  const observationGroupFilter = <label className="select-field model-select observation-group-select">
+    <Layers3 size={15} aria-hidden="true" />
+    <select aria-label="分组筛选" value={observationGroup || (retainedScope ? "current" : "")} onChange={event => setObservationGroup(event.target.value)}>
+      <option value="">全部分组</option>
+      {retainedScope && <option value="current" disabled>当前范围 · {savedModel || "全部模型"}{keyId ? ` · Key ${keys.data?.data.find(key => key.key_id === keyId)?.position || "（已选）"}` : ""}</option>}
+      {observationGroup && !selectedGroup && <option value={observationGroup} disabled>{groupScopePending ? "正在读取所选分组…" : "所选分组不可用"}</option>}
+      {groupChoices.map(({source,options}) => <optgroup key={source.id} label={source.name}>
+        {options.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+      </optgroup>)}
+    </select><ChevronDown size={13} aria-hidden="true" />
   </label>;
   const routeScopeLabel = (source: string, rawKey: string, target: string) => {
     const key = keys.data?.data.find(item => item.key_id === rawKey || item.key_id === `${source}::${rawKey}`);
@@ -1792,14 +1850,15 @@ export default function Dashboard({
                   <span className="observation-notice-slot">
                     <WorkbenchNotice urgent={!!routeIssues || !!error && rows.length > 0 || balanceBindingUnavailable} messages={[...observationMessages, routeIssues]} />
                   </span>
-                  {channelView && <span className="sr-only" aria-label="排序">{previewingSort ? "排序预览 · 未应用到路由" : keyId ? "按当前 API key 的请求顺序" : sortRules.length ? "按自定义规则" : "按渠道配置顺序"}</span>}
+                  {channelView && <span className="sr-only" aria-label="排序">{previewingSort ? "排序预览 · 未应用到路由" : selectedGroup ? "按所选分组的渠道顺序" : keyId ? "按当前 API key 的请求顺序" : sortRules.length ? "按自定义规则" : "按渠道配置顺序"}</span>}
                 </div>
                 <div className="workbench-tools">
                   {routeView && <button type="button" className="button small ghost" onClick={() => selectView("sub2api")}><ChevronLeft size={14} />渠道管理</button>}
                   <div className="workbench-time-slot">{adjustingChannels && !inlineRoute ? routeActions : timeFilter}</div>
                   {inlineModel && modelFilter}
                   {inlineKey && apiKeyFilter}
-                  {inlineRoute && <div className="route-edit-slot">{adjustingChannels ? routeActions : routeButton}</div>}
+                  {inlineGroup && observationGroupFilter}
+                  {inlineRoute && <div className="route-edit-slot">{adjustingChannels ? routeActions : activeRouteButton}</div>}
                   {view === "balances" && <WorkbenchDisclosure label="检查余额" icon={<Wallet size={14} aria-hidden="true" />}>
                     <button type="button" className="button small" disabled={!activeAudit && (!balanceCatalog.length || search !== deferredSearch)} onClick={event => {
                       if (activeAudit) setBalanceAudit(null);
@@ -1855,8 +1914,10 @@ export default function Dashboard({
                     <ChevronDown size={13} />
                   </span></label>
                 )}
-                {!inlineKey && <div className="channel-filter-field"><span>API key</span>{apiKeyFilter}</div>}
-                {!inlineModel && <div className="channel-filter-field"><span>模型</span>{modelFilter}</div>}
+                {groupFilterEnabled ? !inlineGroup && <div className="channel-filter-field"><span>分组</span>{observationGroupFilter}</div> : <>
+                  {!inlineKey && <div className="channel-filter-field"><span>API key</span>{apiKeyFilter}</div>}
+                  {!inlineModel && <div className="channel-filter-field"><span>模型</span>{modelFilter}</div>}
+                </>}
                 {view === "balances" && (
                   <>
                     <label className="channel-filter-field">优先级<span className="select-field">
@@ -2038,7 +2099,8 @@ export default function Dashboard({
                   <div className="channel-filter-toolbox">
                   {canEditRoutes && routingSort.pending && <button className="button small" title="恢复上一次应用前的路由顺序" disabled={routingSort.busy || hasRouteDrafts || controls.pending} onClick={()=>void routingSort.undo()}>撤回排序</button>}
                   {canEditRoutes && routingSort.error && <WorkbenchNotice label="排序操作失败" messages={[routingSort.error]} />}
-                  {canEditRoutes && !inlineRoute && !adjustingChannels && routeButton}
+                  {(canEditRoutes || selectedGroup) && !inlineRoute && !adjustingChannels && activeRouteButton}
+                  {selectedGroup && <p className="routing-muted">分组决定显示的渠道及顺序；统计仍汇总该来源和模型下这些渠道的流量。</p>}
                   {adjustingChannels && !previewingSort && !routingSort.busy && <ChannelControlReset controls={controls} sources={sourceList} keys={keys.data?.data || []} />}
                   {adjustingChannels && hasRouteDrafts && <button type="button" className="button small"
                     aria-label="放弃全部临时修改" disabled={controls.draftsPending} onClick={controls.discardAll}>放弃草稿</button>}
@@ -2088,6 +2150,9 @@ export default function Dashboard({
                   </WorkbenchDisclosure>
                 </div>
               </div>
+              {selectedGroup && editingGroup === selectedGroup.id && <Suspense fallback={null}><RouteGroupEditor key={selectedGroup.id}
+                source={selectedGroup.source.id} sourceName={selectedGroup.source.name} editGroup={selectedGroup.group}
+                close={() => setEditingGroup("")} restoreFocus={() => groupEditorButton.current?.focus({preventScroll:true})} /></Suspense>}
               {exactProvider && <div className="observation-provider-scope">
                 <button type="button" className="button small" aria-label="清除渠道筛选"
                   title={[providerLabel, model].filter(Boolean).join(" · ")} onClick={() => setFilter("provider", "")}>
@@ -2140,7 +2205,7 @@ export default function Dashboard({
                     重新读取
                   </button>
                 </div>
-              ) : catalog.isPending || metrics.isPending || (historyInitializing && !metrics.data) ? (
+              ) : groupScopePending || catalog.isPending || metrics.isPending || (historyInitializing && !metrics.data) ? (
                 <TableLoading kind={channelView ? "channels" : "balances"} />
               ) : total === 0 ? (
                 pendingBalances && (channelView ? balanceFilter : balanceThreshold)

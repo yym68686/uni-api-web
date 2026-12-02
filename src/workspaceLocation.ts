@@ -7,7 +7,7 @@ const shared: (keyof Filters)[] = [
   "endpoint", "stream", "balanceFilter", "balanceTopN", "balanceThreshold",
 ];
 const fields = (view: View) => view === "requests" ? [...shared, "sort" as const]
-  : view === "channels" ? [...shared, "provider" as const] : shared;
+  : view === "channels" ? [...shared, "provider" as const, "routeGroup" as const] : shared;
 export const hasChannelScope = (view: View): view is "channels" | "routing" | "balances" | "overview" =>
   view === "channels" || view === "routing" || view === "balances" || view === "overview";
 

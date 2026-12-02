@@ -19,6 +19,7 @@ async function until(probe, label) {
   throw new Error(`Timed out: ${label}`);
 }
 try {
+  const runScope = Date.now().toString(36);
   const target = await until(async () => (await (await fetch('http://127.0.0.1:43972/json/list')).json()).find(tab=>tab.type==='page'), 'Chrome');
   socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve,reject)=>{ socket.onopen=resolve; socket.onerror=reject; });
@@ -42,11 +43,16 @@ try {
     if(value.exceptionDetails) throw new Error(value.exceptionDetails.exception?.description || value.exceptionDetails.text);
     return value.result.value;
   };
-  const click=(selector,text)=>until(()=>run(`(() => {const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find(x => (x.getAttribute('aria-label') || x.textContent.trim()) === ${JSON.stringify(text)} && !x.disabled); if (!el) return false; el.click(); return true;})()`),text);
-  const change=(selector,value)=>run(`(() => {const el=document.querySelector(${JSON.stringify(selector)});el.value=${JSON.stringify(value)};el.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);
+  const click=(selector,text)=>until(()=>run(`(() => {const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find(x => (x.getAttribute('aria-label') || x.textContent.trim()) === ${JSON.stringify(text)} && !x.disabled); if (!el) return false; el.focus({preventScroll:true}); el.click(); return true;})()`),text);
+  const change=(selector,value)=>run(`(() => {
+    const el=document.querySelector(${JSON.stringify(selector)});
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,${JSON.stringify(value)});
+    el.dispatchEvent(new Event(el instanceof HTMLInputElement ? 'input' : 'change',{bubbles:true}));
+    return true;
+  })()`);
   const bounds=()=>run(`(() => {
     const box = e => Array.from(['x','y','width','height'], k => Math.round(e.getBoundingClientRect()[k] * 10)/10);
-    const root=document.documentElement, dlg=document.querySelector('.routing-workspace');
+    const root=document.documentElement, dlg=document.querySelector('.routing-flat-page');
     return {toolbar:box(dlg.querySelector('.routing-toolbar')),row:box(dlg.querySelector('.routing-row')),scroll:window.scrollY,
       overflow:root.scrollWidth-root.clientWidth, panels:[...document.querySelectorAll('.routing-management,.routing-workspace,.routing-edit-dialog,.routing-inspect-dialog,.routing-results,.routing-scroll,.routing-feedback,.routing-notice,.routing-read-error')].map(x=>x.scrollWidth-x.clientWidth)};
   })()`);
@@ -76,27 +82,39 @@ try {
     await command('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false});
     for (const mode of ['success','long','partial','uncertain']) {
       await command('Network.setCookie',{name:'visual_audit_mode',value:mode,url:origin});
+      await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-${width}-${mode}`,url:origin});
       await command('Page.navigate',{url:origin+'/?key-layout='+width+'-'+mode+(mode==='success'?'#view=sources':'#view=api-keys&source=source-1')});
       if(mode==='success') {
         await click('button','管理 华东 A');
         await click('[role=menuitem]','API Key 管理');
         await until(()=>run(`location.hash === '#view=api-keys&source=source-1'`),'same-source Settings shortcut');
       }
-      await until(()=>run(`document.querySelectorAll('.routing-model-table tbody tr').length === 35`),'default key model table');
-      const keyPick=async id=>{
-        if(width>640) await click('.routing-key-option',id==='alternate'?'实验 Keydemo-…5678已停用1 个模型':'演示 Keydemo-…1234已启用35 个模型');
-        else await change('.routing-key-select select',id);
-        await until(()=>run(`document.querySelectorAll('.routing-model-table tbody tr').length === ${id==='alternate'?1:35}`),'selected Key table');
-      };
+      await until(()=>run(`document.querySelectorAll('.routing-keys-table tbody tr').length === 2`),'flat Key table');
       if (mode==='success') {
         const keyBounds=await bounds();
-        await keyPick('alternate');
-        assert.ok((await bounds()).panels.every(n=>n<=1),'key view overflow at '+width);
-        await keyPick('fixture-key');
+        await click('.routing-keys-table button','编辑 实验 Key');
+        await until(()=>run(`document.querySelectorAll('.routing-model-table tbody tr').length === 1`),'alternate Key model table');
+        same(keyBounds,await bounds(),`${width} alternate Key editor`);
+        await click('.routing-key-editor button','完成');
+        await click('.routing-keys-table button','编辑 演示 Key');
+        await until(()=>run(`document.querySelectorAll('.routing-model-table tbody tr').length === 35`),'default Key model table');
+        await click('.routing-key-editor button','更换 gpt-6.2-astra 的分组');
+        await until(()=>run(`document.querySelectorAll('[role=dialog]').length === 1 && !!document.querySelector('.routing-key-editor fieldset select')`),'model assignment stays in the same dialog');
+        await change('.routing-key-editor fieldset select','custom-experiment');
+        await until(()=>run(`!document.querySelector('.routing-key-editor button[type=submit]').disabled`),'assignment ready');
+        same(keyBounds,await bounds(),`${width} model assignment`);
+        await click('.routing-key-editor button','返回模型列表');
+        await until(()=>run(`document.activeElement.getAttribute('aria-label') === '更换 gpt-6.2-astra 的分组'`),'restored model edit focus');
+        await click('.routing-key-editor button','更换 gpt-6.2-astra 的分组');
+        await change('.routing-key-editor fieldset select','custom-experiment');
+        await click('.routing-key-editor button','确认保存');
+        await until(()=>run(`!!document.querySelector('.routing-model-table [aria-label="查看分组 实验分组（gpt-6.2-astra）"]') && document.querySelector('.routing-key-editor-receipt')?.textContent.includes('已保存并核对')`),'assignment displayed in the same editor');
+        same(keyBounds,await bounds(),`${width} model assignment saved`);
         await click('.routing-scroll button','查看分组 claude-fable-5-2default（claude-fable-5-2）');
         await until(()=>run(`document.querySelector('.routing-inspect-order')?.children.length===2`),'read-only group detail');
         same(keyBounds,await bounds(),`${width} group inspection`);
         await click('.routing-inspect-dialog button','完成');
+        await click('.routing-key-editor button','完成');
         await command('Network.setCookie',{name:'visual_audit_mode',value:'read-error',url:origin});
         await click('.routing-toolbar button','刷新配置');
         same(keyBounds,await bounds(),`${width} refresh pending`);
@@ -109,19 +127,19 @@ try {
         await until(()=>run(`document.querySelector('.routing-notice')?.textContent.includes('在线配置')`),'refresh recovery');
         same(keyBounds,await bounds(),`${width} refresh recovery`);
       }
-      await keyPick('alternate');
       const keyBefore=await bounds();
-      await click('.routing-detail-header button','恢复启用');
+      await click('.routing-keys-table button','恢复启用');
       same(keyBefore,await bounds(),`${width}/${mode} Key dialog`);
       await receipt(keyBefore,width,mode);
       if (mode==='success') {
-        await click('.routing-toolbar button','查看此 Key 的分组');
+        await click('.routing-keys-table button','编辑 实验 Key');
+        await click('.routing-key-editor button','查看此 Key 的分组');
         await until(()=>run(`location.hash === '#view=route-groups&source=source-1&key=alternate' && document.querySelectorAll('.routing-group-name').length === 1 && document.querySelector('.routing-group-name').textContent === '实验分组'`),'same-source and Key-filtered shortcut');
-        await change('.routing-page-heading select','source-2');
+        await change('.routing-source-filter select','source-2');
         await until(()=>run(`location.hash.endsWith('source-2') && [...document.querySelectorAll('.routing-group-name')].some(x=>x.textContent==='备用来源分组')`),'source B, distinct directory');
-        await change('.routing-group-filters select','gemini-4-hydrogen');
+        await change('.routing-group-filters select[aria-label="按对外模型筛选"]','gemini-4-hydrogen');
         await until(()=>run(`document.querySelectorAll('.routing-page-directory .routing-row').length === 1`),'model filter for source B');
-        await change('.routing-page-heading select','source-1');
+        await change('.routing-source-filter select','source-1');
         await until(()=>run(`document.querySelectorAll('.routing-page-directory .routing-row').length === 36`),'source filter resets model');
       } else {
         await command('Page.navigate',{url:origin+'/?layout='+width+'-'+mode+'#view=route-groups&source=source-1'});
@@ -141,10 +159,16 @@ try {
         await until(()=>run(`document.querySelector('.routing-notice')?.textContent.includes('在线配置')`),'groups refresh recovery');
         same(before,await bounds(),`${width} groups refresh recovery`);
       }
-      await click('.routing-row button','编辑渠道顺序');
-      await pause(150);
+      await click('.routing-row:first-child button','重命名');
+      await until(()=>run(`!!document.querySelector('.routing-edit-dialog fieldset input')`),'rename field');
+      await change('.routing-edit-dialog fieldset input',`区域分组 ${width}-${mode}`);
+      await until(()=>run(`!document.querySelector('.routing-edit-dialog button[type=submit]').disabled`),'rename ready');
       same(before,await bounds(),`${width}/${mode} initial`);
       await receipt(before,width,mode);
+      if (mode !== 'long') {
+        const updatedName = JSON.stringify(`区域分组 ${width}-${mode}`);
+        await until(()=>run(`document.querySelector('.routing-group-name')?.textContent === ${updatedName}`),'renamed group displayed');
+      }
       console.log(`PASS ${width}px ${mode}`);
     }
   }

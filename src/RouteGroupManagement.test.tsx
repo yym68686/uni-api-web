@@ -19,10 +19,10 @@ const forSource = (channel:string): RouteGroups => ({
 });
 afterEach(() => vi.unstubAllGlobals());
 
-function mount(read:(source:string)=>Promise<Response> | Response, sourceID = "", mode: "groups" | "keys" = "groups", initialKey = "") {
-  const request = vi.fn((url:string) => {
+function mount(read:(source:string, init?:RequestInit)=>Promise<Response> | Response, sourceID = "", mode: "groups" | "keys" = "groups", initialKey = "") {
+  const request = vi.fn((url:string, init?:RequestInit) => {
     if (url.endsWith("/v1/sources")) return Promise.resolve(Response.json({data:sources}));
-    return Promise.resolve(read(url.split("/").at(-2) || ""));
+    return Promise.resolve(read(url.split("/").at(-2) || "", init));
   });
   vi.stubGlobal("fetch",request);
   const client = new QueryClient();
@@ -82,17 +82,52 @@ it("intersects source, model and Key filters, keeping disabled Keys and shared g
   expect(screen.queryByRole("button",{name:"model-adefault"})).toBeNull();
 });
 
-it("opens the dedicated Key page for the selected source and sends its chosen Key to the group page", async () => {
+it("puts all filters outside the table and sends a metadata-only rename for an inherited group", async () => {
+  let routing = forSource("渠道");
+  routing.groups[0].legacy_key_id = "routine";
+  const {request} = mount((_source, init) => {
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      routing = {...routing,revision:"r2",last_operation:body.operation_id,groups:routing.groups.map(group =>
+        group.id === body.id ? {...group,name:body.name} : group)};
+    }
+    return Response.json(routing);
+  });
+  const row = (await screen.findByRole("button",{name:"model-adefault"})).closest("tr")!;
+  const toolbar = row.closest("section")!.querySelector(".routing-toolbar")!;
+  expect(within(toolbar as HTMLElement).getAllByRole("combobox")).toHaveLength(3);
+  expect(within(toolbar as HTMLElement).getByRole("searchbox")).toBeVisible();
+  expect(screen.queryByRole("heading",{name:"分组管理"})).toBeNull();
+  const actions = within(row.lastElementChild as HTMLElement);
+  expect(actions.getAllByRole("button").map(button => button.textContent)).toEqual(["重命名","删除"]);
+  expect(actions.getByRole("button",{name:"删除"})).toBeDisabled();
+  fireEvent.click(actions.getByRole("button",{name:"重命名"}));
+  const dialog = within(screen.getByRole("dialog",{name:"重命名分组"}));
+  expect(dialog.queryByRole("combobox")).toBeNull();
+  fireEvent.change(dialog.getByRole("textbox",{name:"分组名称"}),{target:{value:"新的默认组名称"}});
+  fireEvent.click(dialog.getByRole("button",{name:"确认保存"}));
+  expect(await screen.findByRole("button",{name:"新的默认组名称"})).toBeVisible();
+  const write = request.mock.calls.find(([,init]) => init?.method === "POST");
+  expect(JSON.parse(String(write?.[1]?.body))).toEqual({action:"rename_group",revision:"r1",operation_id:expect.any(String),id:"g",model:"model-a",name:"新的默认组名称"});
+  expect(routing.keys[0].models).toEqual({"model-a":"g"});
+  expect(routing.groups[0].channels).toEqual(["渠道"]);
+});
+
+it("opens the dedicated Key list for the selected source and sends its chosen Key to the group page", async () => {
   const {jump} = mount(source => Response.json({...forSource("渠道"),keys:[
     {id:source,name:`${source} · Key`,prefix:"demo",enabled:true,protected:false,models:{}},
   ]}), "west", "keys");
-  expect(await screen.findByRole("heading",{name:"west · Key"})).toBeVisible();
+  expect(await screen.findByRole("rowheader",{name:/west · Key/})).toBeVisible();
+  expect(screen.queryByRole("heading",{name:"API Key 管理"})).toBeNull();
   expect(screen.queryByRole("button",{name:"创建分组"})).toBeNull();
-  fireEvent.click(screen.getByRole("button",{name:"查看此 Key 的分组"}));
+  fireEvent.click(screen.getByRole("button",{name:"编辑 west · Key"}));
+  const edit = within(screen.getByRole("dialog",{name:"编辑 API Key"}));
+  fireEvent.click(edit.getByRole("button",{name:"查看此 Key 的分组"}));
   expect(jump).toHaveBeenCalledWith("west","west");
+  fireEvent.click(edit.getByRole("button",{name:"完成"}));
   fireEvent.change(screen.getByRole("combobox",{name:"来源"}),{target:{value:"east"}});
-  expect(await screen.findByRole("heading",{name:"east · Key"})).toBeVisible();
-  expect(screen.queryByRole("heading",{name:"west · Key"})).toBeNull();
+  expect(await screen.findByRole("rowheader",{name:/east · Key/})).toBeVisible();
+  expect(screen.queryByRole("rowheader",{name:/west · Key/})).toBeNull();
 });
 
 it("keeps a source-scoped read failure separate and does not allow editing it", async () => {

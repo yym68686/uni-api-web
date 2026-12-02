@@ -4,6 +4,7 @@ export const defaultFilters = {
   keyId: "",
   sourceId: "",
   model: "",
+  routeGroup: "",
   provider: "",
   window: "15m",
   balanceFilter: "",
@@ -73,6 +74,7 @@ export function validateFilters(value: unknown): Filters {
     keyId: field("keyId"),
     sourceId: field("sourceId"),
     model: field("model"),
+    routeGroup: field("routeGroup"),
     provider: field("provider"),
     window: field(
       "window",
