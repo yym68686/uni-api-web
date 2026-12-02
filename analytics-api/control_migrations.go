@@ -169,6 +169,9 @@ var siteTierGroupEvidenceSQL string
 //go:embed migrations/0043_business_billing_rates.sql
 var businessBillingRatesSQL string
 
+//go:embed migrations/0044_site_probe_tuning.sql
+var siteProbeTuningSQL string
+
 var managementRevisionTables = []string{"console_sub_models", "console_management_model_signal", "console_sub_usage", "console_management_receipt_signal", "console_management_revision_state"}
 
 type controlMigration struct {
@@ -223,6 +226,7 @@ func controlMigrations() []controlMigration {
 		{"0041_management_tier_signals", managementTierSignalsSQL, []string{"console_management_model_signal", "console_sub_models"}},
 		{"0042_site_tier_group_evidence", siteTierGroupEvidenceSQL, []string{"console_sub_targets"}},
 		{"0043_business_billing_rates", businessBillingRatesSQL, []string{"console_sub_accounts", "console_sub_business_rates"}},
+		{"0044_site_probe_tuning", siteProbeTuningSQL, []string{"console_site_detection_limits"}},
 	}
 }
 

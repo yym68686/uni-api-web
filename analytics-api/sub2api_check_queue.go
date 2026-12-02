@@ -48,8 +48,7 @@ func (s *Service) subEnqueueCheck(ctx context.Context, tx *sql.Tx, target subSel
 	return 202, nil
 }
 
-// Promote one kind at a time into the existing account worker. Its two-worker
-// limit, probe semantics, lease fencing and crash behavior remain unchanged.
+// Promote one kind at a time into the existing account worker.
 func (s *Service) subPromoteAccountChecks(ctx context.Context, tx *sql.Tx, id string) error {
 	var kind string
 	err := tx.QueryRowContext(ctx, `SELECT kind FROM console_sub_check_queue WHERE account_id=$1 ORDER BY created_at,kind,group_id,model LIMIT 1`, id).Scan(&kind)

@@ -758,8 +758,8 @@ func (s *Service) subClaimJob(ctx context.Context) (subJob, error) {
 		return job, err
 	}
 	err := s.control.db.QueryRowContext(ctx, `UPDATE console_sub_accounts SET state='running',job_id=CASE WHEN job_kind='sync' THEN $2||$1 ELSE $1 END,
- sync_run_id=CASE WHEN state='queued' AND job_kind='sync' THEN $1 WHEN state='running' THEN sync_run_id ELSE '' END,
- sync_phase=CASE WHEN state='queued' AND job_kind='sync' THEN 'discovering' WHEN state='running' THEN sync_phase ELSE '' END,
+ sync_run_id=CASE WHEN state='queued' AND job_kind IN ('sync','check') THEN $1 WHEN state='running' THEN sync_run_id ELSE '' END,
+ sync_phase=CASE WHEN state='queued' AND job_kind='sync' THEN 'discovering' WHEN job_kind='check' THEN '' WHEN state='running' THEN sync_phase ELSE '' END,
  sync_retry_at=NULL,sync_resume_at=NULL,
  sync_pause_count=CASE WHEN state='running' THEN sync_pause_count ELSE 0 END,
  sync_key_pause_count=CASE WHEN state='running' THEN sync_key_pause_count ELSE 0 END,
@@ -769,8 +769,8 @@ func (s *Service) subClaimJob(ctx context.Context) (subJob, error) {
  lease_until=CASE WHEN job_kind<>'sync' THEN clock_timestamp()+$3*interval '1 second' END,
  sync_lease_until=CASE WHEN job_kind='sync' THEN clock_timestamp()+$3*interval '1 second' END
  WHERE id=(SELECT id FROM console_sub_accounts WHERE state='queued' OR
-   (state='running' AND job_kind='sync' AND lease_until IS NULL AND sync_lease_until IS NULL AND
-    (job_id='' AND sync_resume_at<=now() OR sync_retry_at<=now()))
+   (state='running' AND lease_until IS NULL AND sync_lease_until IS NULL AND
+    (job_kind IN ('sync','check') AND job_id='' AND sync_resume_at<=now() OR job_kind='sync' AND sync_retry_at<=now()))
    ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
  RETURNING id,base,job_kind,encrypted_auth,COALESCE(sync_models,'null'::jsonb),job_id,sync_run_id,sync_phase,sync_phase NOT IN ('','discovering')`,
 		randomID(), subSyncLeasePrefix, int(subJobLeaseDuration/time.Second)).Scan(&job.id, &job.base, &job.kind, &job.encrypted, &job.syncModels, &job.token, &job.run, &job.phase, &job.paused)
@@ -792,9 +792,8 @@ func (s *Service) subWorkOne(ctx context.Context) bool {
 
 func (s *Service) subRunJob(parent context.Context, claimed subJob) {
 	maxRuntime := 30 * time.Minute
-	if claimed.kind == "sync" {
-		// A large selected plan or compatibility-mode key reads can
-		// legitimately take longer than the ordinary single-check budget.
+	if claimed.kind == "sync" || claimed.kind == "check" {
+		// Bulk model checks and synchronization can both span large plans.
 		maxRuntime = 4 * time.Hour
 	}
 	deadline, done := context.WithTimeout(parent, maxRuntime)
@@ -815,10 +814,10 @@ func (s *Service) subRunJob(parent context.Context, claimed subJob) {
 	syncOnly := kind == "sync" && subSyncMetadataOnly(ctx)
 
 	heartbeatDone := make(chan struct{})
-	go func() {
+	go func(leaseCtx context.Context) {
 		defer close(heartbeatDone)
-		s.subRenewJobLease(ctx, id, job, cancel)
-	}()
+		s.subRenewJobLease(leaseCtx, id, job, cancel)
+	}(ctx)
 	defer func() { cancel(nil); <-heartbeatDone }()
 	if err == nil && kind == "sync" && !syncOnly && !claimed.paused {
 		_, err = s.control.db.ExecContext(ctx, `UPDATE console_sub_targets SET tool_use_state='interrupted' WHERE account_id=$1 AND tool_use_state IN ('queued','running')`, id)
@@ -859,10 +858,25 @@ func (s *Service) subRunJob(parent context.Context, claimed subJob) {
 	if err == nil && !syncOnly && ctx.Err() == nil && (kind == "check" || kind == "quality") {
 		err = s.subPrepareNewAPIManualKeys(ctx, id, base, job, kind)
 		if err == nil && kind == "check" {
-			ctx, err = s.scopeSiteModelCheck(ctx, id)
+			ctx, err = s.scopeSiteModelCheck(ctx, id, claimed.run)
 		}
 		if err == nil {
 			err = s.subTestTargets(ctx, id, base, job, kind == "quality")
+			pause := syncRatePause(err, "waiting_models")
+			if kind == "check" && ctx.Err() == nil && pause != nil && !pause.until.After(time.Now().Add(24*time.Hour)) {
+				cancel(nil)
+				<-heartbeatDone
+				saveCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
+				n, saveErr := s.subPauseManualCheck(saveCtx, id, job, pause)
+				done()
+				if saveErr != nil {
+					log.Printf("event=site_detection_cooldown_save_failed class=%s", databaseErrorClass(saveErr))
+				} else if n == 1 {
+					return
+				}
+				pauseGaveUp = true
+				err = errors.New("模型请求持续限流，已停止本轮自动重试")
+			}
 		}
 	} else if err == nil && ctx.Err() == nil && (kind == "compaction" || kind == "tool_use") {
 		err = s.subPrepareNewAPIManualKeys(ctx, id, base, job, kind)
@@ -911,6 +925,7 @@ func (s *Service) subRunJob(parent context.Context, claimed subJob) {
 	_, err = s.subProbeWrite(finishCtx, `WITH finished AS (UPDATE console_sub_accounts SET state=$3,
  message=CASE WHEN $3<>'idle' THEN $4 WHEN job_kind='sync' AND sync_handoff_partial THEN
  concat_ws('；',NULLIF(message,''),'服务切换后已继续排队项目，可能已发出的请求未自动重发') ELSE message END,
+ sync_run_id=CASE WHEN job_kind='check' THEN '' ELSE sync_run_id END,
  job_kind='',job_id='',lease_until=NULL,sync_lease_until=NULL,sync_phase='',sync_retry_at=NULL,sync_resume_at=NULL
  WHERE id=$1 AND job_id=$2 AND COALESCE(sync_lease_until,lease_until)>clock_timestamp() RETURNING id),
  targets AS (UPDATE console_sub_targets SET state='interrupted',
@@ -1265,7 +1280,8 @@ func (s *Service) subProbeWrite(ctx context.Context, query string, args ...any) 
 }
 
 func (s *Service) subClaimModel(ctx context.Context, id, job, model string, group int64) (int64, error) {
-	return s.subProbeWrite(ctx, `UPDATE console_sub_models SET state='running',message=''
+	return s.subProbeWrite(ctx, `UPDATE console_sub_models SET state='running',message='',
+ sync_run_id=COALESCE((SELECT NULLIF(sync_run_id,'') FROM console_sub_accounts WHERE id=$1 AND job_kind='check'),sync_run_id)
  WHERE account_id=$1 AND group_id=$2 AND model=$3 AND state='queued'
  AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$4
  AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()) FOR SHARE)`, id, group, model, job)
@@ -1304,11 +1320,9 @@ func (s *Service) subTestTargets(ctx context.Context, id, base, job string, qual
 	if err != nil {
 		return errors.New("测试 key 读取失败")
 	}
-	if len(targets) == 0 && run == "" {
-		return ctx.Err()
-	}
 	clients := map[int64]*http.Client{}
-	workers := 2
+	workers := 0
+	var initial siteProbeTuning
 	for _, t := range targets {
 		if clients[t.id] != nil {
 			continue
@@ -1318,169 +1332,192 @@ func (s *Service) subTestTargets(ctx context.Context, id, base, job string, qual
 			return e
 		}
 		clients[t.id] = client
-		workers = client.Transport.(siteProbeTransport).budget.concurrency
+		// Transport admission applies the learned limit before any request.
+		if workers == 0 {
+			budget := client.Transport.(siteProbeTransport).budget
+			workers = budget.concurrency
+			initial, err = s.siteProbeInitialTuning(ctx, budget)
+			if err != nil {
+				return err
+			}
+		}
 	}
+	dispatch := newSiteProbeDispatch(len(targets), initial)
 	jobs := make(chan target)
 	errs := make(chan error, len(targets)*4)
 	pauseSending := make(chan struct{})
 	var once sync.Once
-	var wg sync.WaitGroup
-	for range min(workers, len(targets)) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for t := range jobs {
-				if ctx.Err() != nil {
-					return
+	runTarget := func(t target) {
+		if ctx.Err() != nil {
+			return
+		}
+		n, e := s.subClaimModel(ctx, id, job, t.model, t.id)
+		if e != nil {
+			log.Printf("sub_sync_write_failed stage=claim_model class=%s", databaseErrorClass(e))
+			errs <- errors.New("检测进度保存失败")
+			return
+		}
+		if n != 1 {
+			return
+		}
+		key, e := s.control.decrypt(t.key)
+		if e != nil {
+			errs <- errors.New("测试 key 无法解密")
+			return
+		}
+		historyID := "sub:" + job + ":" + strconv.FormatInt(t.id, 10) + ":" + randomID()[:8]
+		const probeBudget = 8 * time.Minute
+		if t.model == checkModel {
+			if e = s.control.beginQuality(ctx, historyID, qualityScope{Account: id, Group: t.id}, probeBudget+15*time.Second); e != nil {
+				errs <- errors.New("检测历史保存失败")
+				return
+			}
+		}
+		observation := &siteProbeObservation{dispatch: dispatch, group: t.id, model: t.model}
+		probeCtx, cancel := context.WithTimeout(context.WithValue(ctx, siteProbeObservationKey{}, observation), probeBudget)
+		var result subResult
+		if qualityOnly {
+			result = subRunQualityProbe(probeCtx, clients[t.id], base, key)
+		} else {
+			result = subRunProbes(probeCtx, clients[t.id], base, key, t.model)
+		}
+		cancel()
+		if ctx.Err() == nil && !qualityOnly {
+			clients[t.id].Transport.(siteProbeTransport).observe(observation, result.Availability)
+		}
+		result.Availability.Text = strings.ReplaceAll(result.Availability.Text, key, "[redacted]")
+		result.Quality.Text = strings.ReplaceAll(result.Quality.Text, key, "[redacted]")
+		blocked := siteBlockedProbe(result)
+		if blocked != nil {
+			if blocked.pause != nil {
+				once.Do(func() { close(pauseSending) })
+			}
+			if e := s.recordSiteBlockedModel(ctx, id, job, t.id, t.keyID, t.model, historyID, result, blocked, run != "" || !qualityOnly); e != nil {
+				errs <- e
+			}
+			return
+		}
+		if e = s.subQueueUsage(ctx, id, t.id, t.keyID, &result); e != nil {
+			for _, probe := range []*subProbe{&result.Availability, &result.Quality} {
+				if probe.ID != "" {
+					probe.Usage = &subUsage{Status: "unavailable", Message: "账单核验任务保存失败"}
 				}
-				n, e := s.subClaimModel(ctx, id, job, t.model, t.id)
-				if e != nil {
-					log.Printf("sub_sync_write_failed stage=claim_model class=%s", databaseErrorClass(e))
-					errs <- errors.New("检测进度保存失败")
-					continue
-				}
-				if n != 1 {
-					continue
-				}
-				key, e := s.control.decrypt(t.key)
-				if e != nil {
-					errs <- errors.New("测试 key 无法解密")
-					continue
-				}
-				historyID := "sub:" + job + ":" + strconv.FormatInt(t.id, 10) + ":" + randomID()[:8]
-				const probeBudget = 8 * time.Minute
-				if t.model == checkModel {
-					if e = s.control.beginQuality(ctx, historyID, qualityScope{Account: id, Group: t.id}, probeBudget+15*time.Second); e != nil {
-						errs <- errors.New("检测历史保存失败")
-						continue
-					}
-				}
-				probeCtx, cancel := context.WithTimeout(ctx, probeBudget)
-				var result subResult
-				if qualityOnly {
-					result = subRunQualityProbe(probeCtx, clients[t.id], base, key)
-				} else {
-					result = subRunProbes(probeCtx, clients[t.id], base, key, t.model)
-				}
-				cancel()
-				result.Availability.Text = strings.ReplaceAll(result.Availability.Text, key, "[redacted]")
-				result.Quality.Text = strings.ReplaceAll(result.Quality.Text, key, "[redacted]")
-				blocked := siteBlockedProbe(result)
-				if blocked != nil {
-					if blocked.pause != nil {
-						once.Do(func() { close(pauseSending) })
-					}
-					if e := s.recordSiteBlockedModel(ctx, id, job, t.id, t.keyID, t.model, historyID, result, blocked, run != ""); e != nil {
-						errs <- e
-					}
-					continue
-				}
-				if e = s.subQueueUsage(ctx, id, t.id, t.keyID, &result); e != nil {
-					for _, probe := range []*subProbe{&result.Availability, &result.Quality} {
-						if probe.ID != "" {
-							probe.Usage = &subUsage{Status: "unavailable", Message: "账单核验任务保存失败"}
-						}
-					}
-				}
-				if t.model == checkModel {
-					verdict := result.Verdict
-					if result.Quality.Status == "skipped" {
-						verdict = "skipped"
-					}
-					if ctx.Err() == context.Canceled && result.Quality.Status != "success" {
-						verdict = "cancelled"
-					}
-					if e = s.control.finishQuality(historyID, verdict, result.Quality.Status == "success", result.CheckedAt, result); e != nil {
-						errs <- errors.New("检测历史保存失败")
-						continue
-					}
-				}
-				if ctx.Err() != nil {
-					return
-				}
-				raw, _ := json.Marshal(result)
-				n, e = s.subProbeWrite(ctx, `UPDATE console_sub_models SET state='done',
+			}
+		}
+		if t.model == checkModel {
+			verdict := result.Verdict
+			if result.Quality.Status == "skipped" {
+				verdict = "skipped"
+			}
+			if ctx.Err() == context.Canceled && result.Quality.Status != "success" {
+				verdict = "cancelled"
+			}
+			if e = s.control.finishQuality(historyID, verdict, result.Quality.Status == "success", result.CheckedAt, result); e != nil {
+				errs <- errors.New("检测历史保存失败")
+				return
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		raw, _ := json.Marshal(result)
+		n, e = s.subProbeWrite(ctx, `UPDATE console_sub_models SET state='done',
  result=$4::jsonb || CASE WHEN jsonb_typeof(result->'service_tiers')='object' THEN jsonb_build_object('service_tiers',result->'service_tiers') ELSE '{}'::jsonb END,
  message='' WHERE account_id=$1 AND group_id=$2 AND model=$3 AND state='running' AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$5 AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()))`, id, t.id, t.model, string(raw), job)
-				if e != nil {
-					log.Printf("sub_sync_write_failed stage=save_result class=%s", databaseErrorClass(e))
-					errs <- errors.New("检测结果保存失败")
-					continue
-				}
-				if p := subPlan(ctx); p != nil && n == 1 {
-					p.modelAdvanced.Store(true)
-				}
-				if n != 1 {
-					continue
-				}
-				if !qualityOnly && fingerprintModel(t.model) && result.Availability.Status == "success" {
-					// Enqueue only while this account job is still current. Stop
-					// shares the account lock and also cancels fingerprint jobs.
-					tx, e := s.control.db.BeginTx(ctx, nil)
-					if e == nil {
-						var current bool
-						var owner string
-						e = tx.QueryRowContext(ctx, `SELECT job_id=$2,owner FROM console_sub_accounts WHERE id=$1 FOR UPDATE`, id, job).Scan(&current, &owner)
-						if e == nil && current {
-							fp := fingerprintTarget{Account: id, Group: t.id, Model: t.model}
-							if _, selected := siteModelCheckScope(ctx, t.id); selected {
-								e = enqueueFingerprint(ctx, tx, fp)
-							} else {
-								e = enqueueAutomaticFingerprint(ctx, tx, fp, owner)
-							}
-						}
-						if e == nil {
-							e = tx.Commit()
-						} else {
-							_ = tx.Rollback()
-						}
-					}
-					if e != nil {
-						errs <- errors.New("模型指纹入队失败，请单独重新检测")
+		if e != nil {
+			log.Printf("sub_sync_write_failed stage=save_result class=%s", databaseErrorClass(e))
+			errs <- errors.New("检测结果保存失败")
+			return
+		}
+		if p := subPlan(ctx); p != nil && n == 1 {
+			p.modelAdvanced.Store(true)
+		}
+		if n != 1 {
+			return
+		}
+		if !qualityOnly && fingerprintModel(t.model) && result.Availability.Status == "success" {
+			// Enqueue only while this account job is still current. Stop
+			// shares the account lock and also cancels fingerprint jobs.
+			tx, e := s.control.db.BeginTx(ctx, nil)
+			if e == nil {
+				var current bool
+				var owner string
+				e = tx.QueryRowContext(ctx, `SELECT job_id=$2,owner FROM console_sub_accounts WHERE id=$1 FOR UPDATE`, id, job).Scan(&current, &owner)
+				if e == nil && current {
+					fp := fingerprintTarget{Account: id, Group: t.id, Model: t.model}
+					if _, selected := siteModelCheckScope(ctx, t.id); selected {
+						e = enqueueFingerprint(ctx, tx, fp)
+					} else {
+						e = enqueueAutomaticFingerprint(ctx, tx, fp, owner)
 					}
 				}
-				if subTierProbeSelected(ctx, t.id, t.model) && subTierModel(t.model) &&
-					result.Availability.Status == "success" && result.Availability.Protocol == "responses" && ctx.Err() == nil {
-					for _, tier := range []string{"fast", "ultrafast"} {
-						if ctx.Err() != nil {
-							break
-						}
-						probe := probeSiteTier(ctx, clients[t.id], base, key, t.model, tier)
-						_, e = s.subProbeWrite(ctx, `UPDATE console_sub_models
+				if e == nil {
+					e = tx.Commit()
+				} else {
+					_ = tx.Rollback()
+				}
+			}
+			if e != nil {
+				errs <- errors.New("模型指纹入队失败，请单独重新检测")
+			}
+		}
+		if subTierProbeSelected(ctx, t.id, t.model) && subTierModel(t.model) &&
+			result.Availability.Status == "success" && result.Availability.Protocol == "responses" && ctx.Err() == nil {
+			for _, tier := range []string{"fast", "ultrafast"} {
+				if ctx.Err() != nil {
+					break
+				}
+				probe := probeSiteTier(ctx, clients[t.id], base, key, t.model, tier)
+				_, e = s.subProbeWrite(ctx, `UPDATE console_sub_models
  SET result=jsonb_set(result,'{service_tiers}',COALESCE(result->'service_tiers','{}'::jsonb) || jsonb_build_object($6::text,$4::jsonb)),
  tier_read_version=tier_read_version+1
  WHERE account_id=$1 AND group_id=$2 AND model=$3 AND state='done' AND EXISTS
  (SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$5 AND state='running'
  AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()) FOR SHARE)
  AND ($4::jsonb->>'status'<>'inconclusive' OR COALESCE(result->'service_tiers'->$6::text->>'status','') NOT IN ('supported','unsupported','not_honored'))`,
-							id, t.id, t.model, mustJSON(probe), job, tier)
-						if e != nil {
-							log.Printf("site tier result save failed class=%s", databaseErrorClass(e))
-							if ctx.Err() != nil {
-								break
-							}
-							errs <- errors.New("档位检测结果保存失败")
-						}
+					id, t.id, t.model, mustJSON(probe), job, tier)
+				if e != nil {
+					log.Printf("site tier result save failed class=%s", databaseErrorClass(e))
+					if ctx.Err() != nil {
+						break
 					}
+					errs <- errors.New("档位检测结果保存失败")
 				}
-				// Preserve the legacy Astra projection for older clients during rollout.
-				if t.model == checkModel {
-					_, e = s.subProbeWrite(ctx, `UPDATE console_sub_targets SET result=$3 WHERE account_id=$1 AND group_id=$2 AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$4)`, id, t.id, string(raw), job)
-					if e != nil {
-						log.Printf("sub_sync_write_failed stage=save_result class=%s", databaseErrorClass(e))
-						errs <- errors.New("检测结果保存失败")
-					}
-				}
+			}
+		}
+		// Preserve the legacy Astra projection for older clients during rollout.
+		if t.model == checkModel {
+			_, e = s.subProbeWrite(ctx, `UPDATE console_sub_targets SET result=$3 WHERE account_id=$1 AND group_id=$2 AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$4)`, id, t.id, string(raw), job)
+			if e != nil {
+				log.Printf("sub_sync_write_failed stage=save_result class=%s", databaseErrorClass(e))
+				errs <- errors.New("检测结果保存失败")
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	for range min(workers, len(targets)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for t := range jobs {
+				runTarget(t)
+				dispatch.finish()
 			}
 		}()
 	}
 send:
 	for _, t := range targets {
+		if !dispatch.start(ctx) {
+			break
+		}
+		dispatch.take()
 		select {
 		case jobs <- t:
 		case <-ctx.Done():
+			dispatch.finish()
 			break send
 		case <-pauseSending:
+			dispatch.finish()
 			break send
 		}
 	}
@@ -1490,8 +1527,14 @@ send:
 	var pause *subSyncPause
 	for e := range errs {
 		if next := syncRatePause(e, "waiting_models"); next != nil {
-			if pause == nil || pause.until.Before(next.until) {
-				pause = next
+			if pause == nil {
+				copy := *next
+				pause = &copy
+			} else {
+				if pause.until.Before(next.until) {
+					pause.until = next.until
+				}
+				pause.local = pause.local && next.local
 			}
 		} else if e != nil {
 			return e

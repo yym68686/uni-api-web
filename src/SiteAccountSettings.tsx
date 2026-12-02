@@ -31,7 +31,7 @@ export function SiteAccountSettings({
   const [probeConcurrency, setProbeConcurrency] = useState(String(account.probe_limits?.concurrency ?? ""));
   const newAPI = account.provider_kind === "newapi";
   const validLimit = (input: string, max: number) => input === "" || (Number.isInteger(Number(input)) && Number(input) >= 1 && Number(input) <= max);
-  const validProbe = validLimit(probeRPM,480) && validLimit(probeConcurrency,8);
+  const validProbe = validLimit(probeRPM,480) && validLimit(probeConcurrency,100);
   const coefficient = Number(value);
   const valid =
     value.trim() !== "" &&
@@ -134,7 +134,7 @@ export function SiteAccountSettings({
                         placeholder="自动" onChange={e => setProbeRPM(e.target.value)} />
                     </label>
                     <label className="dialog-field">同时在途请求上限
-                      <input type="number" min="1" max="8" step="1" value={probeConcurrency} disabled={busy}
+                      <input type="number" min="1" max="100" step="1" value={probeConcurrency} disabled={busy}
                         placeholder="自动" onChange={e => setProbeConcurrency(e.target.value)} />
                     </label>
                   </div>

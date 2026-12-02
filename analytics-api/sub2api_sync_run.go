@@ -84,6 +84,14 @@ func (s *Service) subPauseSyncJob(ctx context.Context, id, job string, p *subSyn
 		p.model != nil && !p.model.local, p.key != nil && !p.key.local, p.keyAdvanced, keyLimit, p.modelAdvanced)
 }
 
+func (s *Service) subPauseManualCheck(ctx context.Context, id, job string, pause *subSyncPause) (int64, error) {
+	return s.subProbeWrite(ctx, `UPDATE console_sub_accounts SET sync_phase='waiting_models',
+ sync_resume_at=$3,lease_until=NULL,job_id='',
+ sync_pause_count=sync_pause_count+CASE WHEN $4 THEN 0 ELSE 1 END
+ WHERE id=$1 AND job_id=$2 AND job_kind='check' AND state='running' AND lease_until>clock_timestamp()
+ AND ($4 OR sync_pause_count<4)`, id, job, pause.until, pause.local)
+}
+
 func syncRatePause(err error, phase string) *subSyncPause {
 	var pause *subSyncPause
 	if errors.As(err, &pause) {

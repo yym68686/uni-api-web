@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"time"
 )
 
 type subAccountReadFailure struct {
@@ -16,9 +17,9 @@ func (e subAccountReadFailure) Unwrap() error { return e.cause }
 
 func readSubAccountHeaders(ctx context.Context, db controlQueryDB, owner, accountID string) ([]subAccount, error) {
 	rows, err := db.QueryContext(ctx, `SELECT id,name,base,email,state,message,synced_at,balance,job_kind,provider_kind,login_name,encrypted_login_password<>'',COALESCE(sync_models,'null'::jsonb),rate_coefficient,
- CASE WHEN state='running' AND job_kind='sync' THEN sync_phase ELSE '' END,
+ CASE WHEN state='running' AND job_kind IN ('sync','check') THEN sync_phase ELSE '' END,
  COALESCE(extract(epoch FROM CASE WHEN sync_phase IN ('waiting_keys','waiting_key_create','waiting_models') THEN COALESCE(sync_resume_at,sync_retry_at) END)::bigint,0),probe_limits,
- COALESCE((SELECT learned_rpm FROM console_site_detection_limits WHERE scope='model:'||id AND learned_at>now()-interval '24 hours'),0)
+ COALESCE((SELECT model_tuning FROM console_site_detection_limits WHERE scope='model:'||id),'{}'::jsonb)
  FROM console_sub_accounts WHERE owner=$1 AND ($2='' OR id=$2) ORDER BY created_at,id`, owner, accountID)
 	if err != nil {
 		return nil, subAccountReadFailure{"账号列表暂不可用", err}
@@ -26,9 +27,8 @@ func readSubAccountHeaders(ctx context.Context, db controlQueryDB, owner, accoun
 	accounts := []subAccount{}
 	for rows.Next() {
 		var a subAccount
-		var learnedRPM int
-		var balanceRaw, syncRaw, limitsRaw []byte
-		if err = rows.Scan(&a.ID, &a.Name, &a.Base, &a.Email, &a.State, &a.Message, &a.SyncedAt, &balanceRaw, &a.JobKind, &a.ProviderKind, &a.LoginName, &a.HasSavedPassword, &syncRaw, &a.RateCoefficient, &a.SyncPhase, &a.SyncRetryAt, &limitsRaw, &learnedRPM); err != nil {
+		var balanceRaw, syncRaw, limitsRaw, tuningRaw []byte
+		if err = rows.Scan(&a.ID, &a.Name, &a.Base, &a.Email, &a.State, &a.Message, &a.SyncedAt, &balanceRaw, &a.JobKind, &a.ProviderKind, &a.LoginName, &a.HasSavedPassword, &syncRaw, &a.RateCoefficient, &a.SyncPhase, &a.SyncRetryAt, &limitsRaw, &tuningRaw); err != nil {
 			break
 		}
 		if err = json.Unmarshal(syncRaw, &a.SyncModels); err != nil {
@@ -37,8 +37,17 @@ func readSubAccountHeaders(ctx context.Context, db controlQueryDB, owner, accoun
 		if err = json.Unmarshal(limitsRaw, &a.ProbeLimits); err != nil {
 			break
 		}
-		a.ProbeLimits.EffectiveRPM = probeCeiling(a.ProbeLimits.DeclaredRPM, a.ProbeLimits.RPM, 30, 480)
-		a.ProbeLimits.EffectiveConcurrency = probeCeiling(a.ProbeLimits.DeclaredConcurrency, a.ProbeLimits.Concurrency, 2, 8)
+		var tuning siteProbeTuning
+		if err = json.Unmarshal(tuningRaw, &tuning); err != nil {
+			break
+		}
+		profile := modelProbeProfile(a.Base, a.ProbeLimits)
+		tuning, reset := profile.apply(tuning, "", time.Now())
+		if a.State != "running" {
+			tuning.Current = tuning.Stable
+		}
+		a.ProbeLimits.EffectiveRPM = profile.effectiveRPM(tuning)
+		a.ProbeLimits.EffectiveConcurrency = tuning.Current
 		a.ProbeLimits.EffectiveSource = "保守起步"
 		if a.ProbeLimits.DeclaredRPM != nil || a.ProbeLimits.DeclaredConcurrency != nil {
 			a.ProbeLimits.EffectiveSource = "上游声明"
@@ -46,11 +55,8 @@ func readSubAccountHeaders(ctx context.Context, db controlQueryDB, owner, accoun
 		if a.ProbeLimits.RPM != nil || a.ProbeLimits.Concurrency != nil {
 			a.ProbeLimits.EffectiveSource = "站点设置"
 		}
-		if positiveProbeLimit(a.ProbeLimits.DeclaredRPM) == nil && positiveProbeLimit(a.ProbeLimits.RPM) == nil && learnedRPM > 0 {
-			a.ProbeLimits.EffectiveRPM = min(90, learnedRPM)
-			if a.ProbeLimits.EffectiveSource == "保守起步" {
-				a.ProbeLimits.EffectiveSource = "历史反馈"
-			}
+		if !reset && (tuning.Current > profile.floor() || tuning.RPM > 0) {
+			a.ProbeLimits.EffectiveSource = "检测反馈"
 		}
 		a.SyncOnly = a.SyncModels != nil && len(a.SyncModels) == 0 && (a.JobKind == "sync" || a.JobKind == "")
 		if len(balanceRaw) > 0 {

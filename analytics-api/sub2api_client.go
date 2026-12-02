@@ -61,7 +61,8 @@ func newSubHTTP() *http.Client {
 		return nil, err
 	}
 	transport.ResponseHeaderTimeout = 25 * time.Second
-	transport.MaxConnsPerHost = 8
+	transport.MaxConnsPerHost = siteProbeMaxConcurrency
+	transport.MaxIdleConnsPerHost = 16
 	return &http.Client{Transport: transport, Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 

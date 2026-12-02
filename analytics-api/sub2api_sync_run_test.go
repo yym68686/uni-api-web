@@ -200,7 +200,7 @@ func TestSiteProbeRejectionVersusQuota(t *testing.T) {
 		w := httptest.NewRecorder()
 		w.WriteHeader(429)
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code}})
-		if got := probeHTTPRejection(w.Result()); got != want {
+		if got, _ := probeHTTPRejection(w.Result()); got != want {
 			t.Fatal(code, got, want)
 		}
 	}
@@ -321,7 +321,7 @@ func TestSiteProbeBudgetsApplyAccountAndGroupLimits(t *testing.T) {
 	exec(`UPDATE console_sub_accounts SET probe_limits='{"declared_rpm":100,"declared_concurrency":5,"rpm_limit":90,"concurrency":2}' WHERE id=$1`, id)
 	exec(`INSERT INTO console_sub_targets(account_id,group_id,name,platform,probe_rpm) VALUES($1,912,'limited','openai',30)`, id)
 	b, err := s.readSiteModelBudget(ctx, id, 912)
-	if err != nil || b.rpm != 80 || b.concurrency != 2 || b.groupRPM != 24 || b.adaptive {
+	if err != nil || b.rpm != 80 || b.concurrency != 2 || b.groupRPM != 24 || b.profile.rpm != 80 {
 		t.Fatal(b, err)
 	}
 	first, err := s.acquireSiteDetection(ctx, b, "waiting_models")

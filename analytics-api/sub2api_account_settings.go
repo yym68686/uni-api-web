@@ -80,8 +80,8 @@ func (s *Service) subAccountProbeLimits(w http.ResponseWriter, r *http.Request) 
 	if !decodeConfiguration(w, r, &input) {
 		return
 	}
-	if input.RPM != nil && (*input.RPM < 1 || *input.RPM > 480) || input.Concurrency != nil && (*input.Concurrency < 1 || *input.Concurrency > 8) {
-		http.Error(w, "检测限额必须为 1–480 RPM、1–8 并发；留空则自动设定", 400)
+	if input.RPM != nil && (*input.RPM < 1 || *input.RPM > siteProbeMaxConfiguredRPM) || input.Concurrency != nil && (*input.Concurrency < 1 || *input.Concurrency > siteProbeMaxConcurrency) {
+		http.Error(w, "检测限额必须为 1–480 RPM、1–100 并发；留空则自动设定", 400)
 		return
 	}
 	var tokenLimit *int

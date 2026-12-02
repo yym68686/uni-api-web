@@ -8,8 +8,9 @@ import (
 type subSyncScopeKey struct{}
 type siteModelCheckScopeKey struct{}
 
-func (s *Service) scopeSiteModelCheck(ctx context.Context, account string) (context.Context, error) {
-	rows, err := s.control.db.QueryContext(ctx, `SELECT group_id,model FROM console_sub_models WHERE account_id=$1 AND state='queued'`, account)
+func (s *Service) scopeSiteModelCheck(ctx context.Context, account, run string) (context.Context, error) {
+	rows, err := s.control.db.QueryContext(ctx, `SELECT group_id,model FROM console_sub_models
+ WHERE account_id=$1 AND (state='queued' OR $2<>'' AND sync_run_id=$2)`, account, run)
 	if err != nil {
 		return ctx, err
 	}

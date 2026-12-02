@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -79,15 +80,18 @@ type siteModelBudget struct {
 	scope, group               string
 	rpm, concurrency, groupRPM int
 	minGap                     time.Duration
-	adaptive                   bool
+	profile                    siteProbeProfile
+	batch                      string
 }
 
 func (s *Service) readSiteModelBudget(ctx context.Context, id string, group int64) (siteModelBudget, error) {
 	b := siteModelBudget{scope: siteModelScope(id)}
 	var raw []byte
+	var base string
 	var groupRPM sql.NullInt64
-	err := s.control.db.QueryRowContext(ctx, `SELECT a.probe_limits,t.probe_rpm FROM console_sub_accounts a
- LEFT JOIN console_sub_targets t ON t.account_id=a.id AND t.group_id=$2 WHERE a.id=$1`, id, group).Scan(&raw, &groupRPM)
+	err := s.control.db.QueryRowContext(ctx, `SELECT a.base,a.probe_limits,t.probe_rpm,
+ COALESCE(NULLIF(a.sync_run_id,''),a.job_id) FROM console_sub_accounts a
+ LEFT JOIN console_sub_targets t ON t.account_id=a.id AND t.group_id=$2 WHERE a.id=$1`, id, group).Scan(&base, &raw, &groupRPM, &b.batch)
 	if err != nil {
 		return b, err
 	}
@@ -95,16 +99,36 @@ func (s *Service) readSiteModelBudget(ctx context.Context, id string, group int6
 	if err := json.Unmarshal(raw, &limits); err != nil {
 		return b, err
 	}
-	b.rpm = probeCeiling(limits.DeclaredRPM, limits.RPM, 30, 480)
-	b.concurrency = probeCeiling(limits.DeclaredConcurrency, limits.Concurrency, 2, 8)
-	b.adaptive = positiveProbeLimit(limits.DeclaredRPM) == nil && positiveProbeLimit(limits.RPM) == nil
+	b.profile = modelProbeProfile(base, limits)
+	b.rpm, b.concurrency = probeCeiling(limits.DeclaredRPM, limits.RPM, 30, siteProbeMaxConfiguredRPM), b.profile.concurrency
 	if groupRPM.Valid && groupRPM.Int64 > 0 {
 		g := int(groupRPM.Int64)
-		b.group, b.groupRPM = b.scope+":"+strconv.FormatInt(group, 10), probeCeiling(&g, nil, 30, 480)
+		b.group, b.groupRPM = b.scope+":"+strconv.FormatInt(group, 10), probeCeiling(&g, nil, 30, siteProbeMaxConfiguredRPM)
 		// Sub2API group RPM overrides the account fallback on the upstream,
 		// but the console deliberately retains an account-wide safety budget.
 	}
 	return b, nil
+}
+
+type siteProbeReservation struct {
+	revision int64
+	level    int
+	peak     int
+	paced    bool
+}
+
+func (s *Service) siteProbeInitialTuning(ctx context.Context, b siteModelBudget) (siteProbeTuning, error) {
+	var tuning siteProbeTuning
+	var raw []byte
+	err := s.control.db.QueryRowContext(ctx, `SELECT model_tuning FROM console_site_detection_limits WHERE scope=$1`, b.scope).Scan(&raw)
+	if err == nil {
+		err = json.Unmarshal(raw, &tuning)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return tuning, err
+	}
+	tuning, _ = b.profile.apply(tuning, b.batch, time.Now())
+	return tuning, nil
 }
 
 func (s *Service) reserveLegacyKeyRead(ctx context.Context, base string) error {
@@ -124,36 +148,47 @@ func (s *Service) reserveLegacyKeyRead(ctx context.Context, base string) error {
 // Serializes decisions, not network I/O. A short DB transaction reserves
 // cadence and an expiring in-flight slot shared by rolling replicas.
 func (s *Service) acquireSiteDetection(ctx context.Context, b siteModelBudget, phase string) (func(), error) {
+	release, _, err := s.acquireSiteProbe(ctx, b, phase, nil)
+	return release, err
+}
+
+func (s *Service) acquireSiteProbe(ctx context.Context, b siteModelBudget, phase string, dispatch *siteProbeDispatch) (func(), siteProbeReservation, error) {
 	slot := ""
+	var reservation siteProbeReservation
 	if b.concurrency > 0 {
 		slot = randomID()
 	}
 	for {
-		wait, err := s.trySiteDetection(ctx, b, phase, slot)
+		wait, err := s.trySiteProbe(ctx, b, phase, slot, &reservation)
+		dispatch.update(siteProbeTuning{Revision: reservation.revision, Current: reservation.level})
 		if err != nil {
-			return nil, err
+			return nil, reservation, err
 		}
 		if wait <= 0 {
 			break
 		}
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= wait {
-			return nil, &subSyncPause{phase: phase, until: time.Now().Add(wait), local: true}
+			return nil, reservation, &subSyncPause{phase: phase, until: time.Now().Add(wait), local: true}
 		}
 		if !waitStartup(ctx, wait) {
-			return nil, ctx.Err()
+			return nil, reservation, ctx.Err()
 		}
 	}
 	if slot == "" {
-		return func() {}, nil
+		return func() {}, reservation, nil
 	}
 	return func() {
 		ctx, done := context.WithTimeout(context.Background(), 3*time.Second)
 		defer done()
 		_, _ = s.control.db.ExecContext(ctx, `DELETE FROM console_site_detection_slots WHERE scope=$1 AND slot=$2`, b.scope, slot)
-	}, nil
+	}, reservation, nil
 }
 
 func (s *Service) trySiteDetection(ctx context.Context, b siteModelBudget, phase, slot string) (time.Duration, error) {
+	return s.trySiteProbe(ctx, b, phase, slot, &siteProbeReservation{})
+}
+
+func (s *Service) trySiteProbe(ctx context.Context, b siteModelBudget, phase, slot string, reservation *siteProbeReservation) (time.Duration, error) {
 	tx, err := s.control.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -161,33 +196,47 @@ func (s *Service) trySiteDetection(ctx context.Context, b siteModelBudget, phase
 	defer tx.Rollback()
 	due := time.Time{}
 	rpm := b.rpm
-	lock := func(scope string, adaptive bool) error {
+	concurrency := b.concurrency
+	lock := func(scope string, model bool) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO console_site_detection_limits(scope) VALUES($1) ON CONFLICT DO NOTHING`, scope)
 		if err != nil {
 			return err
 		}
 		var retry, next time.Time
-		var cooling, fresh bool
-		var learned int
+		var cooling bool
+		var raw []byte
 		// Evaluate cooldown after the row lock is acquired. A timestamp
 		// captured before waiting can already be stale on a busy account.
 		if err := tx.QueryRowContext(ctx, `WITH locked AS MATERIALIZED (
- SELECT retry_at,next_at,learned_rpm,learned_at FROM console_site_detection_limits WHERE scope=$1 FOR UPDATE
- ) SELECT retry_at,next_at,learned_rpm,retry_at>clock_timestamp(),learned_at>clock_timestamp()-interval '24 hours' FROM locked`, scope).Scan(&retry, &next, &learned, &cooling, &fresh); err != nil {
+ SELECT retry_at,next_at,model_tuning FROM console_site_detection_limits WHERE scope=$1 FOR UPDATE
+ ) SELECT retry_at,next_at,retry_at>clock_timestamp(),CASE WHEN $2 THEN model_tuning ELSE '{}'::jsonb END FROM locked`, scope, model).Scan(&retry, &next, &cooling, &raw); err != nil {
 			return err
 		}
 		if cooling {
 			return &subSyncPause{phase: phase, until: retry}
 		}
-		if adaptive && fresh && learned > 0 {
-			rpm = min(90, learned)
+		if model {
+			tuning, changed := siteProbeTuning{}, false
+			if err := json.Unmarshal(raw, &tuning); err != nil {
+				return err
+			}
+			tuning, changed = b.profile.apply(tuning, b.batch, time.Now())
+			if changed {
+				if _, err := tx.ExecContext(ctx, `UPDATE console_site_detection_limits SET model_tuning=$2 WHERE scope=$1`, scope, mustJSON(tuning)); err != nil {
+					return err
+				}
+			}
+			rpm, concurrency = b.profile.effectiveRPM(tuning), tuning.Current
+			reservation.revision = tuning.Revision
+			reservation.level = concurrency
+			reservation.paced = reservation.paced || next.After(time.Now()) && b.profile.rpm == 0 && tuning.RPM == 0
 		}
 		if next.After(due) {
 			due = next
 		}
 		return nil
 	}
-	if err := lock(b.scope, b.adaptive); err != nil {
+	if err := lock(b.scope, b.profile.id != ""); err != nil {
 		return 0, err
 	}
 	if b.group != "" {
@@ -196,7 +245,7 @@ func (s *Service) trySiteDetection(ctx context.Context, b siteModelBudget, phase
 		}
 	}
 	if due.After(time.Now()) {
-		return time.Until(due), nil
+		return time.Until(due), tx.Commit()
 	}
 	if slot != "" {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM console_site_detection_slots WHERE scope=$1 AND until_at<=now()`, b.scope); err != nil {
@@ -206,9 +255,10 @@ func (s *Service) trySiteDetection(ctx context.Context, b siteModelBudget, phase
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM console_site_detection_slots WHERE scope=$1`, b.scope).Scan(&active); err != nil {
 			return 0, err
 		}
-		if active >= b.concurrency {
-			return 250 * time.Millisecond, nil
+		if active >= concurrency {
+			return 250 * time.Millisecond, tx.Commit()
 		}
+		reservation.peak = active + 1
 		if _, err := tx.ExecContext(ctx, `INSERT INTO console_site_detection_slots(scope,slot,until_at) VALUES($1,$2,now()+interval '5 minutes')`, b.scope, slot); err != nil {
 			return 0, err
 		}
@@ -301,15 +351,15 @@ func (e *siteProbeRejection) Unwrap() error {
 	return e.pause
 }
 
-func probeHTTPRejection(response *http.Response) string {
+func probeHTTPRejection(response *http.Response) (string, siteProbeLimitKind) {
 	switch response.StatusCode {
 	case 401, 403:
-		return "auth_rejected"
+		return "auth_rejected", siteProbeRateLimit
 	case 402:
-		return "quota_rejected"
+		return "quota_rejected", siteProbeRateLimit
 	case 429:
 	default:
-		return ""
+		return "", siteProbeRateLimit
 	}
 	raw, _ := io.ReadAll(io.LimitReader(response.Body, 16<<10))
 	response.Body.Close()
@@ -324,23 +374,36 @@ func probeHTTPRejection(response *http.Response) string {
 	hint := strings.ToLower(strings.Join([]string{envelope.Code, envelope.Message, envelope.Error.Code, envelope.Error.Type, envelope.Error.Message}, " "))
 	for _, quota := range []string{"quota", "insufficient balance", "余额不足", "额度不足", "额度已用尽"} {
 		if strings.Contains(hint, quota) {
-			return "quota_rejected"
+			return "quota_rejected", siteProbeRateLimit
 		}
 	}
-	for _, rate := range []string{"rate_limit", "rate limit", "request limit", "too many requests", "concurrency", "限流", "每分钟", "並發", "并发", "频率", "请求数限制", "請求數限制", "请求次数"} {
+	for _, concurrency := range []string{"concurrency", "concurrent", "並發", "并发"} {
+		if strings.Contains(hint, concurrency) {
+			return "rate_limited", siteProbeConcurrencyLimit
+		}
+	}
+	for _, rate := range []string{"rate_limit", "rate limit", "request limit", "too many requests", "限流", "每分钟", "频率", "请求数限制", "請求數限制", "请求次数", "rpm"} {
 		if strings.Contains(hint, rate) {
-			return "rate_limited"
+			return "rate_limited", siteProbeRateLimit
 		}
 	}
 	if newAPIRetryAfter(response.Header.Get("Retry-After"), time.Now()) > 0 {
-		return "rate_limited"
+		return "rate_limited", siteProbeRateLimit
 	}
-	return "unclassified_429"
+	return "unclassified_429", siteProbeRateLimit
 }
 
 func (t siteProbeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
-	release, err := t.s.acquireSiteDetection(ctx, t.budget, "waiting_models")
+	observation, _ := ctx.Value(siteProbeObservationKey{}).(*siteProbeObservation)
+	var dispatch *siteProbeDispatch
+	if observation != nil {
+		dispatch = observation.dispatch
+	} else {
+		// Capability probes and fingerprints consume the learned budget.
+		t.budget.batch = ""
+	}
+	release, slot, err := t.s.acquireSiteProbe(ctx, t.budget, "waiting_models", dispatch)
 	if err != nil {
 		return nil, err
 	}
@@ -358,6 +421,7 @@ func (t siteProbeTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		}
 	}
 	cancel := func() {}
+	started := time.Now()
 	if t.timeout > 0 {
 		var requestCtx context.Context
 		requestCtx, cancel = context.WithTimeout(ctx, t.timeout)
@@ -365,24 +429,18 @@ func (t siteProbeTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	}
 	response, err := t.base.RoundTrip(req)
 	if err != nil {
+		observation.capture(slot, started, ctx.Err() == nil)
 		cancel()
 		release()
 		return nil, err
 	}
-	switch kind := probeHTTPRejection(response); kind {
+	switch kind, limitKind := probeHTTPRejection(response); kind {
 	case "":
 		response.Body = &siteProbeBody{ReadCloser: response.Body, done: func() {
+			timedOut := errors.Is(req.Context().Err(), context.DeadlineExceeded) && ctx.Err() == nil
 			cancel()
 			release()
-			if t.budget.adaptive && response.StatusCode == http.StatusOK {
-				saveCtx, done := context.WithTimeout(context.Background(), 2*time.Second)
-				defer done()
-				_, _ = t.s.control.db.ExecContext(saveCtx, `UPDATE console_site_detection_limits SET
- learned_rpm=CASE WHEN learned_at < now()-interval '24 hours' THEN 30
- WHEN success_streak>=23 THEN least(90,coalesce(nullif(learned_rpm,0),30)+4) ELSE learned_rpm END,
- success_streak=CASE WHEN success_streak>=23 OR learned_at < now()-interval '24 hours' THEN 0 ELSE success_streak+1 END,
- learned_at=now() WHERE scope=$1 AND retry_at<=now()`, t.budget.scope)
-			}
+			observation.capture(slot, started, response.StatusCode >= 500 || timedOut)
 		}}
 		return response, nil
 	default:
@@ -395,17 +453,77 @@ func (t siteProbeTransport) RoundTrip(req *http.Request) (*http.Response, error)
 				delay = 30 * time.Second
 			}
 			pause = &subSyncPause{phase: "waiting_models", until: time.Now().Add(delay)}
-			saveCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
-			err = t.s.saveSiteDetectionCooldown(saveCtx, t.budget.scope, pause.until, t.budget.adaptive)
-			done()
-			if err != nil {
-				release()
-				return nil, err
+			reduced, saveErr := t.updateTuning(slot, pause, limitKind, nil, dispatch)
+			pause.local = reduced
+			if saveErr != nil {
+				log.Printf("event=site_probe_tuning_failed stage=cooldown class=%s", databaseErrorClass(saveErr))
 			}
 		}
 		release()
 		return nil, &siteProbeRejection{kind: kind, httpStatus: response.StatusCode, pause: pause}
 	}
+}
+
+func (t siteProbeTransport) observe(observation *siteProbeObservation, result subProbe) {
+	if observation.sample == nil || t.budget.batch == "" {
+		return
+	}
+	sample := observation.sample
+	sample.success = result.Status == "success"
+	sample.backlog = observation.dispatch.hasBacklog()
+	if _, err := t.updateTuning(observation.slot, nil, siteProbeRateLimit, sample, observation.dispatch); err != nil {
+		log.Printf("event=site_probe_tuning_failed stage=sample class=%s", databaseErrorClass(err))
+	}
+}
+
+func (t siteProbeTransport) updateTuning(slot siteProbeReservation, pause *subSyncPause, limitKind siteProbeLimitKind, sample *siteProbeSample, dispatch *siteProbeDispatch) (bool, error) {
+	ctx, done := context.WithTimeout(context.Background(), 3*time.Second)
+	defer done()
+	tx, err := t.s.control.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var raw []byte
+	var retry time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT model_tuning,retry_at FROM console_site_detection_limits WHERE scope=$1 FOR UPDATE`, t.budget.scope).Scan(&raw, &retry); err != nil {
+		return false, err
+	}
+	var tuning siteProbeTuning
+	if err := json.Unmarshal(raw, &tuning); err != nil {
+		return false, err
+	}
+	now := time.Now()
+	match := tuning.Profile == t.budget.profile.id && tuning.Revision == slot.revision
+	before, reduced := tuning.Current, false
+	switch {
+	case pause != nil:
+		if match && (!retry.After(now) || limitKind == siteProbeConcurrencyLimit) {
+			reduced = tuning.backoff(t.budget.profile, limitKind, now)
+		}
+		if retry.After(pause.until) {
+			pause.until = retry
+		}
+		retry = pause.until
+	case match && (slot.level == tuning.Current || sample.success) && !retry.After(now):
+		if slot.level != tuning.Current {
+			sample.peak, sample.paced, sample.backlog = 0, false, false
+		}
+		tuning.observe(t.budget.profile, *sample, now)
+	default:
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE console_site_detection_limits SET model_tuning=$2,retry_at=$3 WHERE scope=$1`, t.budget.scope, mustJSON(tuning), retry); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	dispatch.update(tuning)
+	if tuning.Current != before || reduced {
+		log.Printf("event=site_probe_tuned account_id=%s concurrency=%d stable=%d rpm=%d", t.account, tuning.Current, tuning.Stable, t.budget.profile.effectiveRPM(tuning))
+	}
+	return reduced, nil
 }
 
 func applySiteProbeRejection(out *subProbe, err error) bool {
@@ -467,6 +585,8 @@ func (s *Service) recordSiteBlockedModel(ctx context.Context, id, job string, gr
 			"model": model, "checked_at": result.CheckedAt, "availability": result.Availability,
 		})
 	} else if resumable && blocked.pause != nil {
+		// A confirmed throttle refused the request. A local cooldown never
+		// sent it in the first place. Keep ambiguous failures out of the queue.
 		state = "queued"
 	}
 	if model == checkModel {
@@ -483,7 +603,13 @@ func (s *Service) recordSiteBlockedModel(ctx context.Context, id, job string, gr
 		return err
 	}
 	if blocked.pause != nil {
-		return blocked.pause
+		pause := *blocked.pause
+		// Finding a lower limit counts as progress even if all requests in
+		// this wave were refused. Other workers can report the same cooldown.
+		if blocked.HTTPStatus == 0 {
+			pause.local = true
+		}
+		return &pause
 	}
 	return nil
 }
