@@ -113,6 +113,75 @@ try {
     console.log(`PASS ${width}px Key and group observation filters`);
     for (const mode of ['success','long','partial','uncertain']) {
       await command('Network.setCookie',{name:'visual_audit_mode',value:mode,url:origin});
+      await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-order-${width}-${mode}`,url:origin});
+      const params = new URLSearchParams({view:'channels',scope:'1',routeGroup:JSON.stringify(['source-1','audit-default-0'])});
+      await command('Page.navigate',{url:origin+'/?order-layout='+width+'-'+mode+'#'+params});
+      const order = await until(()=>run(`(() => {
+        const rows=[...document.querySelectorAll('.observation-table tbody .channel-link')];
+        return rows.length===3 && rows.map(row=>row.getAttribute('aria-label'));
+      })()`),'three observable group members');
+      const enterOrder = async () => {
+        if (!await run(`!!document.querySelector('.workbench-tools .route-edit-trigger')`)) {
+          await run(`document.querySelector('.channel-filter-disclosure').open = true`);
+          await run(`[...document.querySelectorAll('.channel-filter-disclosure .workbench-tabs button')].find(button=>button.textContent.trim()==='工具').click()`);
+        }
+        await click('.route-edit-trigger','调整顺序');
+        assert.equal(await run(`document.querySelectorAll('[role=dialog]').length`),0);
+      };
+      const coordinates = () => run(`(() => {
+        const [first,second] = [...document.querySelectorAll('.observation-table .route-grip')].map(node=>node.getBoundingClientRect());
+        return {x: Math.round(first.x+first.width/2),from:Math.round(first.y+first.height/2),to:Math.round(second.y+second.height/2+6)};
+      })()`);
+      const labels = () => run(`[...document.querySelectorAll('.observation-table tbody .channel-link')].map(row=>row.getAttribute('aria-label'))`);
+      async function dragFirst() {
+        const {x,from,to} = await coordinates();
+        await command('Input.dispatchMouseEvent',{type:'mousePressed',x,y:from,button:'left',buttons:1,clickCount:1});
+        await command('Input.dispatchMouseEvent',{type:'mouseMoved',x,y:to,button:'left',buttons:1});
+        await until(()=>run(`document.querySelector('.observation-table tr[data-route-drop=after]') !== null`),'row drag target');
+        await command('Input.dispatchMouseEvent',{type:'mouseReleased',x,y:to,button:'left',buttons:0,clickCount:1});
+        await until(async()=> (await labels())[0]===order[1],'first two channels reordered in the table');
+      }
+      if (mode==='success') {
+        await enterOrder();
+        await dragFirst();
+        await click('.route-editor-actions button','取消调整');
+        assert.deepEqual(await labels(),order);
+      }
+      await enterOrder();
+      await dragFirst();
+      const orderBounds = () => run(`(() => {
+        const box = node => ['x','y','width','height'].map(key=>Math.round(node.getBoundingClientRect()[key]*10)/10);
+        const root=document.documentElement;
+        return {toolbar:box(document.querySelector('.workbench-heading')),
+          row:box(document.querySelector('.observation-table tbody tr')),
+          overflow:root.scrollWidth-root.clientWidth,
+          panels:[...document.querySelectorAll('.route-order-feedback')].map(panel=>panel.scrollWidth-panel.clientWidth)};
+      })()`);
+      const before = await orderBounds();
+      await click('.route-editor-actions button','应用分组顺序');
+      await click('[role=dialog] button','确认应用');
+      same(before,await orderBounds(),`${width}/group order/${mode} pending`);
+      if (mode!=='success') {
+        await until(()=>run(`document.querySelector('.route-order-feedback')?.textContent.trim().length > ${mode==='long'?500:4}
+          && document.querySelector('[role=dialog] h2').textContent !== '切换到分组固定顺序'`),'group order problem');
+        same(before,await orderBounds(),`${width}/group order/${mode} outcome`);
+        if (mode==='long') {
+          await click('.compact-dialog-footer button','关闭');
+          assert.deepEqual(await labels(),[order[1],order[0],order[2]]);
+          await click('.route-editor-actions button','取消调整');
+          assert.deepEqual(await labels(),order);
+        } else await click('.compact-dialog-footer button','核对原操作');
+      }
+      if (mode!=='long') {
+        await until(()=>run(`document.querySelector('.route-order-toast')?.textContent.includes('已保存')`),'group order saved');
+        same(before,await orderBounds(),`${width}/group order/${mode} finish`);
+        await click('.route-editor-actions button','完成调整');
+        assert.deepEqual(await labels(),[order[1],order[0],order[2]]);
+      }
+      console.log(`PASS ${width}px in-table group drag (${mode})`);
+    }
+    for (const mode of ['success','long','partial','uncertain']) {
+      await command('Network.setCookie',{name:'visual_audit_mode',value:mode,url:origin});
       await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-${width}-${mode}`,url:origin});
       await command('Page.navigate',{url:origin+'/?key-layout='+width+'-'+mode+(mode==='success'?'#view=sources':'#view=api-keys&source=source-1')});
       if(mode==='success') {

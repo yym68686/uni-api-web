@@ -311,6 +311,14 @@
 .route-edit-slot > .route-edit-trigger {width:100%;height:100%}
 .route-editor-actions {display:grid;grid-template-columns:minmax(0,1fr) 34px;gap:4px;height:100%}
 .route-editor-actions > .button {height:100%;min-width:0;padding-inline:4px;gap:4px}
+.route-order-toast {
+  position:fixed;z-index:60;inset-inline-end:12px;inset-block-end:12px;
+  display:flex;align-items:center;gap:7px;max-width:calc(100vw - 24px);padding:9px 12px;
+  border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);
+  font-size:13px;box-shadow:0 4px 18px #0003;pointer-events:none;
+}
+.route-order-toast svg {flex:none;color:var(--green)}
+.route-order-feedback {overflow-wrap:anywhere;white-space:pre-wrap}
 .workspace .observation-table .channel-row-identity {display:flex;align-items:center;gap:4px;min-width:0}
 .workspace .observation-table .channel-row-identity .channel-link {flex:1;text-align:left}
 .route-row-actions {display:flex;align-items:center;gap:2px}

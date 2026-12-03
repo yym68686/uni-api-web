@@ -50,18 +50,28 @@ const auditRouteOperations = new Map();
 const auditRouteChanges = new Map();
 function auditRouteView(sid, scope) {
   const routeModels = [...models, 'model-with-an-unbroken-identifier-'.repeat(4), ...Array.from({length:30},(_,i)=>`model-fixture-${i}`)];
+  const observationChannels = channels.filter(channel => channel.source_id === sid && channel.model === models[0]);
   const result = {revision:'r1',writable:true,
     groups:[...routeModels.map((model,i)=>({id:`audit-default-${i}`,name:model+'default',model,channels:[longName,'备用渠道'],disabled:[],legacy_key_id:'fixture-key'})),
       {id:'custom-experiment',name:sid==='source-2' ? '备用来源分组' : '实验分组',model:models[0],channels:['备用渠道'],disabled:[]}],
     keys:[{id:'fixture-key',name:'演示 Key',prefix:'demo-…1234',enabled:true,protected:true,models:Object.fromEntries(routeModels.map((model,i)=>[model,`audit-default-${i}`]))},
       {id:'alternate',name:'实验 Key',prefix:'demo-…5678',enabled:false,protected:false,models:{[models[0]]:'custom-experiment'}}],
     providers:{[longName]:routeModels,'备用渠道':routeModels},last_operation:auditRouteOperations.get(scope)||''};
+  if (scope.includes('-order-')) {
+    result.groups[0].channels = observationChannels.map(channel => channel.provider);
+    for (const channel of observationChannels) result.providers[channel.provider] = [channel.model];
+  }
   for (const change of auditRouteChanges.get(scope) || []) {
     const key = result.keys.find(key => key.id===change.id);
     const group = result.groups.find(group => group.id===change.id);
     if (change.action==='assign' && key) key.models[change.model] = change.group;
     if (change.action==='key_status' && key) key.enabled = change.enabled;
     if (change.action==='rename_group' && group) group.name = change.name;
+    if (change.action==='save_group' && group) {
+      result.revision = change.operation_id;
+      Object.assign(group,{channels:change.channels,disabled:change.disabled});
+      delete group.legacy_key_id;
+    }
   }
   return result;
 }

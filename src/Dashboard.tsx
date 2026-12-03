@@ -69,6 +69,7 @@ import {
   ChannelRowActions,
 } from "./ChannelControls";
 import { useChannelRouteDrag } from "./ChannelRouteDrag";
+import { useRouteGroupOrder } from "./useRouteGroupOrder";
 import { useSubImports } from "./sub2apiImports";
 import type { SubImportsQuery } from "./sub2apiImports";
 import { ChannelModels } from "./ChannelModels";
@@ -152,7 +153,6 @@ import { loadManagementModule } from "./workspaceModules";
 import "./dashboard.css";
 const SourceSettings = lazy(() => import("./SourceSettings").then(m => ({default:m.SourceSettings})));
 const RouteGroupManagement = lazy(() => import("./RouteGroupManagement").then(m => ({default:m.RouteGroupManagement})));
-const RouteGroupEditor = lazy(() => import("./RouteGroupSettings").then(m => ({default:m.RouteGroupSettings})));
 const Sub2apiChecks = lazy(() => loadManagementModule().then(m => ({default:m.Sub2apiChecks})));
 const RequestLogsPage = lazy(() => import("./RequestLogs").then(m => ({default:m.RequestLogsPage})));
 const PriceSettings = lazy(() => import("./PriceSettings").then(m => ({default:m.PriceSettings})));
@@ -789,8 +789,9 @@ export default function Dashboard({
   const selectedGroup = observationGroup ? visibleGroupChoices.flatMap(({options}) => options).find(item => item.id === observationGroup) : undefined;
   const groupFilterEnabled = !!observationGroup || groupedSources.length > 0;
   const groupScopePending = !!observationGroup && !selectedGroup && (sourceQuery.isPending || groupDirectories.some(query => query.isPending));
-  const groupEditorButton = useRef<HTMLElement | null>(null);
-  const [editingGroup,setEditingGroup] = useState("");
+  const groupWritable = !!selectedGroup?.directory.writable &&
+    !groupDirectories[groupSources.findIndex(source => source.id === selectedGroup?.source.id)]?.isError;
+  const groupOrder = useRouteGroupOrder(selectedGroup, groupWritable);
   const selectedConnectionSource = selectedGroup?.source.id || selectedSourceId;
   const connection = useMemo(
     () => ({
@@ -828,7 +829,8 @@ export default function Dashboard({
   const [page, setPage] = useState(0),
     [editingRoutes, setEditingRoutes] = useState<"channels" | "routing" | null>(null);
   const [filterTab, setFilterTab] = useState("conditions");
-  const adjustingChannels = channelView && editingRoutes === view && !observationGroup;
+  const adjustingLegacy = channelView && editingRoutes === view && !observationGroup;
+  const adjustingChannels = adjustingLegacy || !!groupOrder.active;
   const canEditRoutes = channelView && !!baseConnection.account && !observationGroup;
   const previewingSort = channelView && sortPreview?.scope === channelScope;
   const routeHelpId = useId();
@@ -1105,14 +1107,19 @@ export default function Dashboard({
     keyId,
     model,
     enabled: canEditRoutes,
-    poll: routeView || adjustingChannels,
+    poll: routeView || adjustingLegacy,
   });
   const tableRows = previewingSort ? previewChannelOrder(rows, sortPreview.rows)
-    : adjustingChannels ? controls.arrange(rows)
+    : adjustingLegacy ? controls.arrange(rows)
     : routeView ? controls.arrange(rows, true) : rows;
+  const rankedRows = useMemo(() => {
+    if (!groupOrder.channels || groupOrder.channels === selectedGroup?.group.channels || previewingSort) return tableRows;
+    const ranks = new Map(groupOrder.channels.map((id,index) => [id,index]));
+    return [...tableRows].sort((a,b) => (ranks.get(a.provider) ?? Infinity) - (ranks.get(b.provider) ?? Infinity));
+  }, [tableRows,groupOrder.channels,selectedGroup?.group.channels,previewingSort]);
   const rowRanks = useMemo(
-    () => new Map(tableRows.map((row, i) => [rowId(row), i + 1])),
-    [tableRows],
+    () => new Map(rankedRows.map((row, i) => [rowId(row), i + 1])),
+    [rankedRows],
   );
   const text = deferredSearch.toLowerCase();
   const exactProvider = view === "channels" ? provider : "";
@@ -1135,7 +1142,7 @@ export default function Dashboard({
     if (failureReason && failureReason !== "compaction") kinds.add(failureReason);
     return kinds;
   }, [channelView, tableRows, failureReason]);
-  const candidateRows = tableRows.filter(row =>
+  const candidateRows = rankedRows.filter(row =>
     (!exactProvider || matchesProvider(row)) &&
     (!text || `${channelName(row)} ${row.provider} ${row.model} ${row.upstream_model}`.toLowerCase().includes(text)) &&
     (!channelView || !statusFilter || (statusFilter === "eligible") === (row.eligible && !fingerprints.groupRejections.has(providerId(row)))) &&
@@ -1380,9 +1387,11 @@ export default function Dashboard({
   // A background poll for the same filter does not remove its usable data.
   const loadingScope = groupScopePending || !metrics.data || !catalog.data || (!baseConnection.account && !keys.data);
   const fetching = metrics.isFetching || catalog.isFetching || keys.isFetching;
-  const routePage = new Map(adjustingChannels && !previewingSort ? pageRows.map(row => [rowId(row), row]) : []);
-  const routeDrag = useChannelRouteDrag(JSON.stringify([adjustingChannels, previewingSort, auditScope, currentPage]), routePage,
-    (from, to, after) => controls.moveRelative(from, to, after, pageRows));
+  const routePage = new Map(adjustingChannels && !previewingSort && !groupOrder.locked ? pageRows.map(row => [rowId(row), row]) : []);
+  const moveRouteRelative = (from:Channel, to:Channel, after:boolean) => groupOrder.active
+    ? groupOrder.move(from.provider, to.provider, after, pageRows.map(row => row.provider))
+    : controls.moveRelative(from, to, after, pageRows);
+  const routeDrag = useChannelRouteDrag(JSON.stringify([adjustingChannels, groupOrder.locked, previewingSort, auditScope, currentPage]), routePage, moveRouteRelative);
   function setFilter(name: keyof Filters, value: string) {
     setPage(0);
     setPageFilters((current) => ({
@@ -1625,39 +1634,40 @@ export default function Dashboard({
     channelView && checkingChannels && (observedDetection.notice?.text || observedDetection.batchIssue),
   ];
   const routeButton = <button className="button small route-edit-trigger" type="button"
-    aria-pressed={adjustingChannels} disabled={routingSort.busy}
+    aria-pressed={adjustingChannels} disabled={routingSort.busy || groupOrder.busy || !!groupOrder.feedback ||
+      (!!observationGroup && (!groupWritable || previewingSort || controls.pending || controls.drafts.size > 0))}
     onClick={event => {
-      if (!canEditRoutes || (view !== "channels" && view !== "routing")) return;
+      if (!canEditRoutes && !selectedGroup) return;
       const disclosure = event.currentTarget.closest<HTMLDetailsElement>(".workbench-disclosure");
       if (disclosure) disclosure.open = false;
-      setEditingRoutes(view);
+      if (selectedGroup) {
+        setEditingRoutes(null);
+        groupOrder.start();
+      } else if (view === "channels" || view === "routing") setEditingRoutes(view);
       requestAnimationFrame(() => mainRef.current?.querySelector<HTMLElement>(".route-editor-actions button:not(:disabled)")?.focus({preventScroll: true}));
     }}><SlidersHorizontal size={14} aria-hidden="true" />调整顺序</button>;
-  const groupRouteButton = selectedGroup && <button className="button small route-edit-trigger" type="button"
-    disabled={!selectedGroup.directory.writable || routingSort.busy || controls.pending || controls.drafts.size > 0}
-    onClick={event => {
-      groupEditorButton.current = event.currentTarget;
-      setEditingGroup(selectedGroup.id);
-    }}><SlidersHorizontal size={14} aria-hidden="true" />调整顺序</button>;
-  const activeRouteButton = observationGroup ? groupRouteButton : routeButton;
+  const activeRouteButton = (canEditRoutes || selectedGroup) ? routeButton : null;
   const finishRouteEdit = () => {
-    controls.discardAll();
+    if (groupOrder.active) groupOrder.discard();
+    else controls.discardAll();
     setEditingRoutes(null);
     requestAnimationFrame(() => mainRef.current?.querySelector<HTMLElement>(
       inlineRoute ? ".workbench-tools .route-edit-trigger" : ".channel-filter-disclosure > summary",
     )?.focus({preventScroll:true}));
   };
   const hasRouteDrafts = controls.drafts.size > 0;
+  const routeDirty = groupOrder.active ? groupOrder.dirty : hasRouteDrafts;
+  const routeSaving = groupOrder.active ? groupOrder.busy : controls.draftsPending;
   const routeActions = <div className="route-editor-actions" role="group" aria-label="请求顺序编辑">
-    <button type="button" className={`button small ${hasRouteDrafts ? "primary" : ""}`}
-      aria-label={hasRouteDrafts ? "应用全部临时修改" : "完成调整"}
-      title={hasRouteDrafts ? "应用所有范围的顺序和停用修改" : "退出顺序编辑"}
-      disabled={controls.draftsPending || routingSort.busy || (hasRouteDrafts && previewingSort)} aria-busy={controls.draftsPending || undefined}
-      onClick={() => hasRouteDrafts ? void controls.applyAll() : finishRouteEdit()}>
-      {controls.draftsPending ? <Spinner small /> : <Check size={13} aria-hidden="true" />}{hasRouteDrafts ? "应用" : "完成"}
+    <button type="button" className={`button small ${routeDirty ? "primary" : ""}`}
+      aria-label={routeDirty ? groupOrder.active ? "应用分组顺序" : "应用全部临时修改" : "完成调整"}
+      title={routeDirty ? groupOrder.active ? "应用当前分组的顺序和停用修改" : "应用所有范围的顺序和停用修改" : "退出顺序编辑"}
+      disabled={routeSaving || routingSort.busy || (routeDirty && (previewingSort || groupOrder.locked))} aria-busy={routeSaving || undefined}
+      onClick={() => !routeDirty ? finishRouteEdit() : groupOrder.active ? groupOrder.apply() : void controls.applyAll()}>
+      {routeSaving ? <Spinner small /> : <Check size={13} aria-hidden="true" />}{routeDirty ? "应用" : "完成"}
     </button>
     <button type="button" className="button small" aria-label="取消调整" title="退出并放弃未应用的修改"
-      disabled={controls.draftsPending} onClick={finishRouteEdit}><X size={14} aria-hidden="true" /></button>
+      disabled={routeSaving || groupOrder.feedback?.kind === "pending"} onClick={finishRouteEdit}><X size={14} aria-hidden="true" /></button>
   </div>;
   const timeFilter = <label className="select-field time-select">
     <Clock3 size={15} aria-hidden="true" />
@@ -1666,7 +1676,7 @@ export default function Dashboard({
     </select>
     <ChevronDown size={13} aria-hidden="true" />
   </label>;
-  const routeIssues = adjustingChannels && !controls.pending && controls.draftIssues.length ?
+  const routeIssues = groupOrder.stale ? "在线分组已变化。请取消调整，再基于最新顺序编辑。" : adjustingLegacy && !controls.pending && controls.draftIssues.length ?
     `未应用的修改已保留：${controls.draftIssues.map(issue =>
       `${sourceList.find(source => source.id === issue.source)?.name || issue.source}：${issue.message}`).join("；")}` : "";
   const apiKeyFilter = <label className="select-field key-select">
@@ -1728,6 +1738,37 @@ export default function Dashboard({
   </>;
   return (
     <div className="app-shell">
+      {channelView && groupOrder.saved && <div className="route-order-toast" role="status"><Check size={15} aria-hidden="true" />分组顺序已保存</div>}
+      {groupOrder.feedback && <Dialog.Root open onOpenChange={open => { if (!open) groupOrder.dismiss(); }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="guide-dialog compact-dialog" aria-describedby={undefined}
+            onCloseAutoFocus={event => {
+              event.preventDefault();
+              mainRef.current?.querySelector<HTMLElement>(".route-editor-actions button:not(:disabled), .route-edit-slot button:not(:disabled)")?.focus({preventScroll:true});
+            }}>
+            <CompactDialogHeader busy={groupOrder.busy || groupOrder.feedback.kind === "pending"}>{
+              groupOrder.feedback.kind === "legacy" ? "切换到分组固定顺序" :
+              groupOrder.feedback.kind === "pending" ? "分组顺序保存待确认" : "未保存分组顺序"
+            }</CompactDialogHeader>
+            <div className="compact-dialog-scroll route-order-feedback" tabIndex={0}>
+              <p>{groupOrder.feedback.kind === "legacy"
+                ? "保存后，此分组会使用固定渠道顺序，不再继承该模型的旧 Key 路由、权重或嵌套 Key 限流。"
+                : groupOrder.feedback.message}</p>
+            </div>
+            <div className="compact-dialog-footer">
+              {groupOrder.feedback.kind === "pending" ? <>
+                <button className="button small" type="button" disabled={groupOrder.busy} onClick={() => void groupOrder.reload()}>停止核对并刷新</button>
+                <button className="button small primary" type="button" disabled={groupOrder.busy} onClick={() => void groupOrder.reconcile()}>核对原操作</button>
+              </> : <>
+                <Dialog.Close className="button small" type="button">{groupOrder.feedback.kind === "legacy" ? "返回列表" : "关闭"}</Dialog.Close>
+                {groupOrder.feedback.kind === "legacy" && <button className="button small primary" type="button" disabled={groupOrder.stale}
+                  onClick={() => void groupOrder.confirm()}>确认应用</button>}
+              </>}
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>}
       <aside className="sidebar">{nav}</aside>
       <Dialog.Root open={menu} onOpenChange={setMenu}>
         <Dialog.Portal>
@@ -2145,8 +2186,8 @@ export default function Dashboard({
                   {(canEditRoutes || selectedGroup) && !inlineRoute && !adjustingChannels && activeRouteButton}
                   {selectedGroup && <p className="routing-muted">{keyId ? "分组决定显示的渠道及顺序；统计仅计入所选 API Key 的流量。"
                     : "分组决定显示的渠道及顺序；统计仍汇总该来源和模型下这些渠道的流量。"}</p>}
-                  {adjustingChannels && !previewingSort && !routingSort.busy && <ChannelControlReset controls={controls} sources={sourceList} keys={keys.data?.data || []} />}
-                  {adjustingChannels && hasRouteDrafts && <button type="button" className="button small"
+                  {adjustingLegacy && !previewingSort && !routingSort.busy && <ChannelControlReset controls={controls} sources={sourceList} keys={keys.data?.data || []} />}
+                  {adjustingLegacy && hasRouteDrafts && <button type="button" className="button small"
                     aria-label="放弃全部临时修改" disabled={controls.draftsPending} onClick={controls.discardAll}>放弃草稿</button>}
                   {channelView && (
                     <ObservedDetectionActions
@@ -2194,9 +2235,6 @@ export default function Dashboard({
                   </WorkbenchDisclosure>
                 </div>
               </div>
-              {selectedGroup && editingGroup === selectedGroup.id && <Suspense fallback={null}><RouteGroupEditor key={selectedGroup.id}
-                source={selectedGroup.source.id} sourceName={selectedGroup.source.name} editGroup={selectedGroup.group}
-                close={() => setEditingGroup("")} restoreFocus={() => groupEditorButton.current?.focus({preventScroll:true})} /></Suspense>}
               {exactProvider && <div className="observation-provider-scope">
                 <button type="button" className="button small" aria-label="清除渠道筛选"
                   title={[providerLabel, model].filter(Boolean).join(" · ")} onClick={() => setFilter("provider", "")}>
@@ -2204,13 +2242,15 @@ export default function Dashboard({
                 </button>
               </div>}
               {canEditRoutes && <div className="channel-sort-preview-actions" ref={setSortPreviewActions} />}
-              {adjustingChannels && pendingRouteScopes.length > 0 && <div className="route-edit-scope">
+              {adjustingLegacy && pendingRouteScopes.length > 0 && <div className="route-edit-scope">
                 <details>
                   <summary>草稿范围 · {pendingRouteScopes.length} 项</summary>
                   <ul>{pendingRouteScopes.map(scope => <li key={scope}>{scope}</li>)}</ul>
                 </details>
               </div>}
-              {adjustingChannels && <span id={routeHelpId} className="sr-only">在当前页的同一来源内拖动渠道。键盘可用上下方向键移动，Home 置顶。同一渠道的所有模型一起移动。</span>}
+              {adjustingChannels && <span id={routeHelpId} className="sr-only">{groupOrder.active
+                ? "拖动只改变当前页可见渠道的相对顺序。可用上下方向键移动，Home 移到本页可见渠道首位。"
+                : "在当前页的同一来源内拖动渠道。键盘可用上下方向键移动，Home 置顶。同一渠道的所有模型一起移动。"}</span>}
               {view === "balances" && <WorkbenchTabs label="余额视图" value={balanceView} onChange={setBalanceView} tabs={[["wallets","站点钱包"],["channels","关联渠道"]]} />}
               {view === "balances" && balanceView === "wallets" ? <section className="wallet-summary" aria-label="站点钱包">
                 {groupedWallets.size === 0 && (balanceLoading
@@ -2268,11 +2308,12 @@ export default function Dashboard({
                       <tr>{observationHeader}</tr>
                     </thead>
                     <tbody>
-                      {pageRows.map((row) => {
+                      {pageRows.map((row, index) => {
                         const balance = balanceMap.get(providerId(row));
                         const historicalCost = historicalCostMap.get(providerId(row));
-                        const control = adjustingChannels ? controls.info(row) : null;
-                        const routeDisabled = previewingSort || routingSort.busy || !control?.ready || control.pending || control.stale;
+                        const control = adjustingLegacy ? controls.info(row) : null;
+                        const routeDisabled = previewingSort || routingSort.busy || (groupOrder.active
+                          ? groupOrder.locked : !control?.ready || control.pending || control.stale);
                         const displayName = channelObservationName(row);
                         const rowSource = showObservationSources ? row.source_name : undefined;
                         const routeLabel = `${row.source_name || row.source_id || ""} ${displayName} ${row.model}`.trim();
@@ -2285,15 +2326,20 @@ export default function Dashboard({
                               {String(rowRanks.get(rowId(row))).padStart(2, "0")}
                             </td>}
                             <td className="channel-identity"><div className="channel-row-identity">
-                              {control && <button type="button" className="icon-button route-grip" aria-label={`移动 ${routeLabel}`}
+                              {(control || groupOrder.active) && <button type="button" className="icon-button route-grip" aria-label={`移动 ${routeLabel}`}
                                 aria-describedby={routeHelpId} aria-keyshortcuts="ArrowUp ArrowDown Home" disabled={routeDisabled}
-                                title={previewingSort ? "取消排序预览后可手动调整" : control.error || (control.stale ? "规则已变化，请先放弃草稿" : !control.ready ? "正在读取调序所需的数据" : "拖动排序（也可用上下方向键）")}
+                                title={previewingSort ? "取消排序预览后可手动调整" :
+                                  control?.error || (control?.stale || groupOrder.stale ? "规则已变化，请先放弃草稿" :
+                                    control && !control.ready ? "正在读取调序所需的数据" : "拖动排序（也可用上下方向键）")}
                                 {...routeDrag(row)} onKeyDown={event => {
                                   const direction = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
                                   if (!direction && event.key !== "Home") return;
                                   event.preventDefault();
                                   const handle = event.currentTarget;
-                                  if (direction) controls.move(row, direction, pageRows);
+                                  if (groupOrder.active) {
+                                    const target = pageRows[direction ? index + direction : 0];
+                                    if (target) moveRouteRelative(row, target, direction > 0);
+                                  } else if (direction) controls.move(row, direction, pageRows);
                                   else controls.moveToTop(row);
                                   requestAnimationFrame(() => handle.focus({preventScroll:true}));
                                 }}><GripVertical size={16} aria-hidden="true" /></button>}
@@ -2308,6 +2354,10 @@ export default function Dashboard({
                                 </span>
                               </button>
                               {control && <ChannelRowActions row={row} controls={controls} state={control} disabled={routeDisabled} />}
+                              {groupOrder.active && <label className="route-disable" title="仅在当前分组停用">
+                                <input type="checkbox" aria-label={`组内停用 ${routeLabel}`} checked={groupOrder.disabled?.includes(row.provider) ?? false}
+                                  disabled={routeDisabled} onChange={event => groupOrder.toggle(row.provider, event.target.checked)} />
+                              </label>}
                             </div></td>
                             {checkingChannels && (observedDetection.project === "quality"
                               ? <ChannelCheckAction row={row} checks={checks} />
