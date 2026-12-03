@@ -221,12 +221,13 @@ func (s *Service) releaseSiteRoutingAccount(a siteRoutingAccount) {
 type siteRoutingGroup struct {
 	active                 bool
 	storedKey              string
+	storedTestKey          string
 	testKey, storedRouteID int64
 }
 
 func (s *Service) readSiteRoutingGroup(ctx context.Context, account string, group int64) (siteRoutingGroup, error) {
 	var g siteRoutingGroup
-	err := s.control.db.QueryRowContext(ctx, `SELECT active,encrypted_routing_key,remote_key_id,routing_key_id FROM console_sub_targets WHERE account_id=$1 AND group_id=$2`, account, group).Scan(&g.active, &g.storedKey, &g.testKey, &g.storedRouteID)
+	err := s.control.db.QueryRowContext(ctx, `SELECT active,encrypted_routing_key,encrypted_key,remote_key_id,routing_key_id FROM console_sub_targets WHERE account_id=$1 AND group_id=$2`, account, group).Scan(&g.active, &g.storedKey, &g.storedTestKey, &g.testKey, &g.storedRouteID)
 	return g, err
 }
 
@@ -509,7 +510,11 @@ func (s *Service) prepareSiteRoutingKey(ctx context.Context, src controlSource, 
 		(routeKey.Name != routeName && !(shared && routeKey.Name == subKeyName(account, group))) || subTestKeyStateError(routeKey) != nil {
 		return "", 400, errors.New("分组 Key 无法使用，请核对站点状态后重试")
 	}
-	encrypted, err := s.control.encrypt(routeKey.Key)
+	previous := g.storedKey
+	if shared && g.storedTestKey != "" {
+		previous = g.storedTestKey
+	}
+	encrypted, err := s.control.reuseSiteCredential(previous, routeKey.Key)
 	if err != nil {
 		return "", 503, errors.New("业务 key 保存失败")
 	}
@@ -527,6 +532,15 @@ func (s *Service) prepareSiteRoutingKey(ctx context.Context, src controlSource, 
 		return "", 409, errors.New("操作已停止，请刷新核对")
 	}
 	return routeKey.Key, http.StatusOK, nil
+}
+
+func (c *controlStore) reuseSiteCredential(previous, key string) (string, error) {
+	if previous != "" {
+		if plaintext, err := c.decrypt(previous); err == nil && plaintext == key {
+			return previous, nil
+		}
+	}
+	return c.encrypt(key)
 }
 
 func int64Param(v string) int64 { n, _ := strconv.ParseInt(v, 10, 64); return n }
@@ -654,7 +668,7 @@ func (s *Service) subImportCompactionChannel(ctx context.Context, src controlSou
 	if src.ConfigKey != "" {
 		admin.Key = src.ConfigKey
 	}
-	applied, code, err := subGateway(ctx, admin, "POST", "/v1/channel-controls/restore", map[string]any{"revision": in.Revision, "snapshot": snapshot})
+	applied, code, err := subGateway(ctx, admin, "POST", "/v1/channel-controls/restore?keep_new_models_private=true", map[string]any{"revision": in.Revision, "snapshot": snapshot})
 	if err != nil {
 		return nil, code, err
 	}
@@ -748,7 +762,7 @@ func (s *Service) applyImportSnapshot(ctx context.Context, src controlSource, sn
 	if src.ConfigKey != "" {
 		admin.Key = src.ConfigKey
 	}
-	return subGateway(ctx, admin, "POST", "/v1/channel-controls/restore", map[string]any{"revision": revision, "snapshot": next})
+	return subGateway(ctx, admin, "POST", "/v1/channel-controls/restore?keep_new_models_private=true", map[string]any{"revision": revision, "snapshot": next})
 }
 
 func (s *Service) prepareImportSnapshot(ctx context.Context, src controlSource, snapshot retainedSnapshot, channel retainedChannel, position int, positions map[string]int, suppress ...string) (retainedSnapshot, int, error) {

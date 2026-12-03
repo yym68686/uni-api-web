@@ -217,7 +217,7 @@ func (s *Service) readManagementDatabaseModeWithReceiptsFrom(ctx context.Context
 		out.Input.Checks[i].DetailsOmitted = true
 	}
 	trace.next("database_fingerprints")
-	fingerprints, err := readManagementFingerprintsFrom(ctx, db, owner)
+	fingerprints, err := s.control.readManagementFingerprintsFrom(ctx, db, owner)
 	if err != nil {
 		return out, err
 	}
@@ -340,16 +340,16 @@ func readConfiguredChecksFrom(ctx context.Context, db controlQueryDB, sourceID, 
 	return data, nil
 }
 
-func readManagementFingerprintsFrom(ctx context.Context, db controlQueryDB, owner string) ([]fingerprintRecord, error) {
-	return readScopedManagementFingerprintsFrom(ctx, db, owner, fingerprintTarget{})
+func (c *controlStore) readManagementFingerprintsFrom(ctx context.Context, db controlQueryDB, owner string) ([]fingerprintRecord, error) {
+	return c.readScopedManagementFingerprintsFrom(ctx, db, owner, fingerprintTarget{})
 }
 
-func readScopedManagementFingerprintsFrom(ctx context.Context, db controlQueryDB, owner string, scope fingerprintTarget, scopes ...string) ([]fingerprintRecord, error) {
+func (c *controlStore) readScopedManagementFingerprintsFrom(ctx context.Context, db controlQueryDB, owner string, scope fingerprintTarget, scopes ...string) ([]fingerprintRecord, error) {
 	query := `SELECT COALESCE(f.source_id,''),f.provider,COALESCE(f.account_id,''),f.group_id,f.model,
  CASE WHEN f.state='running' AND f.deadline<now() THEN 'interrupted' ELSE f.state END,f.message,f.revision,f.result,
  CASE WHEN f.state='done' AND f.result->>'status' IN ('match','mismatch') THEN NULL ELSE f.previous_verdict->'result' END,
  COALESCE(f.previous_verdict->>'revision',''),
- COALESCE(a.base,''),COALESCE(t.encrypted_key,''),floor(extract(epoch FROM f.updated_at)*1000)::BIGINT,
+ COALESCE(a.base,''),COALESCE(t.encrypted_key,''),COALESCE(f.sample_state->>'channel_key',''),floor(extract(epoch FROM f.updated_at)*1000)::BIGINT,
  CASE WHEN f.sample_state->>'reference_key'=$2 AND jsonb_typeof(f.sample_state->'entries')='array' THEN jsonb_array_length(f.sample_state->'entries') ELSE 0 END
  FROM console_model_fingerprints f LEFT JOIN console_sub_accounts a ON a.id=f.account_id
  LEFT JOIN console_sub_targets t ON t.account_id=f.account_id AND t.group_id=f.group_id
@@ -368,13 +368,14 @@ func readScopedManagementFingerprintsFrom(ctx context.Context, db controlQueryDB
 	}
 	defer rows.Close()
 	data := []fingerprintRecord{}
+	channelKeys := map[string]string{} // deduplicate decryption across models of the same site target
 	for rows.Next() {
 		var f fingerprintRecord
-		var base, key string
+		var base, key, sampleKey string
 		// Queued, running and unsuccessful checks legitimately have SQL NULL
 		// results. database/sql supports NULL for []byte, but not *json.RawMessage.
 		var result, previous []byte
-		if err = rows.Scan(&f.Source, &f.Provider, &f.Account, &f.Group, &f.Model, &f.State, &f.Message, &f.Revision, &result, &previous, &f.PreviousRevision, &base, &key, &f.UpdatedAtMS, &f.RetainedSamples); err != nil {
+		if err = rows.Scan(&f.Source, &f.Provider, &f.Account, &f.Group, &f.Model, &f.State, &f.Message, &f.Revision, &result, &previous, &f.PreviousRevision, &base, &key, &sampleKey, &f.UpdatedAtMS, &f.RetainedSamples); err != nil {
 			break
 		}
 		f.Result = json.RawMessage(result)
@@ -390,7 +391,21 @@ func readScopedManagementFingerprintsFrom(ctx context.Context, db controlQueryDB
 		if f.Account != "" {
 			revision := tokenHash(base + "\n" + key)
 			if f.State == "done" && !partial && f.Revision != revision {
-				continue
+				// Older imports could re-encrypt the same credential. Recover
+				// only if the completed round is bound to the current identity.
+				if key == "" || sampleKey == "" {
+					continue
+				}
+				identity, found := channelKeys[revision]
+				if !found {
+					if plaintext, err := c.decrypt(key); err == nil && plaintext != "" {
+						identity = tokenHash(base + "\n" + plaintext)
+					}
+					channelKeys[revision] = identity
+				}
+				if identity != sampleKey {
+					continue
+				}
 			}
 			if key == "" {
 				revision = ""

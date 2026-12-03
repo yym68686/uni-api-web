@@ -66,7 +66,8 @@ try {
   await command('Network.enable');
   await command('Page.navigate',{url:origin+'/_audit/session'});
   await until(()=>run(`document.cookie.includes('visual_audit_local=1')`),'fixture session');
-  for (const width of [1280,375,320]) for (const mode of ['success','long','partial','uncertain']) {
+  const keyEditorOnly = process.argv.includes('--key-editor-only');
+  if (!keyEditorOnly) for (const width of [1280,375,320]) for (const mode of ['success','long','partial','uncertain']) {
     await command('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false});
     await command('Network.setCookie',{name:'visual_audit_mode',value:mode,url:origin});
     await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-import-${width}-${mode}`,url:origin});
@@ -124,6 +125,7 @@ try {
   await until(()=>run(`document.cookie.includes('visual_audit_local=1')`), 'fixture session');
   for (const width of [1280,375,320]) {
     await command('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false});
+    if (!keyEditorOnly) {
     await command('Network.setCookie',{name:'visual_audit_mode',value:'success',url:origin});
     await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-${width}-observation`,url:origin});
     await command('Page.navigate',{url:origin+'/?observation-layout='+width+'#view=channels&scope=1'});
@@ -255,6 +257,7 @@ try {
       assert.equal(await firstChannel(),initialFirst);
       console.log('PASS pinning from page 2 on a narrow screen');
     }
+    }
     for (const mode of ['success','long','partial','uncertain']) {
       await command('Network.setCookie',{name:'visual_audit_mode',value:mode,url:origin});
       await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-${width}-${mode}`,url:origin});
@@ -280,7 +283,7 @@ try {
         const dlg=document.querySelector('.routing-key-editor');
         const enabled=text=>[...dlg.querySelectorAll('button')].some(button=>(button.getAttribute('aria-label') || button.textContent.trim())===text && !button.disabled);
         return [...dlg.querySelectorAll('input[type=checkbox]')].filter(box=>!box.disabled).length===34
-          && !dlg.querySelector('${groupMenu}').disabled && ['授权模型','关闭','完成','查看此 Key 的分组','查看分组 gpt-6.2-astradefault（gpt-6.2-astra）'].every(enabled);
+          && !dlg.querySelector('${groupMenu}').disabled && ['关闭','完成','查看此 Key 的分组','查看分组 gpt-6.2-astradefault（gpt-6.2-astra）'].every(enabled);
       })()`),'only the submitted checkbox may be disabled');
       assert.deepEqual(await modelBounds(),stable);
       same(inlineBefore,await bounds(),`${width}/${mode} pending model update`);

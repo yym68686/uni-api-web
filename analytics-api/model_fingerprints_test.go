@@ -340,6 +340,20 @@ func TestModelFingerprintSiteResultInvalidatesAfterKeyRotation(t *testing.T) {
 	if len(read(a.Owner)) != 1 || len(read("other-owner")) != 0 {
 		t.Fatal("scope isolation")
 	}
+	if _, err := s.control.db.Exec(`UPDATE console_model_fingerprints SET sample_state=jsonb_build_object('channel_key',$2::text) WHERE scope=$1`, target.scope(), tokenHash(a.Base+"\nkey-one")); err != nil {
+		t.Fatal(err)
+	}
+	reencrypted, _ := s.control.encrypt("key-one")
+	if _, err := s.control.db.Exec(`UPDATE console_sub_targets SET encrypted_key=$2 WHERE account_id=$1`, a.ID, reencrypted); err != nil {
+		t.Fatal(err)
+	}
+	if len(read(a.Owner)) != 1 {
+		t.Fatal("re-encrypting the same credential hid the completed verdict")
+	}
+	reused, err := s.control.reuseSiteCredential(reencrypted, "key-one")
+	if err != nil || reused != reencrypted {
+		t.Fatal("an unchanged credential should retain its ciphertext")
+	}
 	rotated, _ := s.control.encrypt("key-two")
 	s.control.db.Exec(`UPDATE console_sub_targets SET encrypted_key=$2 WHERE account_id=$1`, a.ID, rotated)
 	if len(read(a.Owner)) != 0 {
@@ -363,7 +377,7 @@ func TestModelFingerprintFailedRetryKeepsLastCompletedVerdict(t *testing.T) {
 	}
 	check := func(state, want string) {
 		t.Helper()
-		records, err := readScopedManagementFingerprintsFrom(ctx, s.control.db, a.Owner, target)
+		records, err := s.control.readScopedManagementFingerprintsFrom(ctx, s.control.db, a.Owner, target)
 		if err != nil || len(records) != 1 || records[0].State != state {
 			t.Fatalf("could not read %s attempt: %+v %v", state, records, err)
 		}
@@ -395,7 +409,7 @@ func TestModelFingerprintFailedRetryKeepsLastCompletedVerdict(t *testing.T) {
 	if _, err := s.control.db.Exec(`UPDATE console_sub_targets SET encrypted_key=$2 WHERE account_id=$1`, a.ID, rotated); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := readScopedManagementFingerprintsFrom(ctx, s.control.db, a.Owner, target)
+	rows, err := s.control.readScopedManagementFingerprintsFrom(ctx, s.control.db, a.Owner, target)
 	if err != nil || len(rows) > 0 && rows[0].PreviousResult != nil {
 		t.Fatalf("prior verdict leaked across key rotation: %+v %v", rows, err)
 	}

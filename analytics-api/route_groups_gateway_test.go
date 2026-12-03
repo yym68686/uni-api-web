@@ -228,6 +228,34 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 	}
 	checkInternal(100)
 	current := call(nil, 200)
+	importedModelGroup := func(view map[string]any) (string, int) {
+		t.Helper()
+		var keys []struct {
+			ID       string                      `json:"id"`
+			Imported map[string]targetRouteGroup `json:"imported_models"`
+		}
+		if err := decodeMap(view["keys"], &keys); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range keys {
+			if key.ID == keyID {
+				return key.Imported[upstream].ID, len(key.Imported)
+			}
+			if len(key.Imported) > 0 {
+				t.Fatal("unrelated Key received imported models")
+			}
+		}
+		t.Fatal("calling Key missing from directory")
+		return "", 0
+	}
+	owned, count := importedModelGroup(current)
+	if owned == "" || count != 100 {
+		t.Fatalf("expected 100 private imported models, got %d", count)
+	}
+	opened := call(map[string]any{"revision": current["revision"], "operation_id": "expose-import", "action": "assign", "id": keyID, "model": upstream, "group": owned, "enabled": true}, 200)
+	checkModels(upstream)
+	current = call(map[string]any{"revision": opened["revision"], "operation_id": "close-import", "action": "model_status", "id": keyID, "model": upstream, "enabled": false}, 200)
+	checkModels()
 	// Explicit group attachment remains separate and doesn't require a Key
 	// mapping, even if an older client still includes the calling-key field.
 	attach := map[string]any{"revision": current["revision"], "operation_id": "attach", "action": "site_channel", "id": groups[0].ID, "model": "m", "account_id": accountID, "site_group_id": 131, "upstream_model": upstream, "calling_key_id": keyID}
@@ -269,6 +297,9 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 	checkModels("m")
 	checkInternal(100)
 	restarted := call(nil, 200)
+	if _, count := importedModelGroup(restarted); count != 99 {
+		t.Fatalf("private import catalogue not restored: %d", count)
+	}
 	if !strings.Contains(mustJSON(restarted["groups"]), "site-route-") {
 		t.Fatal("site channel did not survive restart")
 	}

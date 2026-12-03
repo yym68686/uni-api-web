@@ -232,7 +232,7 @@ func (s *Service) validateFirstImportEvidence(ctx context.Context, tx *sql.Tx, o
 	if account[0].State == "queued" {
 		return fmt.Errorf("%s · %s 正在等待检测，请重新预览", name, target.Name)
 	}
-	fps, err := readScopedManagementFingerprintsFrom(ctx, tx, owner, fingerprintTarget{Account: item.Account, Group: item.Group})
+	fps, err := s.control.readScopedManagementFingerprintsFrom(ctx, tx, owner, fingerprintTarget{Account: item.Account, Group: item.Group})
 	if err != nil {
 		return errors.New("无法核对模型指纹，请重新预览")
 	}

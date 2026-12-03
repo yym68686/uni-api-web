@@ -184,7 +184,7 @@ func (s *Service) modelFingerprints(w http.ResponseWriter, r *http.Request) {
 		target.Account, target.Group = account, id
 	}
 	readAt := time.Now().UnixMilli()
-	data, err := readScopedManagementFingerprintsFrom(r.Context(), s.control.db, owner, target, scopes...)
+	data, err := s.control.readScopedManagementFingerprintsFrom(r.Context(), s.control.db, owner, target, scopes...)
 	if err != nil {
 		http.Error(w, "模型指纹记录读取失败", 503)
 		return

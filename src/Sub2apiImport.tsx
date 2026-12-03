@@ -667,6 +667,7 @@ function Sub2apiImportForm({
         "sub2api",
         "sub-import-options",
         "channel-routes",
+        "route-groups",
         "channel-management",
         "service-tier-members",
         "detail-tier-target",

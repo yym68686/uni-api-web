@@ -7,6 +7,7 @@ export type RoutingGroup = {
 export type CallingKey = {
   id: string; name: string; prefix: string; enabled: boolean; protected: boolean; models: Record<string, string | null>;
   disabled_models?: string[]; managed?: boolean;
+  imported_models?: Record<string, RoutingGroup>;
 };
 export type RouteGroups = {
   revision: string; writable: boolean; groups: RoutingGroup[];

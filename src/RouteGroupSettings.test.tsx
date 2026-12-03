@@ -2,7 +2,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { RouteGroupSettings, type RouteGroups } from "./RouteGroupSettings";
-import { SUB_MODELS } from "./sub2apiModels";
 
 const base: RouteGroups = {revision:"r1", writable:true, keys:[{id:"k",name:"旧服务",prefix:"••••",enabled:true,protected:false,models:{m:"g"},disabled_models:[]}],
   groups:[{id:"g",name:"mdefault",model:"m",channels:["second","first"],disabled:[],legacy_key_id:"k"}],providers:{first:["m"],second:["m"]}};
@@ -183,30 +182,30 @@ it("renames a protected Key without altering the credential or authorization", a
   expect(client.getQueryData(["route-groups","one"])).toMatchObject(next);
 });
 
-it("reuses the complete built-in model list and requires a same-model group to grant access", async () => {
-  const [unrouted,routed] = SUB_MODELS;
-  const view = {...overview,groups:[...overview.groups,{id:"ready",name:`${routed}default`,model:routed,channels:["first"],disabled:[]}]};
-  const {mutations} = setup(() => Response.json({...view,revision:"r2",keys:[{...view.keys[0],models:{m:"g",[routed]:"ready"}},view.keys[1]]}),view);
+it.each([true,false])("lists only this Key's imported models and preserves requested exposure (%s)", async enabled => {
+  const imported = {id:"owned",name:"importdefault",model:"import",channels:["first"],disabled:[]};
+  const alternative = {...imported,id:"alternate",name:"备用接入分组"};
+  const view:RouteGroups = {...overview,groups:[...overview.groups,alternative],keys:[
+    {...overview.keys[0],imported_models:{import:imported}},overview.keys[1],
+  ]};
+  const next:RouteGroups = {...view,revision:"r2",groups:[...view.groups,imported],keys:[
+    {...view.keys[0],imported_models:{},models:{m:"g",import:enabled ? "owned" : "alternate"},disabled_models:enabled ? [] : ["import"]},view.keys[1],
+  ]};
+  const {mutations} = setup(() => Response.json(next),view);
   const key = await openKey();
-  fireEvent.click(key.getByRole("button",{name:"授权模型"}));
-  const dialog = within(screen.getByRole("dialog",{name:"授权模型"}));
-  const models = dialog.getByRole("combobox",{name:"对外模型"});
-  expect(within(models).getByRole("group",{name:"内置模型"}).textContent).toBe(SUB_MODELS.join(""));
-  expect(within(models).getByRole("group",{name:"来源已有模型"})).toHaveTextContent("other");
-  const group = dialog.getByRole("combobox",{name:"路由分组"});
-  const save = dialog.getByRole("button",{name:"确认保存"});
-  fireEvent.change(models,{target:{value:unrouted}});
-  expect(group).toBeDisabled();
-  expect(save).toBeDisabled();
-  expect(dialog.getByText(/还没有这个模型的路由分组/)).toBeVisible();
+  expect(key.queryByRole("button",{name:"授权模型"})).toBeNull();
+  expect(key.queryByRole("rowheader",{name:"other"})).toBeNull();
+  expect(key.getByRole("checkbox",{name:"对外开放 m"})).toBeChecked();
+  const toggle = key.getByRole("checkbox",{name:"对外开放 import"});
+  expect(toggle).not.toBeChecked();
+  const group = key.getByRole("combobox",{name:"import 的路由分组"});
+  expect(group).toHaveValue("owned");
   expect(mutations).toHaveLength(0);
-  fireEvent.change(dialog.getByRole("searchbox"),{target:{value:routed}});
-  fireEvent.change(models,{target:{value:routed}});
-  expect(within(group).getAllByRole("option").map(node=>node.getAttribute("value"))).toEqual(["","ready"]);
-  fireEvent.change(group,{target:{value:"ready"}});
-  fireEvent.click(save);
+  if (enabled) fireEvent.click(toggle);
+  else fireEvent.change(group,{target:{value:"alternate"}});
   await key.findByText("已保存并核对。");
-  expect(mutations).toEqual([expect.objectContaining({action:"assign",id:"k",model:routed,group:"ready"})]);
+  expect((toggle as HTMLInputElement).checked).toBe(enabled);
+  expect(mutations).toEqual([expect.objectContaining({action:"assign",id:"k",model:"import",group:enabled?"owned":"alternate",enabled})]);
 });
 
 it("queues different model writes, keeps other controls live, and finishes after closing the editor", async () => {
@@ -221,7 +220,7 @@ it("queues different model writes, keeps other controls live, and finishes after
   const other = editor.getByRole("checkbox",{name:"对外开放 other"});
   expect(other).toBeEnabled();
   expect(editor.getByRole("combobox",{name:"m 的路由分组"})).toBeEnabled();
-  expect(editor.getByRole("button",{name:"授权模型"})).toBeEnabled();
+  expect(editor.getByRole("searchbox",{name:"搜索模型或分组"})).toBeEnabled();
   expect(editor.getByRole("button",{name:"关闭"})).toBeEnabled();
   fireEvent.click(other);
   expect(mutations).toHaveLength(1);

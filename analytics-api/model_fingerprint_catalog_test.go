@@ -136,7 +136,7 @@ func TestFingerprintCatalogPersistsOnlyVerifiedAndValidatedGenerations(t *testin
 		if _, err = s.control.db.ExecContext(ctx, `UPDATE console_model_fingerprints SET sample_state=jsonb_build_object('reference_key',$3::text,'entries','[{}]'::jsonb) WHERE scope=$1 AND model=$2`, target.scope(), target.Model, fixture.key); err != nil {
 			t.Fatal(err)
 		}
-		records, err := readManagementFingerprintsFrom(ctx, s.control.db, account.Owner)
+		records, err := s.control.readManagementFingerprintsFrom(ctx, s.control.db, account.Owner)
 		if err != nil {
 			t.Fatal(err)
 		}

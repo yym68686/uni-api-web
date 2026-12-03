@@ -4,7 +4,7 @@ import { routeGroupsOptions, routeGroupsPath, type RouteGroups } from "./routeGr
 
 export type ModelAction =
   | {action:"model_status"; id:string; model:string; enabled:boolean}
-  | {action:"assign"; id:string; model:string; group:string|null};
+  | {action:"assign"; id:string; model:string; group:string|null; enabled?:boolean};
 type Job = {action:ModelAction; id:string; expectedBinding:string|null; legacyRoute?:string};
 type State = {active?:Job; queued:Job[]; unconfirmed?:Job; error?:string; saved?:boolean; checking?:boolean};
 const initial:State = {queued:[]};
@@ -47,8 +47,8 @@ function createQueue(client:QueryClient, source:string) {
     const action = job.action;
     const key = Array.isArray(result.keys) && result.keys.find(key => key.id === action.id);
     if (result.last_operation !== job.id || typeof result.revision !== "string" || !Array.isArray(result.groups) || !key ||
-      (action.action === "assign" ? (key.models[action.model] ?? null) !== action.group
-        : !Array.isArray(key.disabled_models) || key.disabled_models.includes(action.model) === action.enabled)) {
+      (action.action === "assign" && (key.models[action.model] ?? null) !== action.group) ||
+      (action.enabled !== undefined && (!Array.isArray(key.disabled_models) || key.disabled_models.includes(action.model) === action.enabled))) {
       throw new Error("回执未确认本次修改。请核对原操作，不要重复提交。");
     }
     if (result.persistence_pending) {
@@ -73,7 +73,8 @@ function createQueue(client:QueryClient, source:string) {
       const key = view?.keys.find(key => key.id === action.id);
       if (!view?.writable || !key || (action.action === "model_status" && !key.models[action.model]) || (action.action === "assign" &&
         ((key.models[action.model] ?? null) !== job.expectedBinding ||
-          (action.group !== null && !view.groups.some(group => group.id === action.group && group.model === action.model)) ||
+          (action.group !== null && key.imported_models?.[action.model]?.id !== action.group &&
+            !view.groups.some(group => group.id === action.group && group.model === action.model)) ||
           legacyRoute(view,action.group) !== job.legacyRoute))) {
         publish({...state,error:`${action.model} 的路由配置已变化，本次修改未提交。`,saved:false});
       } else {

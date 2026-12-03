@@ -16,13 +16,14 @@ import (
 )
 
 // Retain the previous serial reader as an independent behavior oracle for the
-// response, validation, error priority and exclusion order, not for scheduling.
+// response, validation, error priority and exclusion order, using the current
+// internal directory without adopting the concurrent implementation.
 func previousSubOptionsData(ctx context.Context, src controlSource, query url.Values) (map[string]any, int, error) {
 	state, status, err := subGateway(ctx, src, "GET", "/v1/channel-controls", nil)
 	if err != nil {
 		return nil, status, err
 	}
-	keys, status, err := fetchSource(ctx, src, "/v1/api-keys", nil)
+	keys, status, err := fetchSource(ctx, src, "/v1/api-keys", url.Values{"scope": {"internal"}})
 	if err != nil {
 		return nil, status, optionsTestError("无法读取来源 API key")
 	}
@@ -32,7 +33,7 @@ func previousSubOptionsData(ctx context.Context, src controlSource, query url.Va
 		if err != nil {
 			return nil, 400, err
 		}
-		catalog, code, err := fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
+		catalog, code, err := fetchSource(ctx, src, "/v1/model-channels", url.Values{"scope": {"internal"}, "api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
 		if err != nil {
 			return nil, code, optionsTestError("无法读取当前渠道顺序")
 		}
@@ -157,8 +158,8 @@ func TestSubOptionsPreservesSerialResultsAndErrors(t *testing.T) {
 					}
 				case "/v1/model-channels":
 					catalogCalls.Add(1)
-					if !reflect.DeepEqual(r.URL.Query(), url.Values{"api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}}) {
-						t.Error("catalog scope changed")
+					if !reflect.DeepEqual(r.URL.Query(), url.Values{"scope": {"internal"}, "api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}}) {
+						t.Errorf("catalog scope changed: %v", r.URL.Query())
 					}
 					body, code = tc.catalog, tc.catalogCode
 					if body == "" {
