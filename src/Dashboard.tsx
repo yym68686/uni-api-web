@@ -67,6 +67,7 @@ import {
   useChannelControls,
   ChannelControlReset,
   ChannelRowActions,
+  RoutePinButton,
 } from "./ChannelControls";
 import { useChannelRouteDrag } from "./ChannelRouteDrag";
 import { useRouteGroupOrder } from "./useRouteGroupOrder";
@@ -1392,6 +1393,14 @@ export default function Dashboard({
     ? groupOrder.move(from.provider, to.provider, after, pageRows.map(row => row.provider))
     : controls.moveRelative(from, to, after, pageRows);
   const routeDrag = useChannelRouteDrag(JSON.stringify([adjustingChannels, groupOrder.locked, previewingSort, auditScope, currentPage]), routePage, moveRouteRelative);
+  function pinGroupChannel(row: Channel) {
+    if (!groupOrder.moveToTop(row.provider)) return;
+    if (currentPage > 0) setPage(0);
+    requestAnimationFrame(() => {
+      const handles = mainRef.current?.querySelectorAll<HTMLButtonElement>(".observation-table .route-grip:not(:disabled)");
+      [...(handles || [])].find(handle => handle.closest("tr")?.dataset.routeRow === rowId(row))?.focus({preventScroll:currentPage === 0});
+    });
+  }
   function setFilter(name: keyof Filters, value: string) {
     setPage(0);
     setPageFilters((current) => ({
@@ -2249,7 +2258,7 @@ export default function Dashboard({
                 </details>
               </div>}
               {adjustingChannels && <span id={routeHelpId} className="sr-only">{groupOrder.active
-                ? "拖动只改变当前页可见渠道的相对顺序。可用上下方向键移动，Home 移到本页可见渠道首位。"
+                ? "拖动或按上下方向键可调整当前页可见渠道的相对顺序。点置顶或按 Home 移到整个分组的第一位。"
                 : "在当前页的同一来源内拖动渠道。键盘可用上下方向键移动，Home 置顶。同一渠道的所有模型一起移动。"}</span>}
               {view === "balances" && <WorkbenchTabs label="余额视图" value={balanceView} onChange={setBalanceView} tabs={[["wallets","站点钱包"],["channels","关联渠道"]]} />}
               {view === "balances" && balanceView === "wallets" ? <section className="wallet-summary" aria-label="站点钱包">
@@ -2337,7 +2346,11 @@ export default function Dashboard({
                                   event.preventDefault();
                                   const handle = event.currentTarget;
                                   if (groupOrder.active) {
-                                    const target = pageRows[direction ? index + direction : 0];
+                                    if (!direction) {
+                                      pinGroupChannel(row);
+                                      return;
+                                    }
+                                    const target = pageRows[index + direction];
                                     if (target) moveRouteRelative(row, target, direction > 0);
                                   } else if (direction) controls.move(row, direction, pageRows);
                                   else controls.moveToTop(row);
@@ -2354,10 +2367,14 @@ export default function Dashboard({
                                 </span>
                               </button>
                               {control && <ChannelRowActions row={row} controls={controls} state={control} disabled={routeDisabled} />}
-                              {groupOrder.active && <label className="route-disable" title="仅在当前分组停用">
-                                <input type="checkbox" aria-label={`组内停用 ${routeLabel}`} checked={groupOrder.disabled?.includes(row.provider) ?? false}
-                                  disabled={routeDisabled} onChange={event => groupOrder.toggle(row.provider, event.target.checked)} />
-                              </label>}
+                              {groupOrder.active && <div className="route-row-actions">
+                                <RoutePinButton label={routeLabel} title="置顶到当前分组的第一位"
+                                  disabled={routeDisabled || groupOrder.channels?.[0] === row.provider} onClick={() => pinGroupChannel(row)} />
+                                <label className="route-disable" title="仅在当前分组停用">
+                                  <input type="checkbox" aria-label={`组内停用 ${routeLabel}`} checked={groupOrder.disabled?.includes(row.provider) ?? false}
+                                    disabled={routeDisabled} onChange={event => groupOrder.toggle(row.provider, event.target.checked)} />
+                                </label>
+                              </div>}
                             </div></td>
                             {checkingChannels && (observedDetection.project === "quality"
                               ? <ChannelCheckAction row={row} checks={checks} />

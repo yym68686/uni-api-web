@@ -415,6 +415,15 @@ export function useChannelControls({
   };
 }
 export type ChannelControls = ReturnType<typeof useChannelControls>;
+export function RoutePinButton({label, title, disabled, onClick}:{
+  label:string; title:string; disabled:boolean; onClick:()=>void;
+}) {
+  return <button type="button" className="icon-button route-pin" aria-label={`置顶 ${label}`} title={title}
+    disabled={disabled} onClick={onClick}>
+    <ArrowUpToLine size={14} aria-hidden="true" />
+  </button>;
+}
+
 export function ChannelRowActions({ row, controls, state, disabled }: {
   row: Channel;
   controls: ChannelControls;
@@ -424,10 +433,8 @@ export function ChannelRowActions({ row, controls, state, disabled }: {
   const label = `${row.source_name || row.source_id || ""} ${channelName(row)} ${row.model}`.trim();
   const stopped = state.rule.disabled.includes(row.provider) || state.inherited;
   return <div className="route-row-actions">
-    <button type="button" className="icon-button route-pin" aria-label={`置顶 ${label}`} title="置顶到此来源的第一位"
-      disabled={disabled || state.order[0] === row.provider} onClick={() => controls.moveToTop(row)}>
-      <ArrowUpToLine size={14} aria-hidden="true" />
-    </button>
+    <RoutePinButton label={label} title="置顶到此来源的第一位"
+      disabled={disabled || state.order[0] === row.provider} onClick={() => controls.moveToTop(row)} />
     <label className="route-disable" title={state.inherited ? "从上级路由规则继承停用" : "临时停用"}>
       <input type="checkbox" aria-label={`临时停用 ${label}`} checked={stopped} disabled={disabled || state.inherited}
         onChange={event => controls.toggle(row, event.target.checked)} />

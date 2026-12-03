@@ -33,6 +33,31 @@ function fixture(start = selection) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("group order drafts", () => {
+  it("pins a channel ahead of all hidden members, preserves their relative order, and applies only to this group", async () => {
+    const hiddenFirst = {...first,channels:["hidden","a","b","c"]};
+    const {result,mock,cache,body} = fixture({...selection,group:hiddenFirst});
+    act(() => result.current.start());
+    act(() => {
+      expect(result.current.moveToTop("hidden")).toBe(false);
+      expect(result.current.moveToTop("other-group")).toBe(false);
+    });
+    expect(result.current.dirty).toBe(false);
+    act(() => {expect(result.current.moveToTop("a")).toBe(true);});
+    expect(result.current.channels).toEqual(["a","hidden","b","c"]);
+    act(() => result.current.discard());
+    expect(mock).not.toHaveBeenCalled();
+    act(() => result.current.start());
+    act(() => {expect(result.current.moveToTop("c")).toBe(true);});
+    const pinned = {...hiddenFirst,channels:["c","hidden","a","b"]};
+    expect(result.current.channels).toEqual(pinned.channels);
+    expect(result.current.disabled).toEqual(["hidden"]);
+    mock.mockImplementation(async () => Response.json({...directory,revision:"r2",groups:[pinned,other],last_operation:body(0).operation_id}));
+    await act(async () => result.current.apply());
+    expect(body(0)).toMatchObject({action:"save_group",id:first.id,channels:pinned.channels,disabled:["hidden"]});
+    expect(cache.getQueryData<RouteGroups>(east)?.groups).toEqual([pinned,other]);
+    expect(cache.getQueryData(west)).toEqual(directory);
+  });
+
   it("reorders only the visible slots, restores a cancelled draft, and saves the selected group without changing other groups or Key assignments", async () => {
     const {result,mock,rerender,cache,body} = fixture();
     act(() => result.current.start());
@@ -83,6 +108,7 @@ describe("group order drafts", () => {
     act(() => result.current.dismiss());
     expect(result.current.stale).toBe(true);
     expect(result.current.channels).toEqual(["b","hidden","a","c"]);
+    act(() => {expect(result.current.moveToTop("c")).toBe(false);});
     act(() => result.current.apply());
     expect(mock).toHaveBeenCalledTimes(1);
     act(() => result.current.discard());

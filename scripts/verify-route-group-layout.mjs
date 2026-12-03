@@ -146,9 +146,20 @@ try {
         await dragFirst();
         await click('.route-editor-actions button','取消调整');
         assert.deepEqual(await labels(),order);
+        await enterOrder();
+        assert.equal(await run(`document.querySelector('.observation-table .route-pin').disabled`),true);
+        await run(`[...document.querySelectorAll('.observation-table .route-grip')].at(-1).focus()`);
+        await command('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'Home',code:'Home',windowsVirtualKeyCode:36});
+        await command('Input.dispatchKeyEvent',{type:'keyUp',key:'Home',code:'Home',windowsVirtualKeyCode:36});
+        await until(async()=> (await labels())[0]===order[2],'Home pins the last channel');
+        await click('.route-editor-actions button','取消调整');
+        assert.deepEqual(await labels(),order);
       }
       await enterOrder();
-      await dragFirst();
+      await run(`document.querySelectorAll('.observation-table .route-pin')[1].click()`);
+      await until(async()=> (await labels())[0]===order[1],'pin button puts a channel first');
+      await until(()=>run(`document.activeElement === document.querySelector('.observation-table .route-grip')`),'focus follows the pinned channel');
+      assert.equal(await run(`document.querySelector('.observation-table .route-pin').disabled`),true);
       const orderBounds = () => run(`(() => {
         const box = node => ['x','y','width','height'].map(key=>Math.round(node.getBoundingClientRect()[key]*10)/10);
         const root=document.documentElement;
@@ -178,7 +189,27 @@ try {
         await click('.route-editor-actions button','完成调整');
         assert.deepEqual(await labels(),[order[1],order[0],order[2]]);
       }
-      console.log(`PASS ${width}px in-table group drag (${mode})`);
+      console.log(`PASS ${width}px in-table group ordering (${mode})`);
+    }
+    if (width===375) {
+      await command('Network.setCookie',{name:'visual_audit_mode',value:'success',url:origin});
+      await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-order-pages`,url:origin});
+      const params = new URLSearchParams({view:'channels',scope:'1',routeGroup:JSON.stringify(['source-1','audit-default-0'])});
+      await command('Page.navigate',{url:origin+'/?order-pages#'+params});
+      const firstChannel = () => run(`document.querySelector('.observation-table tbody .channel-link')?.getAttribute('aria-label')`);
+      const initialFirst = await until(firstChannel,'first channel on page 1');
+      await run(`document.querySelector('.channel-filter-disclosure').open = true;
+        [...document.querySelectorAll('.channel-filter-disclosure .workbench-tabs button')].find(button=>button.textContent.trim()==='工具').click()`);
+      await click('.route-edit-trigger','调整顺序');
+      await click('.pagination button','下一页');
+      const target = await until(async()=>{const name=await firstChannel();return name?.includes('extra-order-23') && name;},'first channel on page 2');
+      await run(`document.querySelector('.observation-table .route-pin:not(:disabled)').click()`);
+      await until(()=>run(`document.querySelector('.pagination [aria-label="上一页"]').disabled
+        && document.querySelector('.observation-table tbody .channel-link').getAttribute('aria-label') === ${JSON.stringify(target)}
+        && document.activeElement === document.querySelector('.observation-table .route-grip')`),'pinning from page 2 returns to the moved channel');
+      await click('.route-editor-actions button','取消调整');
+      assert.equal(await firstChannel(),initialFirst);
+      console.log('PASS pinning from page 2 on a narrow screen');
     }
     for (const mode of ['success','long','partial','uncertain']) {
       await command('Network.setCookie',{name:'visual_audit_mode',value:mode,url:origin});

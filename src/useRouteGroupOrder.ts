@@ -64,6 +64,16 @@ export function useRouteGroupOrder(selection: Selection | undefined, editable: b
       return channels === current.channels ? current : {...current,channels};
     });
   }
+  function moveToTop(provider: string) {
+    if (!active || locked || inFlight.current || active.channels.indexOf(provider) <= 0) return false;
+    setDraft(current => {
+      if (!current || current.scope !== active.scope) return current;
+      const index = current.channels.indexOf(provider);
+      if (index <= 0) return current;
+      return {...current,channels:[provider,...current.channels.slice(0,index),...current.channels.slice(index+1)]};
+    });
+    return true;
+  }
   function toggle(provider: string, stopped: boolean) {
     if (!active || locked || inFlight.current || !active.channels.includes(provider)) return;
     setDraft(current => current?.scope !== active.scope ? current : {
@@ -148,7 +158,7 @@ export function useRouteGroupOrder(selection: Selection | undefined, editable: b
   }
   return {
     active, channels:active?.channels, disabled:active?.disabled, dirty, stale, locked, busy, feedback, saved,
-    start, discard, move, toggle, apply, reload,
+    start, discard, move, moveToTop, toggle, apply, reload,
     confirm: () => send(false), reconcile: () => send(true),
     dismiss: () => { if (!inFlight.current && feedback?.kind !== "pending") setFeedback(null); },
   };

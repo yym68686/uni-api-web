@@ -15,6 +15,10 @@ const channels = Array.from({length:30},(_,i)=>{
   const started=2460-i*9, share=i===0?0.98:i===1?0.56:0.94-i*.004, success=Math.round(started*share);
   return {source_id:s.id,source_name:s.name,label:provider,provider,model,upstream_model:i===0?model+'-very-long-upstream-model-identifier-2026':model,endpoint:'all',stream:null,eligible:i!==3&&i!==1,reason:i===3?'channel_cooldown':i===1?'temporarily_disabled':'eligible',engine:'gpt',stats:i===2?baseStats:{...baseStats,started,success,failed:started-success,success_rate_denominator:started,success_rate:success/started,inflight:i%6,input_tokens:1234567,output_tokens:199002,cache_read_tokens:763226,usage_samples:2432,estimated_cost_usd:10.65+i/17,last_success_at:Math.floor(at/1000)-i*32}};
 });
+const extraOrderChannels = Array.from({length:24},(_,i) => ({
+  ...channels[0],provider:`extra-order-${i+1}`,label:`extra-order-${i+1}`,upstream_model:models[0],
+}));
+const observationFixture = scope => scope.includes('-order-pages') ? [...channels,...extraOrderChannels] : channels;
 const managed = channels.map(c=>({...c,name:c.provider,kind:'configured',account_id:'',group_id:0,account_ids:[],base:'https://mock-gateway.example.test/v1',api_key_id:'',key_position:0,key_prefix:'',positions:{},revision:'r1',manageable:true,models:[c.model],model_mappings:{[c.model]:c.upstream_model},probe_fingerprint:'audit-only'}));
 const tierScope = 'a'.repeat(64);
 const fixtureRouting = new Map();
@@ -50,7 +54,7 @@ const auditRouteOperations = new Map();
 const auditRouteChanges = new Map();
 function auditRouteView(sid, scope) {
   const routeModels = [...models, 'model-with-an-unbroken-identifier-'.repeat(4), ...Array.from({length:30},(_,i)=>`model-fixture-${i}`)];
-  const observationChannels = channels.filter(channel => channel.source_id === sid && channel.model === models[0]);
+  const observationChannels = observationFixture(scope).filter(channel => channel.source_id === sid && channel.model === models[0]);
   const result = {revision:'r1',writable:true,
     groups:[...routeModels.map((model,i)=>({id:`audit-default-${i}`,name:model+'default',model,channels:[longName,'备用渠道'],disabled:[],legacy_key_id:'fixture-key'})),
       {id:'custom-experiment',name:sid==='source-2' ? '备用来源分组' : '实验分组',model:models[0],channels:['备用渠道'],disabled:[]}],
@@ -199,12 +203,12 @@ const plugin = {
         ]}});
       }
       if (path.endsWith('/automations/audit')) return json({data:[{id:1,task_id:'fixture-task',task_name:'模拟路由排序',run_at:new Date(at).toISOString(),status:'suggested',source_id:'source-1',model:models[0],reason:'样本达到阈值，建议检查顺序。',before_order:[longName,'渠道-13'],after_order:['渠道-13',longName],changes:[],policy:{},metrics:{comparisons:['按最近一小时的成功率比较']}}]});
-      if (path.endsWith('/model-channels') || path.endsWith('/channel-metrics')) return json({data:scope(channels),snapshot_revision:'r1',generated_at:Math.floor(at/1000)});
+      if (path.endsWith('/model-channels') || path.endsWith('/channel-metrics')) return json({data:scope(observationFixture(routeScope)),snapshot_revision:'r1',generated_at:Math.floor(at/1000)});
       if (path.endsWith('/analytics')) {
         const mode = /(?:^|; *)visual_audit_metrics=(slow|fail)(?:;|$)/.exec(req.headers.cookie || '')?.[1];
         if (mode) await delay();
         if (mode === 'fail') return json({message:'模拟统计读取失败'},500);
-        return json({data:scope(channels).filter(c => !url.searchParams.get('model') || c.model === url.searchParams.get('model')),total:{requests:25391,attempts:33011,success:31740,failed:1271,input_tokens:32901122,output_tokens:3918242,cache_read_tokens:23045018,estimated_cost_usd:431.289}, models:[],from:Math.floor(at/1000)-(url.searchParams.get('range') === '1h' ? 3600 : 86400),to:Math.floor(at/1000),generated_at:Math.floor(at/1000),coverage:'full',source_freshness:sources.map(s=>({source_id:s.id,latest_fact_at:Math.floor(at/1000)-5,last_exporter_seen_at:Math.floor(at/1000)-4}))});
+        return json({data:scope(observationFixture(routeScope)).filter(c => !url.searchParams.get('model') || c.model === url.searchParams.get('model')),total:{requests:25391,attempts:33011,success:31740,failed:1271,input_tokens:32901122,output_tokens:3918242,cache_read_tokens:23045018,estimated_cost_usd:431.289}, models:[],from:Math.floor(at/1000)-(url.searchParams.get('range') === '1h' ? 3600 : 86400),to:Math.floor(at/1000),generated_at:Math.floor(at/1000),coverage:'full',source_freshness:sources.map(s=>({source_id:s.id,latest_fact_at:Math.floor(at/1000)-5,last_exporter_seen_at:Math.floor(at/1000)-4}))});
       }
       if (path.endsWith('/channel-spend')) {
         await delay();
