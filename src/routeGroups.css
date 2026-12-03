@@ -198,7 +198,10 @@
 .routing-flat-page .routing-footer { border: 0; background: transparent; }
 .routing-flat-page .routing-notice { padding-inline: 0; }
 .routing-keys-table thead th:first-child { width: 43%; }
-.routing-keys-table thead th:last-child { width: 295px; }
+.routing-keys-table thead th:last-child { width: 105px; }
+.routing-keys-table .intent-menu-context { text-align: start; }
+.routing-keys-table .intent-menu-panel button[data-danger]:not(:disabled) { color: var(--danger); }
+.routing-keys-table .intent-menu-panel button:disabled { color: var(--muted); opacity: .65; }
 .routing-key-editor { --dialog-width: 53rem; height: min(42rem, calc(100dvh - 24px)); }
 .routing-key-editor-tools { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 var(--routing-gutter) 10px; }
 .routing-key-editor-tools .routing-search { flex: 1; }
@@ -254,8 +257,7 @@
   .routing-flat-toolbar .routing-group-filters .routing-search { grid-column: auto; }
   .routing-keys-page .routing-flat-toolbar .routing-group-filters { grid-template-columns: minmax(0,2fr) minmax(0,3fr); }
   .routing-keys-table thead th:first-child { width: 39%; }
-  .routing-keys-table thead th:last-child { width: 105px; }
-  .routing-keys-table .routing-group-actions .button { width: 100%; }
+  .routing-keys-table .intent-menu-trigger.button.small { min-height: 44px; }
 }
 @media (max-width: 365px) {
   .routing-toolbar { gap: 5px; }

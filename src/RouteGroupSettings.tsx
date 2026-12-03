@@ -4,6 +4,7 @@ import { useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent,
 import { ApiError, controlRequest } from "./api";
 import { CompactDialogHeader } from "./CompactDialog";
 import { CircleCheck, Copy, KeyRound, Layers, Plus, RefreshCw, Search } from "./icons";
+import { IntentMenu } from "./IntentMenu";
 import { invalidateModelRoutes, legacyRoute, modelRouteWrites, type ModelAction } from "./modelRouteWrites";
 import { SUB_MODELS } from "./sub2apiModels";
 import { routeGroupsOptions, routeGroupsPath, type CallingKey, type RouteGroups, type RoutingGroup } from "./routeGroupData";
@@ -268,25 +269,20 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
             <tbody>{visibleKeys.map(key => <tr key={key.id} className="routing-row">
               <th scope="row"><strong>{key.name}</strong><code className="routing-row-meta">{key.prefix}</code></th>
               <td><KeyState callingKey={key} /><span className="routing-row-meta"><span>{enabledCounts.get(key.id) ?? 0} 个模型</span>{key.protected && <span>受保护</span>}</span></td>
-              <td><div className="routing-actions routing-group-actions">
-                <button type="button" className="button small" aria-label={`编辑 ${key.name}`} onClick={event => {
-                  keyEditorOpener.current = event.currentTarget; chooseKey(key.id);
-                }}>编辑</button>
-                <button type="button" className="button small" aria-label={`复制 ${key.name}`} title="复制完整 API Key"
-                  aria-busy={keyCopy.copying === key.id} aria-disabled={keyCopy.copying === key.id}
-                  onClick={event => void keyCopy.copy(key,event.currentTarget)}>复制</button>
-                <button type="button" className="button small" aria-label={`重命名 ${key.name}`}
-                  title={!Array.isArray(key.disabled_models) ? "来源需更新 uni-api" : undefined}
-                  disabled={!writable || !Array.isArray(key.disabled_models)}
-                  onClick={event => begin({type:"renameKey",key},event.currentTarget)}>重命名</button>
-                {!key.protected && <>
-                  <button type="button" className="button small" disabled={!writable} onClick={() => begin({type:"confirm",title:key.enabled ? "停用调用 Key" : "启用调用 Key",
+              <td><IntentMenu label={`${keyLabels.get(key.id)} 的操作`} context={key.name} triggerText="操作" items={[
+                {label:"编辑", run:trigger => {keyEditorOpener.current = trigger; chooseKey(key.id);}},
+                {label:keyCopy.copying === key.id ? "正在复制…" : "复制", title:"复制完整 API Key",
+                  disabled:keyCopy.copying === key.id, run:trigger => void keyCopy.copy(key,trigger)},
+                {label:"重命名", title:!Array.isArray(key.disabled_models) ? "来源需更新 uni-api" : undefined,
+                  disabled:!writable || !Array.isArray(key.disabled_models), run:trigger => begin({type:"renameKey",key},trigger)},
+                ...(!key.protected ? [
+                  {label:key.enabled ? "停用" : "恢复启用", disabled:!writable, run:(trigger:HTMLButtonElement) => begin({type:"confirm",title:key.enabled ? "停用调用 Key" : "启用调用 Key",
                     description:key.enabled ? `停用后，${key.name} 暂时无法发起请求。已有模型授权会保留。` : `重新启用 ${key.name}，恢复已保存的模型授权。`,
-                    action:{action:"key_status",id:key.id,enabled:!key.enabled}})}>{key.enabled ? "停用" : "恢复启用"}</button>
-                  <button type="button" className="button small danger" disabled={!writable} onClick={() => begin({type:"confirm",title:"撤销并删除调用 Key",
-                    description:`${key.name}：此操作无法恢复，历史记录和共享分组会保留。`,action:{action:"delete_key",id:key.id}})}>删除 Key</button>
-                </>}
-              </div></td>
+                    action:{action:"key_status",id:key.id,enabled:!key.enabled}},trigger)},
+                  {label:"删除 Key", danger:true, disabled:!writable, run:(trigger:HTMLButtonElement) => begin({type:"confirm",title:"撤销并删除调用 Key",
+                    description:`${key.name}：此操作无法恢复，历史记录和共享分组会保留。`,action:{action:"delete_key",id:key.id}},trigger)},
+                ] : []),
+              ]} /></td>
             </tr>)}</tbody>
           </table>{!visibleKeys.length && <p className="routing-empty">{query.isPending ? "正在读取调用 Key…" : query.isError ? "未能读取在线配置" : keys.length ? "没有匹配的 Key" : "还没有调用 Key"}</p>}</div>
           : <>

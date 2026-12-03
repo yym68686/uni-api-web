@@ -120,7 +120,8 @@ it("opens the dedicated Key list for the selected source and sends its chosen Ke
   expect(await screen.findByRole("rowheader",{name:/west · Key/})).toBeVisible();
   expect(screen.queryByRole("heading",{name:"API Key 管理"})).toBeNull();
   expect(screen.queryByRole("button",{name:"创建分组"})).toBeNull();
-  fireEvent.click(screen.getByRole("button",{name:"编辑 west · Key"}));
+  fireEvent.click(screen.getByRole("button",{name:"west · Key 的操作"}));
+  fireEvent.click(screen.getByRole("menuitem",{name:"编辑"}));
   const edit = within(screen.getByRole("dialog",{name:"编辑 API Key"}));
   fireEvent.click(edit.getByRole("button",{name:"查看此 Key 的分组"}));
   expect(jump).toHaveBeenCalledWith("west","west");

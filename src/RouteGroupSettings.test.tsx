@@ -32,13 +32,25 @@ function setup(reply:(body:Record<string,unknown>)=>Response|Promise<Response>, 
   return {mutations,client};
 }
 
+const keyMenuButton = (name = "旧服务") => screen.findByRole("button",{name:`${name} 的操作`});
+
+async function openKeyMenu(name?:string) {
+  const trigger = await keyMenuButton(name);
+  if (trigger.getAttribute("aria-expanded") !== "true") fireEvent.click(trigger);
+  return within(screen.getByRole("menu"));
+}
+
+async function runKeyAction(action:string, name?:string) {
+  fireEvent.click((await openKeyMenu(name)).getByRole("menuitem",{name:action}));
+}
+
 async function openKey(name = "旧服务") {
-  fireEvent.click(await screen.findByRole("button",{name:`编辑 ${name}`}));
+  await runKeyAction("编辑",name);
   return within(screen.getByRole("dialog",{name:"编辑 API Key"}));
 }
 
 async function create() {
-  await screen.findByRole("button",{name:"编辑 旧服务"});
+  await keyMenuButton();
   fireEvent.click(await screen.findByRole("button",{name:"创建 Key"}));
   const dialog = screen.getByRole("dialog",{name:"创建调用 API Key"});
   fireEvent.change(within(dialog).getByRole("textbox",{name:"Key 名称"}),{target:{value:"new key"}});
@@ -77,22 +89,46 @@ it("distinguishes imported and inherited groups by their current source Key name
   expect(await within(select).findByRole("option",{name:"mdefault · 来源 Key：更名后的服务 · 已接入渠道"})).toHaveValue("owned");
 });
 
+it("uses one keyboard-accessible menu per row and leaves read-only actions available", async () => {
+  setup(() => Response.json(overview),{...overview,writable:false});
+  const trigger = await keyMenuButton("实验服务");
+  expect(within(trigger.closest("tr")!).getAllByRole("button")).toEqual([trigger]);
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.keyDown(trigger,{key:"ArrowDown"});
+  const menu = within(screen.getByRole("menu",{name:"实验服务"}));
+  const edit = menu.getByRole("menuitem",{name:"编辑"});
+  const copy = menu.getByRole("menuitem",{name:"复制"});
+  expect(edit).toHaveFocus();
+  expect(copy).toBeEnabled();
+  for (const name of ["重命名","恢复启用","删除 Key"]) expect(menu.getByRole("menuitem",{name})).toBeDisabled();
+  fireEvent.keyDown(edit,{key:"ArrowDown"});
+  expect(copy).toHaveFocus();
+  fireEvent.keyDown(copy,{key:"Escape"});
+  expect(trigger).toHaveFocus();
+  expect(screen.queryByRole("menu")).toBeNull();
+  await openKey("实验服务");
+  fireEvent.click(screen.getByRole("button",{name:"完成"}));
+  await waitFor(() => expect(trigger).toHaveFocus());
+});
+
 it("copies just the requested row, without sharing its secret with the list or query cache", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator",Object.assign(Object.create(navigator),{clipboard:{writeText}}));
   let respond!: (response:Response)=>void;
   const readKey = vi.fn(() => new Promise<Response>(done => {respond = done;}));
   const {client,mutations} = setup(() => Response.json(overview),overview,{},readKey);
-  const button = await screen.findByRole("button",{name:"复制 实验服务"});
+  const button = await keyMenuButton("实验服务");
   expect(readKey).not.toHaveBeenCalled();
-  expect(screen.getByRole("button",{name:"复制 旧服务"})).toBeEnabled();
-  fireEvent.click(button);
-  expect(button).toHaveAttribute("aria-busy","true");
-  expect(screen.getByRole("button",{name:"编辑 实验服务"})).toBeEnabled();
+  expect(await keyMenuButton()).toBeEnabled();
+  await runKeyAction("复制","实验服务");
+  expect(button).toHaveAttribute("aria-expanded","false");
+  const menu = await openKeyMenu("实验服务");
+  expect(menu.getByRole("menuitem",{name:"正在复制…"})).toBeDisabled();
+  expect(menu.getByRole("menuitem",{name:"编辑"})).toBeEnabled();
   expect(readKey.mock.calls).toEqual([["new"]]);
   respond(Response.json({secret:"fixture-private"}));
   expect(await screen.findByText("已复制 API Key")).toBeVisible();
-  expect(button).toHaveAttribute("aria-busy","false");
+  expect(menu.getByRole("menuitem",{name:"复制"})).toBeEnabled();
   expect(writeText).toHaveBeenCalledWith("fixture-private");
   expect(document.body).not.toHaveTextContent("fixture-private");
   expect(JSON.stringify(client.getQueryData(["route-groups","one"]))).not.toContain("fixture-private");
@@ -102,8 +138,8 @@ it("copies just the requested row, without sharing its secret with the list or q
 it("offers manual copying when clipboard access fails and clears the revealed key on close", async () => {
   vi.stubGlobal("navigator",Object.assign(Object.create(navigator),{clipboard:{writeText:vi.fn().mockRejectedValue(new Error("denied"))}}));
   setup(() => Response.json(base),base,{},() => Response.json({secret:"fixture-private"}));
-  const button = await screen.findByRole("button",{name:"复制 旧服务"});
-  fireEvent.click(button);
+  const button = await keyMenuButton();
+  await runKeyAction("复制");
   const dialog = within(await screen.findByRole("dialog",{name:"复制 API Key"}));
   const input = dialog.getByRole<HTMLInputElement>("textbox",{name:"API Key"});
   expect(input).toHaveValue("fixture-private");
@@ -117,14 +153,14 @@ it("shows a separate retryable error dialog if the credential cannot be read", a
   const message = "读取失败".repeat(200);
   const readKey = vi.fn(() => new Response(message,{status:502}));
   setup(() => Response.json(base),base,{},readKey);
-  const button = await screen.findByRole("button",{name:"复制 旧服务"});
-  fireEvent.click(button);
+  const button = await keyMenuButton();
+  await runKeyAction("复制");
   const dialog = within(await screen.findByRole("dialog",{name:"复制 API Key 失败"}));
   expect(dialog.getByRole("alert")).toHaveTextContent(message);
   expect(document.querySelector(".routing-table")).not.toHaveTextContent(message);
   fireEvent.click(dialog.getByRole("button",{name:"关闭详情"}));
-  expect(button).toHaveAttribute("aria-busy","false");
-  fireEvent.click(button);
+  await waitFor(() => expect(button).toHaveFocus());
+  await runKeyAction("复制");
   expect(await screen.findByRole("dialog",{name:"复制 API Key 失败"})).toBeVisible();
   expect(readKey).toHaveBeenCalledTimes(2);
 });
@@ -154,11 +190,11 @@ it("keeps a long definite rejection in its dialog and leaves the original routes
 
 it("keeps other keys' authorizations out of the detail table and exposes the default group's full name and channel order", async () => {
   setup(() => Response.json(base),overview);
-  await screen.findByRole("button",{name:"编辑 旧服务"});
+  await keyMenuButton();
   expect(screen.getByRole("table",{name:"调用 Key 列表"})).toBeVisible();
   expect(screen.queryByRole("table",{name:"模型授权"})).toBeNull();
   expect(screen.getByText("受保护")).toBeVisible();
-  expect(within(screen.getByRole("row",{name:/旧服务/})).queryByRole("button",{name:"删除 Key"})).toBeNull();
+  expect((await openKeyMenu()).queryByRole("menuitem",{name:"删除 Key"})).toBeNull();
   const key = await openKey();
   const inspect = key.getByRole("button",{name:"查看分组 mdefault（m）"});
   expect(key.getByRole("combobox",{name:"m 的路由分组"})).toHaveValue("g");
@@ -170,7 +206,7 @@ it("keeps other keys' authorizations out of the detail table and exposes the def
   expect(within(order).getAllByRole("listitem").map(row=>row.textContent)).toEqual(["1second","2first"]);
   fireEvent.click(within(details).getByRole("button",{name:"完成"}));
   fireEvent.click(key.getByRole("button",{name:"完成"}));
-  expect(screen.getByRole("button",{name:"恢复启用"})).toBeEnabled();
+  expect((await openKeyMenu("实验服务")).getByRole("menuitem",{name:"恢复启用"})).toBeEnabled();
   await openKey("实验服务");
   expect(screen.getByRole("rowheader",{name:"other"})).toBeVisible();
   expect(screen.queryByRole("rowheader",{name:"m"})).toBeNull();
@@ -239,7 +275,7 @@ it.each(["partial","unknown","mismatch"])("keeps the last confirmed model status
 it("renames a protected Key without altering the credential or authorization", async () => {
   const next = {...overview,revision:"r2",keys:[{...overview.keys[0],name:"生产业务"},overview.keys[1]]};
   const {mutations,client} = setup(() => Response.json(next),overview);
-  fireEvent.click(await screen.findByRole("button",{name:"重命名 旧服务"}));
+  await runKeyAction("重命名");
   const dialog = within(screen.getByRole("dialog",{name:"重命名 API Key"}));
   const input = dialog.getByRole("textbox",{name:"Key 名称"});
   expect(input).toHaveValue("旧服务");
@@ -247,7 +283,7 @@ it("renames a protected Key without altering the credential or authorization", a
   fireEvent.click(dialog.getByRole("button",{name:"确认保存"}));
   const renamed = await screen.findByRole("row",{name:/生产业务/});
   expect(renamed).toHaveTextContent("受保护");
-  expect(within(renamed).queryByRole("button",{name:"删除 Key"})).toBeNull();
+  expect((await openKeyMenu("生产业务")).queryByRole("menuitem",{name:"删除 Key"})).toBeNull();
   expect(mutations).toEqual([expect.objectContaining({action:"rename_key",id:"k",name:"生产业务",revision:"r1"})]);
   expect(client.getQueryData(["route-groups","one"])).toMatchObject(next);
 });
@@ -310,7 +346,7 @@ it("stops, restores and deletes an ordinary Key without overwriting its model gr
     return Response.json(view);
   });
   for (const [button,title] of [["停用","停用调用 Key"],["恢复启用","启用调用 Key"],["删除 Key","撤销并删除调用 Key"]]) {
-    fireEvent.click(await screen.findByRole("button",{name:button}));
+    await runKeyAction(button);
     const dialog = within(screen.getByRole("dialog",{name:title}));
     fireEvent.click(dialog.getByRole("button",{name:"确认保存"}));
     await screen.findByText("已保存并核对。");

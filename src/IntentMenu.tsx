@@ -5,7 +5,7 @@ import "./intentMenu.css";
 
 type Point = { x: number; y: number };
 type Rect = Pick<DOMRect, "left" | "right" | "top" | "bottom">;
-type Action = { label: string; run: () => void; disabled?: boolean; danger?: boolean };
+type Action = { label: string; run: (trigger: HTMLButtonElement) => void; disabled?: boolean; danger?: boolean; title?: string };
 type Item = Action | { label: string; children: Action[] };
 const openDelay = 140;
 const closeDelay = 240;
@@ -25,7 +25,7 @@ function menuButtons(list: HTMLElement | null) {
   return Array.from(list?.querySelectorAll<HTMLButtonElement>(":scope > li > button:not(:disabled)") ?? []);
 }
 
-export function IntentMenu({ label, context, items }: { label: string; context: string; items: Item[] }) {
+export function IntentMenu({ label, context, items, triggerText = "更多" }: { label: string; context: string; items: Item[]; triggerText?: string }) {
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -159,8 +159,9 @@ export function IntentMenu({ label, context, items }: { label: string; context: 
     event.stopPropagation();
   }
   function action(item: Action) {
+    const button = trigger.current;
     close(true);
-    item.run();
+    if (button) item.run(button);
   }
   const selected = items[branch];
   return <div className="intent-menu" ref={root} onBlur={event => {
@@ -187,7 +188,7 @@ export function IntentMenu({ label, context, items }: { label: string; context: 
           }
         }
       }}>
-      <Ellipsis /> <span>更多</span>
+      <Ellipsis /> <span>{triggerText}</span>
     </button>
     {open && <div ref={panel} className="intent-menu-panel" data-side={side} data-touch={touch || undefined}
       onPointerLeave={event => { if (event.pointerType === "mouse" && !touch) schedule(-1, closeDelay); }}>
@@ -200,14 +201,14 @@ export function IntentMenu({ label, context, items }: { label: string; context: 
             onPointerMove={event => parentMove(event, index, true)}
             onClick={() => selectBranch(index, true)}>{item.label}<ChevronRight /></button>
           : <button type="button" role="menuitem" tabIndex={-1} data-index={index} data-danger={item.danger || undefined}
-              disabled={item.disabled} onPointerEnter={event => parentMove(event, index, false)} onPointerMove={event => parentMove(event, index, false)} onClick={() => action(item)}>{item.label}</button>}
+              disabled={item.disabled} title={item.title} onPointerEnter={event => parentMove(event, index, false)} onPointerMove={event => parentMove(event, index, false)} onClick={() => action(item)}>{item.label}</button>}
         </li>)}
       </ul>
       {selected && "children" in selected && <ul id={id + "-child"} ref={child} className="intent-menu-child"
         role="menu" aria-label={selected.label} onKeyDown={event => keyboard(event, true)}
         onPointerEnter={cancel} onPointerLeave={event => { if (event.pointerType === "mouse" && !touch) schedule(-1, closeDelay); }}>
         {selected.children.map(item => <li role="none" key={item.label}><button type="button" role="menuitem" tabIndex={-1}
-          disabled={item.disabled} onClick={() => action(item)}>{item.label}</button></li>)}
+          disabled={item.disabled} title={item.title} onClick={() => action(item)}>{item.label}</button></li>)}
       </ul>}
     </div>}
   </div>;
