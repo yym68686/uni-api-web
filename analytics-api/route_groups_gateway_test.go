@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -139,6 +140,8 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 				createdCredentials <- struct{}{}
 				data = subRemoteKey{ID: 99, Name: subRouteKeyName(accountID, 131), GroupID: 131, Key: "local-upstream-business-key", Status: "active"}
 			}
+		case "/api/v1/keys/99":
+			data = subRemoteKey{ID: 99, Name: subRouteKeyName(accountID, 131), GroupID: 131, Key: "local-upstream-business-key", Status: "active"}
 		default:
 			t.Errorf("unexpected local panel request: %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -164,34 +167,73 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 	if _, err := store.db.Exec(`INSERT INTO console_sub_targets(account_id,group_id,name,platform,active) VALUES($1,131,'gemini','openai',true)`, accountID); err != nil {
 		t.Fatal(err)
 	}
-	verified := mustJSON(subResult{Model: "gemini-4-hydrogen", Availability: subProbe{Status: "success", Protocol: "gemini"}})
-	if _, err := store.db.Exec(`INSERT INTO console_sub_models(account_id,group_id,model,state,result) VALUES($1,131,'gemini-4-hydrogen','done',$2)`, accountID, verified); err != nil {
-		t.Fatal(err)
+	const upstream = "gemini-4-hydrogen"
+	modelNames := []string{upstream}
+	for i := 1; i < 100; i++ {
+		modelNames = append(modelNames, fmt.Sprintf("gemini-fixture-%03d", i))
 	}
-	legacy := httptest.NewRequest(http.MethodPost, "/v1/sub2api/channels", strings.NewReader(mustJSON(map[string]any{
-		"account_id": accountID, "group_id": 131, "source_id": src.ID, "api_key_id": newKey["id"],
-		"revision": created["revision"], "position": 1, "models": []string{"gemini-4-hydrogen"},
-	})))
-	legacy.Header.Set("Content-Type", "application/json")
-	legacy.AddCookie(&http.Cookie{Name: "uni_console_session", Value: session})
-	legacyResult := httptest.NewRecorder()
-	s.Handler().ServeHTTP(legacyResult, legacy)
-	if legacyResult.Code != http.StatusConflict || !strings.Contains(legacyResult.Body.String(), "routing_group_required") {
-		t.Fatalf("legacy import did not direct the new Key to groups: %d %s", legacyResult.Code, legacyResult.Body.String())
+	for _, model := range modelNames {
+		verified := mustJSON(subResult{Model: model, Availability: subProbe{Status: "success", Protocol: "gemini"}})
+		if _, err := store.db.Exec(`INSERT INTO console_sub_models(account_id,group_id,model,state,result) VALUES($1,131,$2,'done',$3)`, accountID, model, verified); err != nil {
+			t.Fatal(err)
+		}
 	}
-	attach := map[string]any{"revision": created["revision"], "operation_id": "attach", "action": "site_channel", "id": groups[0].ID, "model": "m", "account_id": accountID, "site_group_id": 131, "upstream_model": "gemini-4-hydrogen", "calling_key_id": newKey["id"]}
-	callPath("/site-channel", attach, 409)
+	keyID := newKey["id"].(string)
+	importSite := func(action string, revision any, models []string, want int) {
+		t.Helper()
+		method := http.MethodPost
+		if action != "" {
+			method = http.MethodPatch
+		}
+		r := httptest.NewRequest(method, "/v1/sub2api/channels", strings.NewReader(mustJSON(map[string]any{
+			"action": action, "account_id": accountID, "group_id": 131, "source_id": src.ID, "api_key_id": keyID,
+			"revision": revision, "position": 1, "models": models,
+		})))
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(&http.Cookie{Name: "uni_console_session", Value: session})
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("site import %q: got %d, want %d: %s", action, w.Code, want, w.Body.String())
+		}
+	}
+	importSite("", created["revision"], []string{"gemini-not-tested"}, 400)
 	if len(createdCredentials) != 0 {
 		t.Fatal("a rejected import created a site credential")
 	}
-	assigned := call(map[string]any{"revision": created["revision"], "operation_id": "assign", "action": "assign", "id": newKey["id"], "model": "m", "group": groups[0].ID}, 200)
-	if assigned["persistence_pending"] == true {
-		t.Fatal("assignment not persisted")
+	importSite("", created["revision"], modelNames, 200)
+	caller := src
+	caller.Key = token
+	checkModels := func(want ...string) {
+		t.Helper()
+		result, _, err := s.settingsGateway(ctx, caller, "GET", "/v1/models", nil)
+		var rows []struct{ ID string }
+		if err != nil || decodeMap(result["data"], &rows) != nil || len(rows) != len(want) {
+			t.Fatalf("unexpected public model list: %v %v", result, err)
+		}
+		for i, model := range want {
+			if rows[i].ID != model {
+				t.Fatalf("unexpected public model: %v", rows)
+			}
+		}
 	}
-	attach["revision"] = assigned["revision"]
+	checkModels()
+	checkInternal := func(count int) {
+		t.Helper()
+		raw, _, e := fetchInternalModelChannels(ctx, src, keyID)
+		rows, ok := raw["data"].([]any)
+		if e != nil || !ok || len(rows) != count {
+			t.Fatalf("internal model catalog has %d rows, want %d: %v", len(rows), count, e)
+		}
+	}
+	checkInternal(100)
+	current := call(nil, 200)
+	// Explicit group attachment remains separate and doesn't require a Key
+	// mapping, even if an older client still includes the calling-key field.
+	attach := map[string]any{"revision": current["revision"], "operation_id": "attach", "action": "site_channel", "id": groups[0].ID, "model": "m", "account_id": accountID, "site_group_id": 131, "upstream_model": upstream, "calling_key_id": keyID}
 	attached := callPath("/site-channel", attach, 200)
 	if attached["persistence_pending"] == true || !strings.Contains(mustJSON(attached["groups"]), "site-route-") {
-		t.Fatal("site channel was not durably added to the authorized group")
+		t.Fatal("site channel was not durably added to the selected group")
 	}
 	attach["revision"] = attached["revision"]
 	attach["operation_id"] = "duplicate-attach"
@@ -199,14 +241,33 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 	if len(createdCredentials) != 1 {
 		t.Fatal("site credential was not reused")
 	}
+	checkModels()
+	assigned := call(map[string]any{"revision": attached["revision"], "operation_id": "assign", "action": "assign", "id": keyID, "model": "m", "group": groups[0].ID}, 200)
+	checkModels("m")
+	paused := call(map[string]any{"revision": assigned["revision"], "operation_id": "pause-model", "action": "model_status", "id": keyID, "model": "m", "enabled": false}, 200)
+	checkModels()
+	verified := mustJSON(subResult{Model: "m", Availability: subProbe{Status: "success", Protocol: "gemini"}})
+	if _, err := store.db.Exec(`INSERT INTO console_sub_models(account_id,group_id,model,state,result) VALUES($1,131,'m','done',$2)`, accountID, verified); err != nil {
+		t.Fatal(err)
+	}
+	// Add an internal model with the same name as a paused public assignment.
+	importSite("replace", paused["revision"], append(append([]string{}, modelNames[:99]...), "m"), 200)
+	checkInternal(100)
+	checkModels()
+	current = call(nil, 200)
+	disabled := call(map[string]any{"revision": current["revision"], "operation_id": "pause-key", "action": "key_status", "id": keyID, "enabled": false}, 200)
+	importSite("replace", disabled["revision"], modelNames, 200)
+	checkInternal(100)
+	if _, status, _ := s.settingsGateway(ctx, caller, "GET", "/v1/models", nil); status != 403 {
+		t.Fatal("paused Key could call public API", status)
+	}
+	current = call(nil, 200)
+	enabled := call(map[string]any{"revision": current["revision"], "operation_id": "resume-key", "action": "key_status", "id": keyID, "enabled": true}, 200)
+	call(map[string]any{"revision": enabled["revision"], "operation_id": "resume-model", "action": "model_status", "id": keyID, "model": "m", "enabled": true}, 200)
 	stop()
 	stop = start()
-	caller := src
-	caller.Key = token
-	models, _, err := s.settingsGateway(ctx, caller, "GET", "/v1/models", nil)
-	if err != nil || !strings.Contains(mustJSON(models["data"]), `"id":"m"`) {
-		t.Fatal("caller route did not survive restart", err)
-	}
+	checkModels("m")
+	checkInternal(100)
 	restarted := call(nil, 200)
 	if !strings.Contains(mustJSON(restarted["groups"]), "site-route-") {
 		t.Fatal("site channel did not survive restart")
@@ -220,4 +281,5 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 	if _, status, _ := s.settingsGateway(ctx, caller, "GET", "/v1/models", nil); status != 403 {
 		t.Fatal("revoked key worked after restart", status)
 	}
+	checkInternal(100)
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"reflect"
 	"sync"
 	"time"
@@ -195,7 +194,7 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			defer func() { <-sem }()
-			raw, _, e := fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
+			raw, _, e := fetchInternalModelChannels(ctx, src, key)
 			var rows []batchCatalogRow
 			if e == nil {
 				e = decodeMap(raw["data"], &rows)

@@ -252,28 +252,23 @@ function Directory() {
   );
 }
 
-it.each([false,true])("uses the current name and sends managed Key imports to the authorized group (assigned: %s)", async (assigned) => {
+it.each(["unassigned","paused","disabled"])("keeps the original import workflow for a managed Key (%s)", async (status) => {
   const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
   const id = "new-calling-key";
   const group:RoutingGroup = {id:"group-m",name:"Gemini shared",model,channels:[],disabled:[]};
-  const key = {id,name:"gemini2b",enabled:true,protected:false,managed:true,prefix:"fixture-mask",disabled_models:[],models:assigned ? {[model]:group.id} : {}};
-  let view = {revision:"r1",writable:true,keys:[key],groups:[group,{...group,id:"unrelated",name:"Unrelated"}],providers:{}};
+  const key = {id,name:"gemini2b",enabled:status !== "disabled",protected:false,managed:true,prefix:"fixture-mask",disabled_models:status === "paused" ? [model] : [],models:status === "unassigned" ? {} : {[model]:group.id}};
+  const view = {revision:"r1",writable:true,keys:[key],groups:[group],providers:{}};
   const writes:{path:string; body:Record<string,unknown>}[] = [];
   vi.stubGlobal("fetch",vi.fn(async (input:string,init?:RequestInit) => {
     const url = new URL(input);
-    if (url.pathname.endsWith("/route-groups/site-channel")) {
-      const body = JSON.parse(String(init?.body));
-      writes.push({path:url.pathname,body});
-      view = {...view,revision:"r2",groups:[{...group,channels:["test-provider"]}]};
-      return Response.json({...view,last_operation:body.operation_id});
-    }
-    if (init?.method === "POST" && url.pathname.endsWith("/channels")) {
+    if (url.pathname.endsWith("/channel-tier-options")) return Response.json({tiers:{}});
+    if (init?.method === "POST") {
       writes.push({path:url.pathname,body:JSON.parse(String(init.body))});
-      return new Response(null,{status:400});
+      return Response.json({provider:"fixture-import",revision:"r2",models:[model],message:"已临时添加至第 2 位"});
     }
     if (url.pathname.endsWith("/route-groups")) return Response.json(view);
     if (url.pathname.endsWith("/channel-options")) return Response.json({
-      keys:[{key_id:id,position:9,prefix:"fixture-mask"}],revision:"r1",channels:[],supported:true,
+      keys:[{key_id:id,position:9,prefix:"fixture-mask"}],revision:"r1",channels:[{provider:"peer",model}],supported:true,
     });
     if (url.pathname.endsWith("/import-status")) return Response.json({can_import:true,state:"idle",job_kind:""});
     return Response.json({data:[]});
@@ -284,26 +279,22 @@ it.each([false,true])("uses the current name and sends managed Key imports to th
       imports={{data:{data:[]},isPending:false,isError:false} as unknown as SubImportsQuery}
       sources={{data:{data:sources.slice(0,1)}} as ConsoleSourcesQuery} close={()=>{}} />
   </Tooltip.Provider></QueryClientProvider>);
-  const chooser = await screen.findByRole("button",{name:"选择此 Key 的分组"});
+  const dialog = within(await screen.findByRole("dialog",{name:"添加到渠道"}));
   const keySelect = screen.getByRole("combobox",{name:"添加到 API key"});
   expect(await within(keySelect).findByRole("option",{name:"gemini2b · fixture-mask"})).toBeInTheDocument();
   expect(keySelect).toHaveValue(id);
-  fireEvent.click(chooser);
-  const groups = within(await screen.findByRole("dialog",{name:"渠道接入路由分组"}));
-  expect(groups.queryByText("Unrelated")).toBeNull();
-  if (!assigned) {
-    expect(groups.getByText(/先在「API Key」页授权模型/)).toBeVisible();
-    expect(writes).toHaveLength(0);
-    return;
-  }
-  fireEvent.click(groups.getByRole("button",{name:"加入分组"}));
-  const edit = within(screen.getByRole("dialog",{name:"站点渠道加入路由分组"}));
-  expect(edit.getByRole("combobox",{name:"上游已验证模型"})).toHaveValue(model);
-  fireEvent.click(edit.getByRole("button",{name:"确认保存"}));
-  expect(await groups.findByText("已保存并核对。")).toBeVisible();
-  expect(writes).toEqual([{path:"/analytics/v1/sources/fugue/route-groups/site-channel",body:expect.objectContaining({
-    action:"site_channel",id:group.id,calling_key_id:id,model,upstream_model:model,account_id:"site",site_group_id:131,revision:"r1",
-  })}]);
+  const box = dialog.getByRole("checkbox",{name:new RegExp(model)});
+  if (!(box as HTMLInputElement).checked) fireEvent.click(box);
+  const position = dialog.getByRole("combobox",{name:"渠道添加位置"});
+  await within(position).findByRole("option",{name:"第 2 位"});
+  fireEvent.change(position,{target:{value:"2"}});
+  expect(dialog.queryByRole("button",{name:"选择此 Key 的分组"})).not.toBeInTheDocument();
+  const submit = dialog.getByRole("button",{name:"添加到渠道"});
+  await waitFor(()=>expect(submit).toBeEnabled());
+  fireEvent.click(submit);
+  await waitFor(()=>expect(writes).toEqual([{path:"/analytics/v1/sub2api/channels",body:expect.objectContaining({
+    api_key_id:id,models:[model],position:2,account_id:"site",group_id:131,revision:"r1",
+  })}]));
 });
 
 it("reuses a complete login-scoped directory, normalizes source prefixes and preserves empty-route keys", () => {

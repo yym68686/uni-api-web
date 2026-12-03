@@ -195,6 +195,8 @@ func TestSubImportUsesBusinessKeyAndFencesModelsOwnerAndRevision(t *testing.T) {
 			})
 		case "/v1/channel-settings/export":
 			writeJSON(w, 200, map[string]any{"revision": revision, "channel_settings": map[string]any{}, "temporary_definitions": map[string]any{}})
+		case "/v1/api-keys":
+			writeJSON(w, 200, map[string]any{"can_inspect_all": true, "data": []importKey{{ID: callerKey, Position: 1}}})
 		case "/v1/model-channels":
 			data := []managementModel{}
 			if exposeInstalled {

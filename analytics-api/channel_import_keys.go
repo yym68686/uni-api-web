@@ -160,7 +160,7 @@ func (s *Service) channelImportKeys(ctx context.Context, src controlSource) (imp
 }
 
 func fetchImportKeys(ctx context.Context, src controlSource) ([]importKey, int, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", src.Base+"/v1/api-keys", nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", src.Base+"/v1/api-keys?scope=internal", nil)
 	if err != nil {
 		return nil, 502, errors.New("来源地址无效")
 	}
@@ -196,4 +196,17 @@ func fetchImportKeys(ctx context.Context, src controlSource) ([]importKey, int, 
 		seen[k.ID] = true
 	}
 	return result.Keys, 200, nil
+}
+
+func verifyImportDestination(ctx context.Context, src controlSource, keyID string) error {
+	keys, _, err := fetchImportKeys(ctx, src)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if key.ID == keyID {
+			return nil
+		}
+	}
+	return errors.New("所选 API Key 已不存在，请刷新弹窗后重试")
 }

@@ -61,6 +61,50 @@ try {
     assert.deepEqual(after.row,before.row,label+' route row moved');
     assert.ok(after.overflow<=1 && after.panels.every(n=>n<=1),label+' horizontal overflow: '+JSON.stringify(after));
   };
+  // Exercise the real site-channel add form and its background receipt, not
+  // the separate group attachment picker.
+  await command('Network.enable');
+  await command('Page.navigate',{url:origin+'/_audit/session'});
+  await until(()=>run(`document.cookie.includes('visual_audit_local=1')`),'fixture session');
+  for (const width of [1280,375,320]) for (const mode of ['success','long','partial','uncertain']) {
+    await command('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false});
+    await command('Network.setCookie',{name:'visual_audit_mode',value:mode,url:origin});
+    await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-import-${width}-${mode}`,url:origin});
+    await command('Page.navigate',{url:origin+'/?import-layout='+width+'-'+mode+'#view=sub2api'});
+    const tableBounds = () => run(`(() => {
+      const box=node=>['x','y','width','height'].map(key=>Math.round(node.getBoundingClientRect()[key]*10)/10);
+      const toolbar=document.querySelector('.management-toolbar'), row=[...document.querySelectorAll('.sub-table tbody tr')].find(row=>row.textContent.includes('接入流程验证渠道'));
+      const root=document.documentElement;
+      return toolbar && row && {toolbar:box(toolbar),row:box(row),scroll:scrollY,overflow:root.scrollWidth-root.clientWidth,
+        panels:[...document.querySelectorAll('.receipt-diagnostic,.channel-add-receipt')].map(node=>node.scrollWidth-node.clientWidth)};
+    })()`);
+    const before=await until(tableBounds,'site import fixture row');
+    await until(()=>run(`(() => {
+      const row=[...document.querySelectorAll('.sub-table tbody tr')].find(row=>row.textContent.includes('接入流程验证渠道'));
+      const button=[...row.querySelectorAll('button')].find(button=>button.textContent.trim()==='添加到渠道' && !button.disabled);
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`),'open site channel form');
+    const position='select[aria-label="渠道添加位置"]';
+    await until(()=>run(`!!document.querySelector('.sub-import-dialog ${position} option[value="2"]')`),'request position from internal channels');
+    await change(position,'2');
+    await click('.sub-import-dialog button[type=submit]','添加到渠道');
+    await until(()=>run(`document.querySelector('.channel-add-receipt')?.textContent.includes('正在后台添加')`),'pending background receipt');
+    same(before,await tableBounds(),`${width}/channel import/${mode} pending`);
+    if (mode==='success') {
+      await until(()=>run(`document.querySelector('.channel-add-receipt')?.textContent.includes('已临时添加至第 2 位')`),'confirmed channel addition');
+    } else {
+      await click('.channel-add-receipt button','查看回执');
+      const description=await until(()=>run(`document.querySelector('.receipt-diagnostic p')?.textContent`),'channel import diagnostic');
+      assert.ok(description.includes(mode==='partial'?'已添加，但需要核对':mode==='uncertain'?'结果未确认':'添加失败'));
+      if (mode==='long'||mode==='partial') assert.ok(description.length>500);
+      same(before,await tableBounds(),`${width}/channel import/${mode} diagnostic`);
+      await click('[role=dialog] button','关闭回执');
+    }
+    same(before,await tableBounds(),`${width}/channel import/${mode} finish`);
+    console.log(`PASS ${width}px site channel addition ${mode}`);
+  }
   async function receipt(before,width,mode) {
     await click('.routing-edit-dialog button','确认保存');
     same(before,await bounds(),`${width}/${mode} pending`);

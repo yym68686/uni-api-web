@@ -250,7 +250,7 @@ func (s *Service) subInstalledChannels(w http.ResponseWriter, r *http.Request) {
 			go func() {
 				defer readers.Done()
 				defer managementReadSpan(r.Context(), "bindings_gateway_keys")()
-				keysMap, _, keysErr = fetchSource(r.Context(), src, "/v1/api-keys", nil)
+				keysMap, _, keysErr = fetchSource(r.Context(), src, "/v1/api-keys", url.Values{"scope": {"internal"}})
 			}()
 			go func() {
 				defer readers.Done()
@@ -605,7 +605,7 @@ func (s *Service) subManageChannel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var actual []batchCatalogRow
-		catalog, _, readErr := fetchSource(r.Context(), src, "/v1/model-channels", url.Values{"api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
+		catalog, _, readErr := fetchInternalModelChannels(r.Context(), src, key)
 		if readErr != nil || decodeMap(catalog["data"], &actual) != nil {
 			http.Error(w, "当前路由读取失败", 503)
 			return

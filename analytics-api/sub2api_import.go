@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -100,8 +99,8 @@ func subGateway(ctx context.Context, src controlSource, method, path string, bod
 			}
 			_ = json.Unmarshal(raw, &problem)
 			switch problem.Error.Message {
-			case "Add channels directly to the model's routing group", "Retained API key no longer exists":
-				return nil, 400, errors.New("此 Key 或模型使用路由分组。请返回添加弹窗，选择「接入路由分组」。")
+			case "Retained API key no longer exists", "Retained key unavailable", "Selected API key does not exist":
+				return nil, 400, errors.New("所选 API Key 已不存在或来源需要更新，请刷新弹窗后核对。")
 			case "Invalid retained configuration", "Too many temporary scopes", "Too many temporary channels":
 				return nil, 400, errors.New("来源拒绝配置快照，可能已达到路由规则或临时渠道数量上限；未提交本来源修改，请核对配置容量")
 			case "Retained rule references an unavailable channel":
@@ -328,31 +327,11 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "来源尚不支持仅 Ultrafast 压缩，请更新 uni-api", http.StatusConflict)
 		return
 	}
-	// Reject the wrong workflow before claiming the site or creating a
-	// business credential. An empty digest is a legacy-only source.
-	if digest, _ := state["routing_digest"].(string); digest != "" {
-		admin := src
-		if src.ConfigKey != "" {
-			admin.Key = src.ConfigKey
-		}
-		view, status, err := s.settingsGateway(ctx, admin, http.MethodGet, routeGroupsPath, nil)
-		if err != nil {
-			routingResponseError(w, status)
-			return
-		}
-		if view["revision"] != in.Revision {
-			routingResponseError(w, http.StatusConflict)
-			return
-		}
-		blocked, err := usesGroupedImport(view, key, publicModels)
-		if err != nil {
-			http.Error(w, "无法核对 Key 的路由分组，未提交添加。", 502)
-			return
-		}
-		if blocked {
-			writeJSON(w, http.StatusConflict, map[string]string{"code": "routing_group_required", "message": "此 Key 或模型使用路由分组。请返回添加弹窗，选择「接入路由分组」。"})
-			return
-		}
+	// Validate live destination membership before creating a site credential.
+	// The internal directory ignores serving status and model permissions.
+	if err := verifyImportDestination(ctx, src, key); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
 	}
 	allowsFast := false
 	if in.UltrafastOnly {
@@ -466,34 +445,6 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"provider": provider, "models": publicModels, "position": in.Position, "message": fmt.Sprintf("已临时添加至第 %d 位", in.Position)})
-}
-
-func usesGroupedImport(view map[string]any, keyID string, models []string) (bool, error) {
-	var keys []targetCallingKey
-	var groups []targetRouteGroup
-	if decodeMap(view["keys"], &keys) != nil || decodeMap(view["groups"], &groups) != nil || keys == nil || groups == nil {
-		return false, errors.New("invalid routing directory")
-	}
-	for _, key := range keys {
-		if key.ID != keyID {
-			continue
-		}
-		if key.Managed || !key.Enabled {
-			return true, nil
-		}
-		for _, model := range models {
-			if slices.Contains(key.Disabled, model) {
-				return true, nil
-			}
-			if group, exists := key.Models[model]; exists && !slices.ContainsFunc(groups, func(entry targetRouteGroup) bool {
-				return entry.ID == group && entry.Legacy == keyID
-			}) {
-				return true, nil
-			}
-		}
-		return false, nil
-	}
-	return false, errors.New("key no longer available")
 }
 
 func (s *Service) prepareSiteRoutingKey(ctx context.Context, src controlSource, a siteRoutingAccount, group int64, g siteRoutingGroup) (string, int, error) {
@@ -831,7 +782,7 @@ func (s *Service) prepareImportSnapshot(ctx context.Context, src controlSource, 
 	}
 	snapshot.Channels = next
 	delete(snapshot.Settings, channel.Provider)
-	catalog, code, err := fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {channel.KeyID}, "endpoint": {"all"}, "stream": {"all"}})
+	catalog, code, err := fetchInternalModelChannels(ctx, src, channel.KeyID)
 	if err != nil {
 		return snapshot, code, err
 	}

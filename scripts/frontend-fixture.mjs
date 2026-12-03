@@ -40,6 +40,11 @@ const fingerprintFixture = {
   },
 };
 const testAccount = {id:'wallet-fixture',name:'跨区域演示钱包账号',base:'https://long-wallet-site.example.test/account-management',email:'visual-audit@example.test',provider_kind:'sub2api',state:'idle',message:'',synced_at:Math.floor(at/1000),targets:[]};
+const importModel = models[3];
+const importTarget = {group_id:131,name:'接入流程验证渠道',platform:'gemini',active:true,state:'done',message:'',rate:0.1,
+  models:[{model:importModel,state:'done',message:'',result:{model:importModel,checked_at:Math.floor(at/1000),
+    availability:{status:'success',protocol:'gemini',text:'可用'},quality:{status:'not_applicable'},verdict:'not_applicable'}}]};
+const importAccount = {...testAccount,targets:[importTarget]};
 const logs = Array.from({length:16},(_,i)=>({event_id:'evt-'+i,source_id:sources[i%3].id,instance_id:'fixture-instance',request_id:'request-audit-a-long-deliberate-trace-id-for-layout-review-'+String(i).padStart(4,'0'),trace_id:'trace-'+i,key_id:'demo',model:models[i%4],endpoint:'/v1/responses',stream:i%4!==3,at_ms:at-i*7300,started_ms:at-i*7300-3900,status:i%3===1?502:200,outcome:i%3===1?'failed':'success',result:i%3===1?'failed':'success',failure_reason:i%3===1?'missing_response_completed':'',response_headers_status:200,duration_ms:3901+i*377,dispatch_ms:88+i*8,response_created_ms:344+i*11,first_text_ms:i%4!==3?1500+i*127:null,input_tokens:19293+i*367,output_tokens:548+i*208,cache_read_tokens:9810}));
 for (const [i, log] of logs.entries()) {
   if (i%5===4) continue;
@@ -115,10 +120,11 @@ const plugin = {
       }
       const mode = /(?:^|; *)visual_audit_mode=(success|failure|uncertain|long|partial|read-error)(?:;|$)/.exec(req.headers.cookie || '')?.[1] ?? 'success';
       const routeScope = sid+':'+(/(?:^|; *)visual_audit_route_scope=([a-z0-9-]+)(?:;|$)/.exec(req.headers.cookie || '')?.[1] || '');
+      const importAudit = routeScope.includes('-import-');
       const fail = () => json({message:mode==='long'?longError:mode==='uncertain'?'模拟网关未回执，请核对原操作':'模拟配置版本冲突'},mode==='uncertain'?502:409);
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         // In-memory fixture only. All unlisted writes are denied.
-        if (!/^\/analytics\/v1\/(?:prices\/[^/]+|channel-management(?:\/checks)?|sources\/source-\d+\/(?:channel-sort|channel-checks|route-groups|channel-settings(?:\/validate)?)|automations\/audit\/1\/(?:apply|review|rollback))$/.test(path))
+        if (!(importAudit && path.endsWith('/sub2api/channels')) && !/^\/analytics\/v1\/(?:prices\/[^/]+|channel-management(?:\/checks)?|sources\/source-\d+\/(?:channel-sort|channel-checks|route-groups|channel-settings(?:\/validate)?)|automations\/audit\/1\/(?:apply|review|rollback))$/.test(path))
           return json({message:'该写操作未在本地审查夹具中实现'},409);
         let data;
         try {
@@ -131,6 +137,14 @@ const plugin = {
         } catch { return json({message:'无效的模拟请求'},400); }
         if (!data || typeof data !== 'object' || Array.isArray(data)) return json({message:'无效的模拟请求'},400);
         await delay();
+        if (importAudit && path.endsWith('/sub2api/channels')) {
+          if (data.api_key_id !== 'fixture-import' || data.position !== 2 ||
+              JSON.stringify(data.models) !== JSON.stringify([importModel]))
+            return json({message:'添加表单没有保留模型及请求位置'},422);
+          if (mode === 'partial') return json({code:'channel_applied_incomplete',message:'已添加，但需要核对档位。'+longError},502);
+          if (mode !== 'success') return fail();
+          return json({message:'已临时添加至第 2 位'});
+        }
         if (path.endsWith('/route-groups')) {
           if (data.action==='reconcile' && auditRouteOperations.get(routeScope)===data.operation_id) return json(auditRouteView(sid, routeScope));
           if (mode==='failure'||mode==='long') return fail();
@@ -175,7 +189,12 @@ const plugin = {
       if (path.endsWith('/sources')) return json({data:sources});
       if (path.endsWith('/api-keys')) return json({data:scope(keys),can_inspect_all:true});
       if (path.endsWith('/prices')) return json({data:prices});
-      if (path.endsWith('/channel-options')) return json({revision:'r1',keys:scope(keys).map(k=>({...k,key_id:'demo'})),channels:[]});
+      if (path.endsWith('/channel-options')) return json(importAudit ? {revision:'r1',supported:true,
+        keys:[{key_id:'fixture-import',position:1,prefix:'••••'}],
+        channels:[{provider:'existing-channel',model:importModel}]} :
+        {revision:'r1',keys:scope(keys).map(k=>({...k,key_id:'demo'})),channels:[]});
+      if (importAudit && path.endsWith('/import-status')) return json({can_import:true,state:'idle'});
+      if (importAudit && path.endsWith('/details')) return json({data:[importAccount]});
       if (path.endsWith('/channel-controls')) return json({revision:'r1',rules:[]});
       if (path.endsWith('/route-groups')) {
         await delay();
@@ -250,7 +269,7 @@ const plugin = {
         return json({import:{caught_up:true},data:[{source_id:l.source_id,instance_id:l.instance_id,request_id:l.request_id,ambiguous:false,events}]});
       }
       if (path.endsWith('/channel-management/query')) {
-        const rows=managementRows([],managed,[],'','',[]);
+        const rows=managementRows(importAudit ? [importAccount] : [],managed,[],'','',[]);
         const offset=Number(url.searchParams.get('cursor')||0),page=rows.slice(offset,offset+25);
         return json({format:'management-page-v1',revision:'fixture-only',read_at_ms:Date.now(),rows:page,total:rows.length,eligible_count:rows.length,offset,page_size:25,next_cursor:offset+25<rows.length?'25':undefined,previous_cursor:offset?'0':undefined,selection_token:'fixture-only',accounts:[testAccount],rates:[],platforms:['gpt'],models,detection_models:models,context:{prices:[],imports:[],routes:{},fingerprints:Object.fromEntries(page.map(r=>[r.id,[]])),fingerprint_models:models}});
       }

@@ -18,10 +18,10 @@ type Action =
   | {action:"rename_key"; id: string; name: string}
   | {action:"key_status"; id: string; enabled: boolean}
   | {action:"delete_key"; id: string}
-  | {action:"site_channel"; id:string; model:string; account_id:string; site_group_id:number; upstream_model:string; calling_key_id?:string}
+  | {action:"site_channel"; id:string; model:string; account_id:string; site_group_id:number; upstream_model:string}
   | {action:"assign"; id: string; model: string; group: string | null};
 type Edit = {type:"group"; group: RoutingGroup} | {type:"rename"; group: RoutingGroup} | {type:"renameKey"; key: CallingKey} | {type:"create"} | {type:"assign"; key:CallingKey}
-  | {type:"site"; group:RoutingGroup; account:string; siteGroup:number; models:string[]; callingKey?:string; preferredUpstream?:string; keyCount:number}
+  | {type:"site"; group:RoutingGroup; account:string; siteGroup:number; models:string[]; keyCount:number}
   | {type:"confirm"; title:string; description:string; action:Action};
 type Assignment = Extract<Action,{action:"assign"}>;
 type Pending = { id: string; create: boolean; rename?: Extract<Action,{action:"rename_key"}> };
@@ -43,7 +43,7 @@ function RoutingSearch({label, value, onChange}: {label:string;value:string;onCh
 
 type RoutingWorkspaceProps = {
   source:string; sourceName:string; restoreFocus?:()=>void; channel?:{name:string; models:string[]};
-  site?:{account:string; group:number; models:string[]; callingKey?:string; preferredUpstreams?:Record<string,string>};
+  site?:{account:string; group:number; models:string[]};
   sources?:{id:string; name:string}[];
   onSource?:(source:string)=>void;
   filterKey?:string;
@@ -191,9 +191,7 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
     }));
     return {groups,keys,keyRoutes,assignedKeys,byModel,enabledCounts,byID:new Map(groups.map(group => [group.id,group])),keyNames:new Map(keys.map(key => [key.id,key.name]))};
   }, [current]);
-  const siteKey = site?.callingKey ? keys.find(key => key.id === site.callingKey) : undefined;
-  const candidateGroups = groups.filter(group => (!channel || channel.models.includes(group.model)) &&
-    (!site?.callingKey || (siteKey?.enabled && siteKey.models[group.model] === group.id && !siteKey.disabled_models?.includes(group.model))));
+  const candidateGroups = groups.filter(group => !channel || channel.models.includes(group.model));
   const groupModels = [...new Set(candidateGroups.map(group => group.model))].sort();
   const visibleGroups = candidateGroups.filter(group => (!groupModel || group.model === groupModel) &&
     (!filterKey || assignedKeys.get(group.id)?.some(key => key.id === filterKey)) &&
@@ -257,7 +255,7 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
         <div className={`routing-toolbar${page ? " routing-flat-toolbar" : ""}`}>
           {page ? <div className="routing-group-filters">{sourceFilter}{page === "groups" ? groupFilterControls :
             <RoutingSearch label="搜索 Key" value={keySearch} onChange={setKeySearch} />}</div>
-            : pickGroup ? sources && !site?.callingKey && <label className="routing-source-select">目标来源 <select value={source} aria-label="目标来源" onChange={event => onSource?.(event.target.value)}>
+            : pickGroup ? sources && <label className="routing-source-select">目标来源 <select value={source} aria-label="目标来源" onChange={event => onSource?.(event.target.value)}>
               {sources.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
             </select></label> : null}
           <div className="routing-actions routing-primary-actions">
@@ -295,7 +293,7 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
           </table>{!visibleKeys.length && <p className="routing-empty">{query.isPending ? "正在读取调用 Key…" : query.isError ? "未能读取在线配置" : keys.length ? "没有匹配的 Key" : "还没有调用 Key"}</p>}</div>
           : <>
             {!page && <div className="routing-group-heading"><div className="routing-section-heading"><div><h3 id={titleID}>选择目标分组 <span>{visibleGroups.length}</span></h3>
-              <p>{siteKey && `${siteKey.name} · `}渠道加入后，使用该分组的 Key 都会受到影响。</p></div></div>
+              <p>渠道加入后，使用该分组的 Key 都会受到影响。</p></div></div>
               <div className="routing-group-filters">{groupFilterControls}</div></div>}
             <div className="routing-scroll">
               <table className="routing-table routing-groups-table" aria-label={page ? `分组目录 ${visibleGroups.length} / ${groups.length}` : undefined} aria-labelledby={page ? undefined : titleID}><thead><tr><th scope="col">分组 / 对外模型</th><th scope="col">使用情况</th><th scope="col">操作</th></tr></thead>
@@ -308,8 +306,7 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
                     <td><span className="routing-usage"><span>{group.channels.length} 渠道</span><span>{count} Key</span></span></td>
                     <td><div className="routing-actions routing-group-actions">
                       {pickGroup ? <button type="button" className="button small" disabled={!writable || attached}
-                        onClick={() => site ? begin({type:"site",group,account:site.account,siteGroup:site.group,models:site.models,
-                          callingKey:site.callingKey,preferredUpstream:site.preferredUpstreams?.[group.model],keyCount:count})
+                        onClick={() => site ? begin({type:"site",group,account:site.account,siteGroup:site.group,models:site.models,keyCount:count})
                           : begin({type:"group",group:channel ? {...group,channels:[...group.channels,channel.name]} : group})}>
                         {attached ? "已在分组" : "加入分组"}
                       </button> : <>
@@ -322,7 +319,6 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
                 })}</tbody>
               </table>
               {!visibleGroups.length && <p className="routing-empty">{query.isPending ? "正在读取路由分组…" : query.isError ? "未能读取在线配置"
-                : site?.callingKey && !candidateGroups.length ? "此 Key 没有开放任何模型的路由分组。请先在「API Key」页授权模型并选定分组，再返回接入渠道。"
                 : filterKey && !keyNames.has(filterKey) ? "此 Key 不属于当前来源或已删除。请选择其他 Key。"
                 : filterKey ? "此 Key 没有符合条件的分组。" : "没有匹配的路由分组。"}</p>}
             </div>
@@ -505,7 +501,7 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
   const [group,setGroup] = useState(edit.type === "assign" ? edit.key.models[model] || "" : "");
   const [upstream,setUpstream] = useState(() => {
     if (edit.type !== "site") return "";
-    return [edit.preferredUpstream,edit.group.model,...(edit.models.length === 1 ? edit.models : [])]
+    return [edit.group.model,...(edit.models.length === 1 ? edit.models : [])]
       .find((item):item is string => !!item && edit.models.includes(item)) || "";
   });
   const groupsForModel = current.groups.filter(item => item.model === model);
@@ -528,7 +524,7 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
     edit.type === "renameKey" ? (name.trim() && name.trim() !== edit.key.name ? {action:"rename_key",id:edit.key.id,name:name.trim()} : undefined) :
     edit.type === "rename" ? (name.trim() && name.trim() !== edit.group.name ? {action:"rename_group",id:edit.group.id,model:edit.group.model,name:name.trim()} : undefined) :
     edit.type === "group" ? (name.trim() && model ? {action:"save_group",id:initial!.id,name:name.trim(),model,channels,disabled} : undefined) :
-    edit.type === "site" ? (upstream ? {action:"site_channel", id:edit.group.id, model:edit.group.model, account_id:edit.account, site_group_id:edit.siteGroup, upstream_model:upstream, calling_key_id:edit.callingKey} : undefined) :
+    edit.type === "site" ? (upstream ? {action:"site_channel", id:edit.group.id, model:edit.group.model, account_id:edit.account, site_group_id:edit.siteGroup, upstream_model:upstream} : undefined) :
     assignedKey && model && group !== originalGroup && (!group || chosenGroup) ? {action:"assign",id:edit.key.id,model,group:group || null} : undefined;
   function apply(event:FormEvent) {
     event.preventDefault();

@@ -77,6 +77,10 @@ func subGatewayImportCapabilities(ctx context.Context, src controlSource) subImp
 	return capabilities
 }
 
+func fetchInternalModelChannels(ctx context.Context, src controlSource, key string) (map[string]any, int, error) {
+	return fetchSource(ctx, src, "/v1/model-channels", url.Values{"scope": {"internal"}, "api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
+}
+
 func subChannelOptionsData(ctx context.Context, src controlSource, query url.Values) (map[string]any, int, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -85,7 +89,7 @@ func subChannelOptionsData(ctx context.Context, src controlSource, query url.Val
 		return subGateway(ctx, src, http.MethodGet, "/v1/channel-controls", nil)
 	})
 	keyList := startSubOptionsRead(ctx, "options_keys", func() (map[string]any, int, error) {
-		return fetchSource(ctx, src, "/v1/api-keys", nil)
+		return fetchSource(ctx, src, "/v1/api-keys", url.Values{"scope": {"internal"}})
 	})
 	keyInput := query.Get("api_key_id")
 	key, keyErr := subRawKey(src.ID, keyInput)
@@ -113,7 +117,7 @@ func subChannelOptionsData(ctx context.Context, src controlSource, query url.Val
 			})
 		}
 		catalog := <-startSubOptionsRead(ctx, "options_catalog", func() (map[string]any, int, error) {
-			return fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
+			return fetchInternalModelChannels(ctx, src, key)
 		})
 		if catalog.err != nil {
 			return nil, catalog.status, errors.New("无法读取当前渠道顺序")

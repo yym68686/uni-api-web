@@ -28,7 +28,9 @@ type routeGroupMutation struct {
 	Account    string          `json:"account_id,omitempty"`
 	SiteGroup  int64           `json:"site_group_id,omitempty"`
 	Upstream   string          `json:"upstream_model,omitempty"`
-	CallingKey string          `json:"calling_key_id,omitempty"`
+	// Older clients supplied a calling key. Accept the field during rollout,
+	// but only the selected group and site evidence determine the mutation.
+	CallingKey string `json:"calling_key_id,omitempty"`
 }
 
 type targetRouteGroup struct {
@@ -38,14 +40,6 @@ type targetRouteGroup struct {
 	Channels []string `json:"channels"`
 	Disabled []string `json:"disabled"`
 	Legacy   string   `json:"legacy_key_id"`
-}
-
-type targetCallingKey struct {
-	ID       string            `json:"id"`
-	Enabled  bool              `json:"enabled"`
-	Models   map[string]string `json:"models"`
-	Disabled []string          `json:"disabled_models"`
-	Managed  bool              `json:"managed"`
 }
 
 // Gateway GET never includes token material. Project the top-level contract
@@ -232,18 +226,6 @@ func (s *Service) siteRouteGroupMutation(w http.ResponseWriter, r *http.Request,
 		return fail(400, "所选模型与路由分组不匹配。")
 	}
 	group := groups[index]
-	if in.CallingKey != "" {
-		var keys []targetCallingKey
-		if decodeMap(view["keys"], &keys) != nil {
-			return fail(502, "来源未返回有效的 Key 授权。")
-		}
-		index := slices.IndexFunc(keys, func(key targetCallingKey) bool {
-			return key.ID == in.CallingKey
-		})
-		if index < 0 || !keys[index].Enabled || keys[index].Models[in.Model] != in.ID || slices.Contains(keys[index].Disabled, in.Model) {
-			return fail(409, "此 Key 未开放这个模型到所选分组。请先核对模型授权。")
-		}
-	}
 	account, err := s.claimSiteRoutingAccount(ctx, owner, in.Account, 90*time.Second)
 	if err != nil {
 		subImportAccountError(w, err)
