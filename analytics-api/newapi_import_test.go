@@ -97,6 +97,7 @@ func TestNewAPIImportReportsTokenLimitThenAppliesExactlyOnce(t *testing.T) {
 		}
 	}))
 	var applied map[string]any
+	callerID := "key-" + strings.Repeat("a", 64)
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/channel-controls":
@@ -105,7 +106,15 @@ func TestNewAPIImportReportsTokenLimitThenAppliesExactlyOnce(t *testing.T) {
 			writeJSON(w, 200, map[string]any{"revision": "boot:1", "channel_settings": map[string]any{}, "temporary_definitions": map[string]any{}})
 		case "/v1/model-channels":
 			writeJSON(w, 200, map[string]any{"data": []any{}})
+		case "/v1/api-keys":
+			if r.URL.Query().Get("scope") != "internal" {
+				t.Error("channel imports must check the internal calling-key directory")
+			}
+			writeJSON(w, 200, map[string]any{"can_inspect_all": true, "data": []importKey{{ID: callerID, Position: 1}}})
 		case "/v1/channel-controls/restore":
+			if r.URL.Query().Get("keep_new_models_private") != "true" {
+				t.Error("import must keep models private by default")
+			}
 			applies++
 			json.NewDecoder(r.Body).Decode(&applied)
 			writeJSON(w, 200, map[string]any{"revision": "boot:2", "instance_id": "boot"})
@@ -124,7 +133,7 @@ func TestNewAPIImportReportsTokenLimitThenAppliesExactlyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(subImportInput{AccountID: account, GroupID: group, SourceID: sourceID, KeyID: sourceID + "::key-" + strings.Repeat("a", 64), Revision: "boot:1", Models: models, Position: 1,
+	raw, _ := json.Marshal(subImportInput{AccountID: account, GroupID: group, SourceID: sourceID, KeyID: sourceID + "::" + callerID, Revision: "boot:1", Models: models, Position: 1,
 		Protocols: map[string]string{models[0]: "responses"}})
 	submit := func() *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/v1/sub2api/channels", strings.NewReader(string(raw)))
