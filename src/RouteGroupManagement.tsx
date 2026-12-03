@@ -3,7 +3,7 @@ import { ChevronDown, RefreshCw, Server } from "./icons";
 import { RouteGroupSettings, RoutingReadError } from "./RouteGroupSettings";
 import type { ConsoleSourcesQuery } from "./consoleSources";
 
-export function RouteGroupManagement({catalog, sourceID, onSource, onSettings, mode = "groups", filterKey, onFilterKey, onManageOther}: {
+export function RouteGroupManagement({catalog, sourceID, onSource, onSettings, mode = "groups", filterKey, onFilterKey, onManageOther, groupFilters, onGroupFilters}: {
   catalog: ConsoleSourcesQuery;
   sourceID: string;
   onSource: (sourceID: string) => void;
@@ -12,6 +12,8 @@ export function RouteGroupManagement({catalog, sourceID, onSource, onSettings, m
   filterKey?: string;
   onFilterKey?: (keyID: string, sourceID: string) => void;
   onManageOther?: (sourceID: string, keyID?: string) => void;
+  groupFilters?: {model:string; search:string};
+  onGroupFilters?: (filters:{model:string; search:string})=>void;
 }) {
   const sources = catalog.data?.data || [];
   const active = sourceID ? sources.find(item => item.id === sourceID) : sources[0];
@@ -26,7 +28,7 @@ export function RouteGroupManagement({catalog, sourceID, onSource, onSettings, m
       </label>;
   return <div className="routing-management">
     {active ? <RouteGroupSettings key={mode + ":" + active.id} page={mode} source={active.id} sourceName={active.name}
-      sourceFilter={sourceFilter}
+      sourceFilter={sourceFilter} groupFilters={groupFilters} onGroupFilters={onGroupFilters}
       filterKey={filterKey} onFilterKey={onFilterKey && (keyID => onFilterKey(keyID,active.id))}
       onManageOther={onManageOther && (keyID => onManageOther(active.id,keyID))} /> :
       <><div className="routing-toolbar routing-flat-toolbar">{sourceFilter}</div><section className="routing-page-unavailable">

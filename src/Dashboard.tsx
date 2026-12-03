@@ -728,8 +728,8 @@ export default function Dashboard({
   const [view, setView] = useState<View>(() =>
     incoming.view || loadView(baseConnection.base, !!baseConnection.account),
   );
-  const [routingSource, setRoutingSource] = useState(incoming.routingSource);
-  const [groupKey, setGroupKey] = useState(incoming.groupKey);
+  const [groupScope, setGroupScope] = useState({source:incoming.view === "route-groups" ? incoming.routingSource : "",key:incoming.groupKey,model:"",search:""});
+  const [keysSource, setKeysSource] = useState(incoming.view === "api-keys" ? incoming.routingSource : "");
   const sortStorageScope = baseConnection.account ? JSON.stringify([baseConnection.base, baseConnection.session]) : baseConnection.base;
   const [sortPreferences, setSortPreferences] = useState(() => loadChannelSortPreferences(sortStorageScope, pageFilters.channels));
   const routeView = view === "routing";
@@ -1492,9 +1492,11 @@ export default function Dashboard({
       刷新数据
     </button>
   );
-  function selectView(next: View, scope?: Filters, source = routingSource, key = "") {
+  function selectView(next: View, scope?: Filters, source?:string, key = "") {
+    const groupTarget = source === undefined ? groupScope : {source,key,model:"",search:""};
+    const routingSource = next === "route-groups" ? groupTarget.source : (source ?? keysSource);
     if (view !== next) {
-      history.pushState({workspaceOwner:preferenceScope}, "", isRoutingWorkspace(next) ? routingWorkspaceLocation(next, source, key)
+      history.pushState({workspaceOwner:preferenceScope}, "", isRoutingWorkspace(next) ? routingWorkspaceLocation(next, routingSource, groupTarget.key)
         : workspaceHash(next, scope ?? (hasChannelScope(next) ? pageFilters[next] : undefined)));
       setDetailId(null);
       setLocatedChannel(null);
@@ -1502,10 +1504,8 @@ export default function Dashboard({
       setShowTrend(false);
       focusWorkspace.current = true;
     }
-    if (isRoutingWorkspace(next) && view !== next) {
-      setRoutingSource(source);
-      setGroupKey(next === "route-groups" ? key : "");
-    }
+    if (source !== undefined && next === "route-groups") setGroupScope(groupTarget);
+    if (source !== undefined && next === "api-keys") setKeysSource(source);
     setView(next);
     setPage(0);
     setMenu(false);
@@ -1570,10 +1570,9 @@ export default function Dashboard({
       if (!next.view) return;
       const scope = next.view;
       setView(scope);
-      if (isRoutingWorkspace(scope)) {
-        setRoutingSource(next.routingSource);
-        setGroupKey(next.groupKey);
-      }
+      if (scope === "api-keys") setKeysSource(next.routingSource);
+      if (scope === "route-groups") setGroupScope(current => current.source === next.routingSource && current.key === next.groupKey
+        ? current : {source:next.routingSource,key:next.groupKey,model:"",search:""});
       setDetailId(next.detail);
       setLocatedChannel(null);
       if (scope !== "channels" && scope !== "routing") setEditingRoutes(null);
@@ -1849,17 +1848,16 @@ export default function Dashboard({
               onRouting={() => selectView("routing")}
             />
           ) : baseConnection.account && isRoutingWorkspace(view) ? (
-            <RouteGroupManagement catalog={sourceQuery} sourceID={routingSource} mode={view === "api-keys" ? "keys" : "groups"}
+            <RouteGroupManagement catalog={sourceQuery} sourceID={view === "route-groups" ? groupScope.source : keysSource} mode={view === "api-keys" ? "keys" : "groups"}
               onSource={sourceID => {
                 history.replaceState({workspaceOwner:preferenceScope}, "", routingWorkspaceLocation(view,sourceID));
-                setRoutingSource(sourceID);
-                setGroupKey("");
+                if (view === "route-groups") setGroupScope({source:sourceID,key:"",model:"",search:""});
+                else setKeysSource(sourceID);
               }}
-              filterKey={groupKey}
+              filterKey={groupScope.key} groupFilters={groupScope} onGroupFilters={filters => setGroupScope(current => ({...current,...filters}))}
               onFilterKey={(keyID, sourceID) => {
                 history.replaceState({workspaceOwner:preferenceScope}, "", routingWorkspaceLocation("route-groups",sourceID,keyID));
-                setRoutingSource(sourceID);
-                setGroupKey(keyID);
+                setGroupScope(current => ({...current,source:sourceID,key:keyID}));
               }}
               onManageOther={(sourceID,keyID) => selectView(view === "api-keys" ? "route-groups" : "api-keys",undefined,sourceID,keyID)}
               onSettings={() => selectView("sources")} />

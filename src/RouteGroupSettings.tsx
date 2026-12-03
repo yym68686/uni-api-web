@@ -14,14 +14,17 @@ type Action =
   | {action:"rename_group"; id: string; name: string; model: string}
   | {action:"remove_group"; id: string}
   | {action:"create_key"; name: string}
+  | {action:"rename_key"; id: string; name: string}
   | {action:"key_status"; id: string; enabled: boolean}
+  | {action:"model_status"; id: string; model: string; enabled: boolean}
   | {action:"delete_key"; id: string}
   | {action:"site_channel"; id:string; model:string; account_id:string; site_group_id:number; upstream_model:string}
   | {action:"assign"; id: string; model: string; group: string | null};
-type Edit = {type:"group"; group: RoutingGroup} | {type:"rename"; group: RoutingGroup} | {type:"create"} | {type:"assign"; key:CallingKey; model?:string}
+type Edit = {type:"group"; group: RoutingGroup} | {type:"rename"; group: RoutingGroup} | {type:"renameKey"; key: CallingKey} | {type:"create"} | {type:"assign"; key:CallingKey}
   | {type:"site"; group:RoutingGroup; account:string; siteGroup:number; models:string[]}
   | {type:"confirm"; title:string; description:string; action:Action};
-type Pending = { id: string; create: boolean };
+type InlineAction = Extract<Action,{action:"assign" | "model_status"}>;
+type Pending = { id: string; create: boolean; inline?: InlineAction; rename?: Extract<Action,{action:"rename_key"}> };
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : "无法确认在线配置。";
 const matches = (query: string, ...values: string[]) => values.some(value => value.toLowerCase().includes(query.trim().toLowerCase()));
@@ -47,9 +50,11 @@ type RoutingWorkspaceProps = {
   onFilterKey?:(keyID:string)=>void;
   onManageOther?:(keyID?:string)=>void;
   sourceFilter?: ReactNode;
+  groupFilters?: {model:string; search:string};
+  onGroupFilters?:(filters:{model:string; search:string})=>void;
 } & ({page:"groups" | "keys"; close?:never} | {page?:never; close:()=>void});
 
-export function RouteGroupSettings({source, sourceName, page, close, restoreFocus, channel, site, sources, onSource, filterKey = "", onFilterKey, onManageOther, sourceFilter}:RoutingWorkspaceProps) {
+export function RouteGroupSettings({source, sourceName, page, close, restoreFocus, channel, site, sources, onSource, filterKey = "", onFilterKey, onManageOther, sourceFilter, groupFilters, onGroupFilters}:RoutingWorkspaceProps) {
   const cache = useQueryClient();
   const path = routeGroupsPath(source);
   const options = routeGroupsOptions(source);
@@ -58,8 +63,10 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
   const pickGroup = !!channel || !!site;
   const [keySearch,setKeySearch] = useState("");
   const [modelSearch,setModelSearch] = useState("");
-  const [groupSearch,setGroupSearch] = useState("");
-  const [groupModel,setGroupModel] = useState("");
+  const [localGroupSearch,setLocalGroupSearch] = useState("");
+  const [localGroupModel,setLocalGroupModel] = useState("");
+  const groupSearch = groupFilters?.search ?? localGroupSearch;
+  const groupModel = groupFilters?.model ?? localGroupModel;
   const [selectedKeyID,setSelectedKeyID] = useState("");
   const keyEditorOpener = useRef<HTMLElement | null>(null);
   const [inspectID,setInspectID] = useState("");
@@ -73,6 +80,7 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
   const inFlight = useRef(false);
   const [pending,setPending] = useState<Pending | null>(null);
   const [feedback,setFeedback] = useState("");
+  const [inlineConfirm,setInlineConfirm] = useState<{action:InlineAction;revision:string} | null>(null);
   const [success,setSuccess] = useState("");
   const [createdKey,setCreatedKey] = useState<RouteGroups["created"]>();
   const opener = useRef<HTMLElement | null>(null);
@@ -105,26 +113,41 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
       void cache.invalidateQueries({queryKey:[key]});
     }
   };
-  async function transact(action?:Action) {
-    if (inFlight.current || !current?.writable || (!action && !pending)) return;
+  async function transact(action?:Action, inline?:InlineAction) {
+    if (inFlight.current || !current || (action && !current.writable) || (!action && !pending)) return;
     inFlight.current = true;
     setBusy(true);
     setFeedback("");
     const checking = !action;
-    const operation = action ? {id:crypto.randomUUID(), create:action.action === "create_key"} : pending!;
+    const operation: Pending = action ? {id:crypto.randomUUID(), create:action.action === "create_key", inline, rename:action.action === "rename_key" ? action : undefined} : pending!;
+    if (action) setSuccess("");
     try {
       const result = await controlRequest<RouteGroups>(action?.action === "site_channel" ? path + "/site-channel" : path, {
         method:"POST",
-        body:JSON.stringify({revision:editRevision, operation_id:operation.id, ...(action || {action:"reconcile"})}),
+        body:JSON.stringify({revision:inline ? current.revision : editRevision, operation_id:operation.id, ...(action || {action:"reconcile"})}),
       });
       if (result.last_operation !== operation.id || typeof result.revision !== "string" || !Array.isArray(result.groups) || !Array.isArray(result.keys)) {
         throw new Error("没有收到可确认的路由回执。请核对原操作，不要重复提交。");
       }
       const {created, persistence_pending, ...view} = result;
-      await cache.cancelQueries({queryKey:options.queryKey});
-      cache.setQueryData(options.queryKey, view);
-      if (created?.secret) setCreatedKey(created);
-      invalidate();
+      if (operation.rename && !result.keys.some(key => key.id === operation.rename?.id && key.name === operation.rename.name)) {
+        throw new Error("回执未确认本次重命名。请核对原操作，不要重复提交。");
+      }
+      if (operation.inline) {
+        const expected = operation.inline;
+        const key = result.keys.find(key => key.id === expected.id);
+        if (!key || (expected.action === "assign"
+          ? (key.models[expected.model] ?? null) !== expected.group
+          : !Array.isArray(key.disabled_models) || key.disabled_models.includes(expected.model) === expected.enabled)) {
+          throw new Error("回执未确认本次模型修改。请核对原操作，不要重复提交。");
+        }
+      }
+      if (!operation.inline || !persistence_pending) {
+        await cache.cancelQueries({queryKey:options.queryKey});
+        cache.setQueryData(options.queryKey, view);
+        if (created?.secret) setCreatedKey(created);
+        invalidate();
+      }
       if (persistence_pending) {
         setPending(operation);
         setFeedback("在线配置已应用，但恢复配置尚未确认。请核对原操作；不要重复提交。");
@@ -149,7 +172,7 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
       setBusy(false);
     }
   }
-  const {groups,keys,byID,keyNames,assignedKeys,keyRoutes} = useMemo(() => {
+  const {groups,keys,byID,byModel,keyNames,assignedKeys,keyRoutes,enabledCounts} = useMemo(() => {
     const groups = current?.groups ?? [];
     const keys = current?.keys ?? [];
     const keyRoutes = new Map(keys.map(key => [key.id, Object.entries(key.models).filter(([,id]) => id !== null).sort(([a],[b]) => a.localeCompare(b))]));
@@ -160,7 +183,16 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
       if (groupKeys) groupKeys.push(key);
       else assignedKeys.set(id, [key]);
     }
-    return {groups,keys,keyRoutes,assignedKeys,byID:new Map(groups.map(group => [group.id,group])),keyNames:new Map(keys.map(key => [key.id,key.name]))};
+    const byModel = new Map<string, RoutingGroup[]>();
+    for (const group of groups) {
+      const list = byModel.get(group.model);
+      if (list) list.push(group); else byModel.set(group.model,[group]);
+    }
+    const enabledCounts = new Map(keys.map(key => {
+      const disabled = new Set(key.disabled_models);
+      return [key.id,keyRoutes.get(key.id)?.filter(([model]) => !disabled.has(model)).length ?? 0];
+    }));
+    return {groups,keys,keyRoutes,assignedKeys,byModel,enabledCounts,byID:new Map(groups.map(group => [group.id,group])),keyNames:new Map(keys.map(key => [key.id,key.name]))};
   }, [current]);
   const candidateGroups = groups.filter(group => !channel || channel.models.includes(group.model));
   const groupModels = [...new Set(candidateGroups.map(group => group.model))].sort();
@@ -172,18 +204,21 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
   const visibleKeys = keys.filter(key => matches(keySearch,key.name,key.prefix));
   const selectedKey = keys.find(key => key.id === selectedKeyID);
   const selectedRoutes = (selectedKey && keyRoutes.get(selectedKey.id)) || [];
+  const paused = new Set(selectedKey?.disabled_models);
   const visibleRoutes = selectedRoutes.filter(([model,id]) => matches(modelSearch,model,byID.get(id!)?.name || ""));
   const inspected = byID.get(inspectID);
-  const writable = !!current?.writable && !query.isError && !busy && !pending;
+  const writable = !!current?.writable && !query.isError && !busy && !pending && !inlineConfirm;
+  const canManageModelStatus = Array.isArray(selectedKey?.disabled_models);
   const chooseKey = (id:string) => {
-    setSelectedKeyID(id); setModelSearch(""); setSuccess("");
+    setSelectedKeyID(id); setModelSearch(""); setSuccess(""); setFeedback(""); setInlineConfirm(null);
     if (modelList.current) modelList.current.scrollTop = 0;
   };
   const inspectGroup = (id:string, opener:HTMLElement) => { inspectOpener.current = opener; setInspectID(id); };
   const showReadError = () => setReadError(errorMessage(query.error));
-  const groupFilters = <>
-    <RoutingSearch label="搜索分组、模型或渠道" value={groupSearch} onChange={setGroupSearch} />
-    <select aria-label="按对外模型筛选" value={groupModel} onChange={event => setGroupModel(event.target.value)}>
+  const groupFilterControls = <>
+    <RoutingSearch label="搜索分组、模型或渠道" value={groupSearch} onChange={search => onGroupFilters ? onGroupFilters({search,model:groupModel}) : setLocalGroupSearch(search)} />
+    <select aria-label="按对外模型筛选" value={groupModel} onChange={event => onGroupFilters ? onGroupFilters({search:groupSearch,model:event.target.value}) : setLocalGroupModel(event.target.value)}>
+      {groupModel && !groupModels.includes(groupModel) && <option value={groupModel}>{groupModel}</option>}
       <option value="">全部模型</option>{groupModels.map(model => <option key={model} value={model}>{model}</option>)}
     </select>
     {page === "groups" && <select aria-label="按 API Key 筛选" value={filterKey} onChange={event => onFilterKey?.(event.target.value)}>
@@ -209,7 +244,7 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
           {channel ? channel.name : site ? "选择站点渠道的目标分组" : "Key 决定可调用哪些模型；分组决定每个模型的渠道顺序。"}</span></>}
           busy={busy || !!pending}>{pickGroup ? "渠道接入路由分组" : "调用 API Key 管理"}</CompactDialogHeader>}
         <div className={`routing-toolbar${page ? " routing-flat-toolbar" : ""}`}>
-          {page ? <div className="routing-group-filters">{sourceFilter}{page === "groups" ? groupFilters :
+          {page ? <div className="routing-group-filters">{sourceFilter}{page === "groups" ? groupFilterControls :
             <RoutingSearch label="搜索 Key" value={keySearch} onChange={setKeySearch} />}</div>
             : pickGroup ? sources && <label className="routing-source-select">目标来源 <select value={source} aria-label="目标来源" onChange={event => onSource?.(event.target.value)}>
               {sources.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
@@ -228,11 +263,15 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
             <thead><tr><th scope="col">API Key</th><th scope="col">状态 / 授权</th><th scope="col">操作</th></tr></thead>
             <tbody>{visibleKeys.map(key => <tr key={key.id} className="routing-row">
               <th scope="row"><strong>{key.name}</strong><code className="routing-row-meta">{key.prefix}</code></th>
-              <td><KeyState callingKey={key} /><span className="routing-row-meta"><span>{keyRoutes.get(key.id)?.length ?? 0} 个模型</span>{key.protected && <span>受保护</span>}</span></td>
+              <td><KeyState callingKey={key} /><span className="routing-row-meta"><span>{enabledCounts.get(key.id) ?? 0} 个模型</span>{key.protected && <span>受保护</span>}</span></td>
               <td><div className="routing-actions routing-group-actions">
                 <button type="button" className="button small" aria-label={`编辑 ${key.name}`} onClick={event => {
                   keyEditorOpener.current = event.currentTarget; chooseKey(key.id);
                 }}>编辑</button>
+                <button type="button" className="button small" aria-label={`重命名 ${key.name}`}
+                  title={!Array.isArray(key.disabled_models) ? "来源需更新 uni-api" : undefined}
+                  disabled={!writable || !Array.isArray(key.disabled_models)}
+                  onClick={event => begin({type:"renameKey",key},event.currentTarget)}>重命名</button>
                 {!key.protected && <>
                   <button type="button" className="button small" disabled={!writable} onClick={() => begin({type:"confirm",title:key.enabled ? "停用调用 Key" : "启用调用 Key",
                     description:key.enabled ? `停用后，${key.name} 暂时无法发起请求。已有模型授权会保留。` : `重新启用 ${key.name}，恢复已保存的模型授权。`,
@@ -246,7 +285,7 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
           : <>
             {!page && <div className="routing-group-heading"><div className="routing-section-heading"><div><h3 id={titleID}>选择目标分组 <span>{visibleGroups.length}</span></h3>
               <p>渠道加入后，使用该分组的 Key 都会受到影响。</p></div></div>
-              <div className="routing-group-filters">{groupFilters}</div></div>}
+              <div className="routing-group-filters">{groupFilterControls}</div></div>}
             <div className="routing-scroll">
               <table className="routing-table routing-groups-table" aria-label={page ? `分组目录 ${visibleGroups.length} / ${groups.length}` : undefined} aria-labelledby={page ? undefined : titleID}><thead><tr><th scope="col">分组 / 对外模型</th><th scope="col">使用情况</th><th scope="col">操作</th></tr></thead>
                 <tbody>{visibleGroups.map(group => {
@@ -254,7 +293,7 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
                   const attached = !!channel && group.channels.includes(channel.name);
                   return <tr className="routing-row" key={group.id}>
                     <th scope="row"><button type="button" className="routing-group-name" title={group.name} onClick={event => inspectGroup(group.id,event.currentTarget)}>{group.name}</button>
-                      <span className="routing-row-meta"><span>{group.model}</span>{page && defaultName(group) && <span className="routing-default-tag">默认</span>}{group.legacy_key_id && <span>沿用 {keyNames.get(group.legacy_key_id) || "旧 Key"}</span>}</span></th>
+                      <span className="routing-row-meta" title={group.legacy_key_id ? `${group.model} · 沿用 ${keyNames.get(group.legacy_key_id) || "旧 Key"}` : group.model}><span>{group.model}</span>{page && defaultName(group) && <span className="routing-default-tag">默认</span>}{group.legacy_key_id && <span>沿用 {keyNames.get(group.legacy_key_id) || "旧 Key"}</span>}</span></th>
                     <td><span className="routing-usage"><span>{group.channels.length} 渠道</span><span>{count} Key</span></span></td>
                     <td><div className="routing-actions routing-group-actions">
                       {pickGroup ? <button type="button" className="button small" disabled={!writable || attached}
@@ -282,34 +321,76 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
           restoreFocus={() => inspectOpener.current?.focus({preventScroll:true})} />}
         {selectedKey && page === "keys" && <Dialog.Root open onOpenChange={open => {
           if (open || busy || pending || inspectID) return;
-          if (editingKeyModel) dismissEdit(); else setSelectedKeyID("");
+          if (editingKeyModel) dismissEdit();
+          else if (inlineConfirm) setInlineConfirm(null);
+          else setSelectedKeyID("");
         }}>
           <Dialog.Portal><Dialog.Overlay className="dialog-overlay" />
           <Dialog.Content className="guide-dialog compact-dialog routing-workspace routing-key-editor" onCloseAutoFocus={event => {
             event.preventDefault(); keyEditorOpener.current?.focus({preventScroll:true});
           }}>
-            {editingKeyModel ? editor : <><CompactDialogHeader context={selectedKey.name}>编辑 API Key</CompactDialogHeader>
+            {editingKeyModel ? editor : <><CompactDialogHeader context={selectedKey.name} busy={busy || !!pending}>编辑 API Key</CompactDialogHeader>
             <div className="routing-key-editor-tools">
               <RoutingSearch label="搜索模型或分组" value={modelSearch} onChange={setModelSearch} />
               <button type="button" className="button small primary routing-authorize" disabled={!writable} onClick={event => begin({type:"assign",key:selectedKey},event.currentTarget)}><Plus />授权模型</button>
             </div>
             <div className="routing-scroll" ref={modelList}><table className="routing-table routing-model-table" aria-label="模型授权">
-              <thead><tr><th scope="col">对外模型</th><th scope="col">路由分组</th><th scope="col">操作</th></tr></thead>
+              <thead><tr><th scope="col" className="routing-model-toggle">开放</th><th scope="col">对外模型</th><th scope="col">路由分组</th></tr></thead>
               <tbody>{visibleRoutes.map(([model,groupID]) => {
                 const group = byID.get(groupID!);
-                return <tr key={model}><th scope="row" className="routing-identifier">{model}</th>
-                  <td>{group ? <button type="button" className="routing-group-link" title={group.name}
-                    aria-label={`查看分组 ${group.name}（${model}）`} onClick={event => inspectGroup(group.id,event.currentTarget)}>{group.name}</button> : "分组不可用"}</td>
-                  <td><button type="button" className="button small" disabled={!writable} aria-label={`更换 ${model} 的分组`}
-                    onClick={event => begin({type:"assign",key:selectedKey,model},event.currentTarget)}>改分组</button></td></tr>;
+                return <tr key={model}><td className="routing-model-toggle"><input type="checkbox" aria-label={`对外开放 ${model}`}
+                  title={canManageModelStatus ? "仅影响此 Key，保留路由分组" : "来源需更新 uni-api"}
+                  checked={!paused.has(model)} disabled={!writable || !canManageModelStatus || !group}
+                  onChange={event => {
+                    const action:InlineAction = {action:"model_status",id:selectedKey.id,model,enabled:event.target.checked};
+                    void transact(action,action);
+                  }} /></td>
+                  <th scope="row" className="routing-identifier">{model}</th>
+                  <td><div className="routing-inline-group">
+                    <select aria-label={`${model} 的路由分组`} title={group?.name} value={groupID!} disabled={!writable}
+                      onChange={event => {
+                        const target = byID.get(event.target.value);
+                        if (!current || !target || target.model !== model || target.id === groupID) return;
+                        const action:InlineAction = {action:"assign",id:selectedKey.id,model,group:target.id};
+                        if (target.legacy_key_id) {
+                          setSuccess(""); setFeedback("");
+                          setInlineConfirm({action,revision:current.revision});
+                        } else void transact(action,action);
+                      }}>
+                      {!group && <option value={groupID!} disabled>分组不可用</option>}
+                      {byModel.get(model)?.map(item => <option key={item.id} value={item.id}>{item.name}{item.legacy_key_id ? ` · ${keyNames.get(item.legacy_key_id) || "旧路由"}` : ""}</option>)}
+                    </select>
+                    {group && <button type="button" className="routing-text-button routing-inline-inspect" title="查看分组"
+                      aria-label={`查看分组 ${group.name}（${model}）`} disabled={busy || !!pending || !!inlineConfirm}
+                      onClick={event => inspectGroup(group.id,event.currentTarget)}><Layers /></button>}
+                  </div></td></tr>;
               })}</tbody></table>
               {!visibleRoutes.length && <p className="routing-empty">{selectedRoutes.length ? "没有匹配的模型或分组。" : "这个 Key 暂未授权模型。"}</p>}
             </div>
             <div className="compact-dialog-footer">
-              {onManageOther && <button type="button" className="button small" onClick={() => onManageOther(selectedKey.id)}><Layers />查看此 Key 的分组</button>}
-              <Dialog.Close type="button" className="button small">完成</Dialog.Close>
+              {onManageOther && <button type="button" className="button small" disabled={busy || !!pending || !!inlineConfirm} onClick={() => onManageOther(selectedKey.id)}><Layers />查看此 Key 的分组</button>}
+              <Dialog.Close type="button" className="button small" disabled={busy || !!pending || !!inlineConfirm}>完成</Dialog.Close>
             </div>
-            <div className="routing-key-editor-receipt" role="status">{success}</div></>}
+            <div className="routing-key-editor-receipt">
+              <div className="routing-inline-message" role={feedback || inlineConfirm ? "alert" : "status"}
+                tabIndex={feedback || inlineConfirm ? 0 : undefined}>
+                {inlineConfirm ? (inlineConfirm.revision !== current?.revision ? "在线配置已更新，请取消后重新选择。"
+                  : "此分组沿用旧 Key 路由。切换会将其固定为当前顺序，也会影响原来使用该组的 Key。")
+                  : feedback || (busy ? "正在保存…" : success)}
+              </div>
+              {inlineConfirm && <div className="routing-actions">
+                <button type="button" className="button small" onClick={() => setInlineConfirm(null)}>取消</button>
+                <button type="button" className="button small primary" disabled={inlineConfirm.revision !== current?.revision || query.isError || !current?.writable} onClick={() => {
+                  const {action} = inlineConfirm; setInlineConfirm(null); void transact(action,action);
+                }}>确认切换</button>
+              </div>}
+              {!editingKeyModel && pending?.inline && <div className="routing-actions">
+                <button type="button" className="button small" disabled={busy} onClick={() => {
+                  setPending(null); setFeedback(""); void query.refetch();
+                }}>停止核对并刷新</button>
+                <button type="button" className="button small primary" disabled={busy} onClick={() => void transact()}>核对原操作</button>
+              </div>}
+            </div></>}
           </Dialog.Content></Dialog.Portal>
         </Dialog.Root>}
         {!editingKeyModel && editor}
@@ -376,8 +457,8 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
   embedded?:boolean;
 }) {
   const initial = edit.type === "group" || edit.type === "rename" ? edit.group : undefined;
-  const [name,setName] = useState(initial?.name || "");
-  const [model,setModel] = useState(initial?.model || (edit.type === "assign" ? edit.model || "" : ""));
+  const [name,setName] = useState(initial?.name || (edit.type === "renameKey" ? edit.key.name : ""));
+  const [model,setModel] = useState(initial?.model || "");
   const [modelQuery,setModelQuery] = useState("");
   const [channels,setChannels] = useState(initial?.channels || []);
   const [disabled,setDisabled] = useState(initial?.disabled || []);
@@ -397,9 +478,10 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
   const changed = savedRevision !== current.revision;
   const originalGroup = edit.type === "assign" ? edit.key.models[model] || "" : "";
   const chosenGroup = groupsForModel.find(item => item.id === group);
-  const title = edit.type === "rename" ? "重命名分组" : edit.type === "group" ? (initial?.id ? "编辑路由分组" : "创建路由分组") : edit.type === "assign" ? (edit.model ? "更换模型分组" : "授权模型") : edit.type === "site" ? "站点渠道加入路由分组" : edit.type === "confirm" ? edit.title : "创建调用 API Key";
+  const title = edit.type === "rename" ? "重命名分组" : edit.type === "renameKey" ? "重命名 API Key" : edit.type === "group" ? (initial?.id ? "编辑路由分组" : "创建路由分组") : edit.type === "assign" ? "授权模型" : edit.type === "site" ? "站点渠道加入路由分组" : edit.type === "confirm" ? edit.title : "创建调用 API Key";
   const action:Action | undefined = edit.type === "confirm" ? edit.action :
     edit.type === "create" ? (name.trim() ? {action:"create_key",name:name.trim()} : undefined) :
+    edit.type === "renameKey" ? (name.trim() && name.trim() !== edit.key.name ? {action:"rename_key",id:edit.key.id,name:name.trim()} : undefined) :
     edit.type === "rename" ? (name.trim() && name.trim() !== edit.group.name ? {action:"rename_group",id:edit.group.id,model:edit.group.model,name:name.trim()} : undefined) :
     edit.type === "group" ? (name.trim() && model ? {action:"save_group",id:initial!.id,name:name.trim(),model,channels,disabled} : undefined) :
     edit.type === "site" ? (upstream ? {action:"site_channel", id:edit.group.id, model:edit.group.model, account_id:edit.account, site_group_id:edit.siteGroup, upstream_model:upstream} : undefined) :
@@ -425,11 +507,11 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
     </label>
   </>;
   if (edit.type === "confirm") fields = <p className="dialog-field-full routing-edit-note">{edit.description}</p>;
-  if (edit.type === "group" || edit.type === "rename" || edit.type === "create") fields = <label className="dialog-field dialog-field-full">
-    {edit.type === "create" ? "Key 名称" : "分组名称"}<input autoComplete="off" required maxLength={edit.type === "create" ? 100 : 520} value={name} onChange={event => setName(event.target.value)} />
+  if (edit.type === "group" || edit.type === "rename" || edit.type === "create" || edit.type === "renameKey") fields = <label className="dialog-field dialog-field-full">
+    {edit.type === "create" || edit.type === "renameKey" ? "Key 名称" : "分组名称"}<input autoComplete="off" required maxLength={edit.type === "create" || edit.type === "renameKey" ? 100 : 520} value={name} onChange={event => setName(event.target.value)} />
   </label>;
   if (edit.type === "group" || edit.type === "assign") fields = <>{fields}
-    {initial?.id || (edit.type === "assign" && edit.model) ? <div className="dialog-field dialog-field-full">对外模型<strong className="routing-identifier">{model}</strong></div> :
+    {initial?.id ? <div className="dialog-field dialog-field-full">对外模型<strong className="routing-identifier">{model}</strong></div> :
     <>
       <label className="dialog-field dialog-field-full">搜索内置模型或来源模型
         <input type="search" autoComplete="off" value={modelQuery} onChange={event => setModelQuery(event.target.value)} />
@@ -480,7 +562,7 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
     </>}
   </>;
   const content = <>
-        <CompactDialogHeader context={edit.type === "assign" ? edit.key.name : undefined} busy={busy || !!pending}>{title}</CompactDialogHeader>
+        <CompactDialogHeader context={edit.type === "assign" || edit.type === "renameKey" ? edit.key.name : undefined} busy={busy || !!pending}>{title}</CompactDialogHeader>
         <form className="compact-dialog-form" onSubmit={apply}>
           <div className="compact-dialog-scroll">
             <fieldset className="dialog-field-grid" disabled={busy || !!pending}>{fields}</fieldset>

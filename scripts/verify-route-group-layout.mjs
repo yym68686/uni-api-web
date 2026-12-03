@@ -54,7 +54,7 @@ try {
     const box = e => Array.from(['x','y','width','height'], k => Math.round(e.getBoundingClientRect()[k] * 10)/10);
     const root=document.documentElement, dlg=document.querySelector('.routing-flat-page');
     return {toolbar:box(dlg.querySelector('.routing-toolbar')),row:box(dlg.querySelector('.routing-row')),scroll:window.scrollY,
-      overflow:root.scrollWidth-root.clientWidth, panels:[...document.querySelectorAll('.routing-management,.routing-workspace,.routing-edit-dialog,.routing-inspect-dialog,.routing-results,.routing-scroll,.routing-feedback,.routing-notice,.routing-read-error')].map(x=>x.scrollWidth-x.clientWidth)};
+      overflow:root.scrollWidth-root.clientWidth, panels:[...document.querySelectorAll('.routing-management,.routing-workspace,.routing-edit-dialog,.routing-inspect-dialog,.routing-results,.routing-scroll,.routing-feedback,.routing-notice,.routing-read-error,.routing-inline-message')].map(x=>x.scrollWidth-x.clientWidth)};
   })()`);
   const same=(before,after,label)=>{
     assert.deepEqual(after.toolbar,before.toolbar,label+' toolbar moved (document scroll '+before.scroll+' → '+after.scroll+')');
@@ -221,6 +221,34 @@ try {
         await until(()=>run(`location.hash === '#view=api-keys&source=source-1'`),'same-source Settings shortcut');
       }
       await until(()=>run(`document.querySelectorAll('.routing-keys-table tbody tr').length === 2`),'flat Key table');
+      const model = 'gpt-6.2-astra';
+      const groupMenu = `select[aria-label="${model} 的路由分组"]`;
+      const checkbox = `input[aria-label="对外开放 ${model}"]`;
+      const modelBounds = () => run(`[...document.querySelectorAll('.routing-key-editor-tools,.routing-model-table thead,.routing-model-table tr:has(${checkbox}),.routing-key-editor .compact-dialog-footer')]
+        .map(node=>{const rect=node.getBoundingClientRect();return [rect.x,rect.y,rect.width,rect.height]})`);
+      const inlineBefore = await bounds();
+      await click('.routing-keys-table button','编辑 演示 Key');
+      await until(()=>run(`document.querySelector('${checkbox}')?.checked`),'checked model in Key editor');
+      const stable = await modelBounds();
+      await click('.routing-model-table input',`对外开放 ${model}`);
+      await until(()=>run(`document.querySelector('.routing-inline-message').textContent === '正在保存…'`),'awaiting model mutation');
+      assert.deepEqual(await modelBounds(),stable);
+      same(inlineBefore,await bounds(),`${width}/${mode} pending model update`);
+      if (mode !== 'success') {
+        await until(()=>run(`document.querySelector('.routing-inline-message[role=alert]')?.textContent.length > ${mode==='long'?500:3}`),'model update feedback');
+        assert.ok(await run(`document.querySelector('${checkbox}').checked`),'model status remains unchanged until confirmed');
+        assert.deepEqual(await modelBounds(),stable);
+        same(inlineBefore,await bounds(),`${width}/${mode} model update feedback`);
+        if (mode !== 'long') await click('.routing-key-editor-receipt button','核对原操作');
+      }
+      if (mode !== 'long') {
+        await until(()=>run(`document.querySelector('${checkbox}').checked === false
+          && document.querySelector('${groupMenu}').value === 'audit-default-0'
+          && document.querySelector('.routing-inline-message').textContent.includes('已保存并核对')`),'model paused while preserving its group');
+        assert.deepEqual(await modelBounds(),stable);
+      }
+      same(inlineBefore,await bounds(),`${width}/${mode} model update settled`);
+      await click('.routing-key-editor button','完成');
       if (mode==='success') {
         const keyBounds=await bounds();
         await click('.routing-keys-table button','编辑 实验 Key');
@@ -229,23 +257,22 @@ try {
         await click('.routing-key-editor button','完成');
         await click('.routing-keys-table button','编辑 演示 Key');
         await until(()=>run(`document.querySelectorAll('.routing-model-table tbody tr').length === 35`),'default Key model table');
-        await click('.routing-key-editor button','更换 gpt-6.2-astra 的分组');
-        await until(()=>run(`document.querySelectorAll('[role=dialog]').length === 1 && !!document.querySelector('.routing-key-editor fieldset select')`),'model assignment stays in the same dialog');
-        await change('.routing-key-editor fieldset select','custom-experiment');
-        await until(()=>run(`!document.querySelector('.routing-key-editor button[type=submit]').disabled`),'assignment ready');
-        same(keyBounds,await bounds(),`${width} model assignment`);
-        await click('.routing-key-editor button','返回模型列表');
-        await until(()=>run(`document.activeElement.getAttribute('aria-label') === '更换 gpt-6.2-astra 的分组'`),'restored model edit focus');
-        await click('.routing-key-editor button','更换 gpt-6.2-astra 的分组');
-        await change('.routing-key-editor fieldset select','custom-experiment');
-        await click('.routing-key-editor button','确认保存');
-        await until(()=>run(`!!document.querySelector('.routing-model-table [aria-label="查看分组 实验分组（gpt-6.2-astra）"]') && document.querySelector('.routing-key-editor-receipt')?.textContent.includes('已保存并核对')`),'assignment displayed in the same editor');
+        await change(groupMenu,'custom-experiment');
+        await until(()=>run(`document.querySelectorAll('[role=dialog]').length === 1 &&
+          document.querySelector('${groupMenu}').value === 'custom-experiment' &&
+          !document.querySelector('${checkbox}').checked &&
+          document.querySelector('.routing-key-editor-receipt')?.textContent.includes('已保存并核对')`),'group changes inline without republishing the model');
         same(keyBounds,await bounds(),`${width} model assignment saved`);
         await click('.routing-scroll button','查看分组 claude-fable-5-2default（claude-fable-5-2）');
         await until(()=>run(`document.querySelector('.routing-inspect-order')?.children.length===2`),'read-only group detail');
         same(keyBounds,await bounds(),`${width} group inspection`);
         await click('.routing-inspect-dialog button','完成');
         await click('.routing-key-editor button','完成');
+        await click('.routing-keys-table button','重命名 演示 Key');
+        await until(()=>run(`document.querySelector('.routing-edit-dialog fieldset input')?.value === '演示 Key'`),'rename a protected Key');
+        await change('.routing-edit-dialog fieldset input','演示业务 Key');
+        await receipt(keyBounds,width,mode);
+        await until(()=>run(`!!document.querySelector('.routing-keys-table button[aria-label="重命名 演示业务 Key"]')`),'new Key name');
         await command('Network.setCookie',{name:'visual_audit_mode',value:'read-error',url:origin});
         await click('.routing-toolbar button','刷新配置');
         same(keyBounds,await bounds(),`${width} refresh pending`);
@@ -270,6 +297,24 @@ try {
         await until(()=>run(`location.hash.endsWith('source-2') && [...document.querySelectorAll('.routing-group-name')].some(x=>x.textContent==='备用来源分组')`),'source B, distinct directory');
         await change('.routing-group-filters select[aria-label="按对外模型筛选"]','gemini-4-hydrogen');
         await until(()=>run(`document.querySelectorAll('.routing-page-directory .routing-row').length === 1`),'model filter for source B');
+        const apiKeyFilter = 'select[aria-label="按 API Key 筛选"]';
+        const modelFilter = 'select[aria-label="按对外模型筛选"]';
+        const groupSearch = 'input[aria-label="搜索分组、模型或渠道"]';
+        await change(apiKeyFilter,'fixture-key');
+        await change(groupSearch,'default');
+        const go = async (name) => {
+          if (width < 700) await click('.menu-toggle','打开菜单');
+          await click('.observatory-nav button',name);
+        };
+        await go('API Key');
+        await until(()=>run(`location.hash.includes('view=api-keys') && !!document.querySelector('.routing-keys-table')`),'navigate to API Key');
+        await change('.routing-source-filter select','source-1');
+        await go('分组管理');
+        await until(()=>run(`location.hash.includes('source=source-2') &&
+          document.querySelector('${apiKeyFilter}')?.value === 'fixture-key' &&
+          document.querySelector('${modelFilter}')?.value === 'gemini-4-hydrogen' &&
+          document.querySelector('${groupSearch}')?.value === 'default' &&
+          document.querySelectorAll('.routing-page-directory .routing-row').length === 1`),'all four group filters survive leaving the page');
         await change('.routing-source-filter select','source-1');
         await until(()=>run(`document.querySelectorAll('.routing-page-directory .routing-row').length === 36`),'source filter resets model');
       } else {

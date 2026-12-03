@@ -58,8 +58,8 @@ function auditRouteView(sid, scope) {
   const result = {revision:'r1',writable:true,
     groups:[...routeModels.map((model,i)=>({id:`audit-default-${i}`,name:model+'default',model,channels:[longName,'备用渠道'],disabled:[],legacy_key_id:'fixture-key'})),
       {id:'custom-experiment',name:sid==='source-2' ? '备用来源分组' : '实验分组',model:models[0],channels:['备用渠道'],disabled:[]}],
-    keys:[{id:'fixture-key',name:'演示 Key',prefix:'demo-…1234',enabled:true,protected:true,models:Object.fromEntries(routeModels.map((model,i)=>[model,`audit-default-${i}`]))},
-      {id:'alternate',name:'实验 Key',prefix:'demo-…5678',enabled:false,protected:false,models:{[models[0]]:'custom-experiment'}}],
+    keys:[{id:'fixture-key',name:'演示 Key',prefix:'demo-…1234',enabled:true,protected:true,disabled_models:[],models:Object.fromEntries(routeModels.map((model,i)=>[model,`audit-default-${i}`]))},
+      {id:'alternate',name:'实验 Key',prefix:'demo-…5678',enabled:false,protected:false,disabled_models:[],models:{[models[0]]:'custom-experiment'}}],
     providers:{[longName]:routeModels,'备用渠道':routeModels},last_operation:auditRouteOperations.get(scope)||''};
   if (scope.includes('-order-')) {
     result.groups[0].channels = observationChannels.map(channel => channel.provider);
@@ -69,6 +69,12 @@ function auditRouteView(sid, scope) {
     const key = result.keys.find(key => key.id===change.id);
     const group = result.groups.find(group => group.id===change.id);
     if (change.action==='assign' && key) key.models[change.model] = change.group;
+    if (change.action==='rename_key' && key) key.name = change.name;
+    if (change.action==='model_status' && key) {
+      const paused = new Set(key.disabled_models);
+      if (change.enabled) paused.delete(change.model); else paused.add(change.model);
+      key.disabled_models = [...paused];
+    }
     if (change.action==='key_status' && key) key.enabled = change.enabled;
     if (change.action==='rename_group' && group) group.name = change.name;
     if (change.action==='save_group' && group) {

@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { RouteGroupSettings, type RouteGroups } from "./RouteGroupSettings";
 import { SUB_MODELS } from "./sub2apiModels";
 
-const base: RouteGroups = {revision:"r1", writable:true, keys:[{id:"k",name:"旧服务",prefix:"••••",enabled:true,protected:false,models:{m:"g"}}],
+const base: RouteGroups = {revision:"r1", writable:true, keys:[{id:"k",name:"旧服务",prefix:"••••",enabled:true,protected:false,models:{m:"g"},disabled_models:[]}],
   groups:[{id:"g",name:"mdefault",model:"m",channels:["second","first"],disabled:[],legacy_key_id:"k"}],providers:{first:["m"],second:["m"]}};
 const overview: RouteGroups = {...base,
   keys:[{...base.keys[0], protected:true}, {id:"new",name:"实验服务",prefix:"fixture…5678",enabled:false,protected:false,models:{other:"g-other"}}],
@@ -75,7 +75,7 @@ it("keeps other keys' authorizations out of the detail table and exposes the def
   expect(within(screen.getByRole("row",{name:/旧服务/})).queryByRole("button",{name:"删除 Key"})).toBeNull();
   const key = await openKey();
   const inspect = key.getByRole("button",{name:"查看分组 mdefault（m）"});
-  expect(inspect).toHaveTextContent("mdefault");
+  expect(key.getByRole("combobox",{name:"m 的路由分组"})).toHaveValue("g");
   expect(screen.queryByRole("rowheader",{name:"other"})).toBeNull();
   fireEvent.click(inspect);
   const details = screen.getByRole("dialog",{name:"路由分组详情"});
@@ -93,18 +93,77 @@ it("keeps other keys' authorizations out of the detail table and exposes the def
 });
 
 it("changes only the selected model without editing the group's channels", async () => {
-  const {mutations} = setup(() => Response.json({...overview,revision:"r2"}),overview);
+  const next = {...overview,revision:"r2",keys:[{...overview.keys[0],models:{m:"g-reserve"}},overview.keys[1]]};
+  const {mutations} = setup(() => Response.json(next),overview);
   const key = await openKey();
-  fireEvent.click(key.getByRole("button",{name:"更换 m 的分组"}));
-  const edit = screen.getByRole("dialog",{name:"更换模型分组"});
-  const save = within(edit).getByRole("button",{name:"确认保存"});
-  expect(save).toBeDisabled();
-  const target = within(edit).getByRole("combobox",{name:"分配到"});
+  const target = key.getByRole("combobox",{name:"m 的路由分组"});
   expect(within(target).queryByRole("option",{name:"实验分组"})).toBeNull();
   fireEvent.change(target,{target:{value:"g-reserve"}});
-  fireEvent.click(save);
   await key.findByText("已保存并核对。");
+  expect(target).toHaveValue("g-reserve");
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
   expect(mutations).toEqual([expect.objectContaining({action:"assign",id:"k",model:"m",group:"g-reserve"})]);
+});
+
+it("toggles model exposure without removing its group or touching any other Key", async () => {
+  let view = overview;
+  const {mutations,client} = setup(body => {
+    view = {...view,revision:`r${mutations.length + 1}`,keys:[
+      {...view.keys[0],disabled_models:body.enabled ? [] : ["m"]},view.keys[1]]};
+    return Response.json(view);
+  },overview);
+  const key = await openKey();
+  const toggle = key.getByRole("checkbox",{name:"对外开放 m"});
+  expect(toggle).toBeChecked();
+  fireEvent.click(toggle);
+  await key.findByText("已保存并核对。");
+  expect(toggle).not.toBeChecked();
+  expect(key.getByRole("combobox",{name:"m 的路由分组"})).toHaveValue("g");
+  const keyList = within(screen.getByLabelText("调用 Key 列表"));
+  expect(keyList.getByText("旧服务").closest("tr")).toHaveTextContent("0 个模型");
+  expect(keyList.getByText("实验服务").closest("tr")).toHaveTextContent("1 个模型");
+  fireEvent.click(toggle);
+  await key.findByText("已保存并核对。");
+  expect(toggle).toBeChecked();
+  expect(client.getQueryData(["route-groups","one"])).toMatchObject({keys:overview.keys,groups:overview.groups});
+  expect(mutations).toEqual([false,true].map(enabled=>expect.objectContaining({action:"model_status",id:"k",model:"m",enabled})));
+});
+
+it.each(["partial","unknown","mismatch"])("keeps the last confirmed model status for a %s receipt", async scenario => {
+  const next = {...base,revision:"r2",keys:[{...base.keys[0],disabled_models:["m"]}]};
+  const {mutations} = setup(body => {
+    if (body.action === "reconcile") return Response.json(next);
+    if (scenario === "unknown") return Response.json({message:"请求回执未收到",code:"routing_unconfirmed"},{status:503});
+    if (scenario === "mismatch") return Response.json({...base,revision:"r2"});
+    return Response.json({...next,persistence_pending:true});
+  });
+  const key = await openKey();
+  const toggle = key.getByRole("checkbox",{name:"对外开放 m"});
+  fireEvent.click(toggle);
+  const reconcile = await key.findByRole("button",{name:"核对原操作"});
+  expect(toggle).toBeChecked();
+  expect(toggle).toBeDisabled();
+  fireEvent.click(reconcile);
+  await key.findByText("已保存并核对。");
+  expect(toggle).not.toBeChecked();
+  expect(mutations.map(body=>body.action)).toEqual(["model_status","reconcile"]);
+  expect(mutations[1].operation_id).toBe(mutations[0].operation_id);
+});
+
+it("renames a protected Key without altering the credential or authorization", async () => {
+  const next = {...overview,revision:"r2",keys:[{...overview.keys[0],name:"生产业务"},overview.keys[1]]};
+  const {mutations,client} = setup(() => Response.json(next),overview);
+  fireEvent.click(await screen.findByRole("button",{name:"重命名 旧服务"}));
+  const dialog = within(screen.getByRole("dialog",{name:"重命名 API Key"}));
+  const input = dialog.getByRole("textbox",{name:"Key 名称"});
+  expect(input).toHaveValue("旧服务");
+  fireEvent.change(input,{target:{value:"  生产业务  "}});
+  fireEvent.click(dialog.getByRole("button",{name:"确认保存"}));
+  const renamed = await screen.findByRole("row",{name:/生产业务/});
+  expect(renamed).toHaveTextContent("受保护");
+  expect(within(renamed).queryByRole("button",{name:"删除 Key"})).toBeNull();
+  expect(mutations).toEqual([expect.objectContaining({action:"rename_key",id:"k",name:"生产业务",revision:"r1"})]);
+  expect(client.getQueryData(["route-groups","one"])).toMatchObject(next);
 });
 
 it("reuses the complete built-in model list and requires a same-model group to grant access", async () => {

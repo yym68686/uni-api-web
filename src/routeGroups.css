@@ -98,7 +98,16 @@
 .routing-table :is(th,td):last-child { padding-inline-end: var(--routing-gutter); text-align: end; }
 .routing-table thead th { position: sticky; top: 0; z-index: 1; background: var(--bg); color: var(--muted); font-weight: 500; }
 .routing-table thead th:last-child { width: 95px; }
-.routing-model-table thead th:first-child { width: 43%; }
+.routing-model-table thead th.routing-model-toggle { width: 62px; }
+.routing-model-table thead th:last-child { width: 48%; text-align: start; }
+.routing-model-table :is(td,th).routing-model-toggle { padding-inline: 6px; text-align: center; }
+.routing-model-toggle input { width: 17px; height: 17px; margin: 0; vertical-align: middle; accent-color: var(--accent-fill); }
+.routing-inline-group { display: flex; gap: 5px; align-items: center; min-width: 0; }
+.routing-inline-group select {
+  min-width: 0; width: 100%; min-height: 32px; padding: 3px 5px; border-radius: 6px;
+  color: var(--ink); background: var(--bg); border: 1px solid var(--line); text-overflow: ellipsis; font: inherit;
+}
+.routing-inline-inspect { display: inline-grid; flex: 0 0 24px; min-height: 30px; place-items: center; }
 .routing-groups-table thead th:first-child { width: 50%; }
 .routing-groups-table thead th:last-child { width: 202px; }
 .routing-identifier { font-family: var(--font-mono, monospace); font-size: 12px; font-weight: 500; overflow-wrap: anywhere; }
@@ -107,6 +116,8 @@
 }
 .routing-group-name { font-weight: 600; }
 .routing-flat-page .routing-group-name { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 18px; }
+.routing-flat-page .routing-row-meta { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.routing-flat-page .routing-row-meta > span + span { margin-inline-start: 8px; }
 .routing-group-link { max-width: 100%; display: inline-flex; align-items: center; gap: 3px; min-height: 30px; }
 .routing-group-link.is-default > span { border-radius: 5px; padding: 2px 6px; background: var(--subtle); color: var(--muted); }
 .routing-group-link:hover > span, .routing-group-name:hover, .routing-text-button:hover { text-decoration: underline; }
@@ -187,12 +198,15 @@
 .routing-flat-page .routing-footer { border: 0; background: transparent; }
 .routing-flat-page .routing-notice { padding-inline: 0; }
 .routing-keys-table thead th:first-child { width: 43%; }
-.routing-keys-table thead th:last-child { width: 240px; }
+.routing-keys-table thead th:last-child { width: 295px; }
 .routing-key-editor { --dialog-width: 53rem; height: min(42rem, calc(100dvh - 24px)); }
 .routing-key-editor-tools { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 var(--routing-gutter) 10px; }
 .routing-key-editor-tools .routing-search { flex: 1; }
 .routing-key-editor .compact-dialog-footer { display: flex; justify-content: space-between; }
-.routing-key-editor-receipt { flex: 0 0 24px; padding-inline: var(--routing-gutter); overflow: auto; overflow-wrap: anywhere; color: var(--green); font-size: 12px; }
+.routing-key-editor-receipt { flex: 0 0 80px; display: flex; flex-direction: column; gap: 4px; padding: 0 var(--routing-gutter) 8px; min-width: 0; min-height: 0; font-size: 12px; }
+.routing-inline-message { flex: 1; min-height: 0; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; color: var(--green); }
+.routing-inline-message[role=alert] { color: var(--ink); }
+.routing-key-editor-receipt .routing-actions { justify-content: flex-end; flex: none; }
 
 @media (max-width: 850px) {
   .routing-flat-toolbar .routing-group-filters { flex-basis: 100%; }
@@ -213,7 +227,7 @@
   .routing-detail-header { padding-block: 8px; }
   .routing-section-heading { padding-top: 8px; }
   .routing-table :is(th,td) { padding-inline: 5px; }
-  .routing-model-table thead th:last-child { width: 70px; }
+  .routing-model-table thead th.routing-model-toggle { width: 40px; }
   .routing-groups-table thead th:first-child { width: 44%; }
   .routing-groups-table thead th:last-child { width: 105px; }
   .routing-workspace .routing-group-actions .button { white-space: normal; }
