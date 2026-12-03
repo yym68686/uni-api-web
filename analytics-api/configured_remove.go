@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"net/http"
-	"net/url"
 	"time"
 )
 
@@ -98,7 +97,7 @@ func (s *Service) removeConfiguredBinding(w http.ResponseWriter, r *http.Request
 		http.Error(w, err.Error(), code)
 		return
 	}
-	catalog, _, err := fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
+	catalog, _, err := fetchInternalModelChannels(ctx, src, key)
 	var rows []routeMove
 	if err != nil || decodeMap(catalog["data"], &rows) != nil {
 		http.Error(w, "当前 API key 路由读取失败", 503)

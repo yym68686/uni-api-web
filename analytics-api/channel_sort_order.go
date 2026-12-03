@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"reflect"
 	"sort"
 	"time"
@@ -148,7 +147,7 @@ func (s *controlStore) openChannelSort(token, owner string, src controlSource) (
 	return receipt, nil
 }
 func (s *Service) sortCatalog(ctx context.Context, src controlSource, state map[string]any, key string) ([]batchCatalogRow, error) {
-	raw, _, err := fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
+	raw, _, err := fetchInternalModelChannels(ctx, src, key)
 	var rows []batchCatalogRow
 	if err != nil || decodeMap(raw["data"], &rows) != nil {
 		return nil, errors.New("实际请求路由读取失败")

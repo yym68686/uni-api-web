@@ -342,7 +342,7 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 		if src.ConfigKey != "" {
 			admin.Key = src.ConfigKey
 		}
-		applied, code, err = subGateway(ctx, admin, "POST", "/v1/channel-controls/restore", map[string]any{"revision": in.Revision, "snapshot": snapshot})
+		applied, code, err = subGateway(ctx, admin, "POST", "/v1/channel-controls/restore?keep_new_models_private=true", map[string]any{"revision": in.Revision, "snapshot": snapshot})
 		if err != nil {
 			http.Error(w, err.Error(), code)
 			return

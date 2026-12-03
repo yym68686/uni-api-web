@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"net/http"
-	"net/url"
 	"sort"
 	"time"
 )
@@ -127,7 +126,7 @@ func (s *Service) editChannelRoutes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), code)
 		return
 	}
-	raw, _, err := fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
+	raw, _, err := fetchInternalModelChannels(ctx, src, key)
 	var catalog []routeMove
 	if err != nil || decodeMap(raw["data"], &catalog) != nil {
 		http.Error(w, "路由读取失败", 503)

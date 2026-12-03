@@ -222,7 +222,7 @@ func (s *Service) configuredImport(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !found && in.EditProvider == in.Provider {
-			catalog, _, e := fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
+			catalog, _, e := fetchInternalModelChannels(ctx, src, key)
 			var rows []struct {
 				Provider string `json:"provider"`
 			}
@@ -312,7 +312,7 @@ func (s *Service) configuredImport(w http.ResponseWriter, r *http.Request) {
 	}
 	current := map[string]string{}
 	if in.EditProvider != "" {
-		keyCatalog, _, e := fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
+		keyCatalog, _, e := fetchInternalModelChannels(ctx, src, key)
 		var existing []batchCatalogRow
 		if e != nil || decodeMap(keyCatalog["data"], &existing) != nil {
 			http.Error(w, "当前路由读取失败", 503)

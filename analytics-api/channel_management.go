@@ -330,7 +330,7 @@ func (s *Service) channelRoutes(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	raw, _, err := fetchSource(ctx, src, "/v1/api-keys", nil)
+	raw, _, err := fetchSource(ctx, src, "/v1/api-keys", url.Values{"scope": {"internal"}})
 	var keys []struct {
 		ID       string `json:"key_id"`
 		Prefix   string `json:"prefix"`
@@ -363,7 +363,7 @@ func (s *Service) channelRoutes(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			defer func() { <-slots }()
-			catalog, _, e := fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {key.ID}, "endpoint": {"all"}, "stream": {"all"}})
+			catalog, _, e := fetchInternalModelChannels(ctx, src, key.ID)
 			var rows []managementModel
 			if e == nil {
 				e = decodeMap(catalog["data"], &rows)

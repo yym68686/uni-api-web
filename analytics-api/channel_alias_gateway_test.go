@@ -152,7 +152,7 @@ func TestModelAliasesServeBothNamesWithRealGateway(t *testing.T) {
 	}
 	assertCatalog := func(key string, names ...string) {
 		t.Helper()
-		catalog, _, e := fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
+		catalog, _, e := fetchInternalModelChannels(ctx, src, key)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -199,12 +199,46 @@ func TestModelAliasesServeBothNamesWithRealGateway(t *testing.T) {
 			t.Fatal("no upstream request")
 		}
 	}
+	grant := func(key, model string) {
+		t.Helper()
+		state, _, e := subGateway(ctx, src, "GET", routeGroupsPath, nil)
+		var keys []struct {
+			ID       string                      `json:"id"`
+			Imported map[string]targetRouteGroup `json:"imported_models"`
+		}
+		if e != nil || decodeMap(state["keys"], &keys) != nil {
+			t.Fatal("routing directory unavailable", e)
+		}
+		action := map[string]any{"revision": state["revision"], "operation_id": randomID(), "action": "model_status", "id": key, "model": model, "enabled": true}
+		for _, entry := range keys {
+			if entry.ID == key && entry.Imported[model].ID != "" {
+				action["action"] = "assign"
+				action["group"] = entry.Imported[model].ID
+			}
+		}
+		if _, _, e = subGateway(ctx, src, "POST", routeGroupsPath, action); e != nil {
+			t.Fatalf("grant %s: %v", model, e)
+		}
+		live, _, e := subGateway(ctx, src, "GET", "/v1/channel-controls", nil)
+		if e != nil || service.saveLiveControls(ctx, src, live) != nil {
+			t.Fatal("could not retain test grant", e)
+		}
+	}
 	submit(key, []string{}, map[string]string{"gpt-5.6-luna": "codex-auto-review"}, 200)
 	assertCatalog(key, "gpt-5.6-luna")
 	assertCatalog(keyB)
+	{
+		public, _, e := fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
+		if e != nil || strings.Contains(mustJSON(public["data"]), "gpt-5.6-luna") {
+			t.Fatal("configured import disclosed a model before the grant", e)
+		}
+	}
+	grant(key, "gpt-5.6-luna")
 	probe("caller-a", "gpt-5.6-luna")
 	submit(keyB, []string{"codex-auto-review"}, map[string]string{"gpt-5.6-luna": "old-alias"}, 200)
 	assertCatalog(keyB, "codex-auto-review", "gpt-5.6-luna")
+	grant(keyB, "gpt-5.6-luna")
+	grant(keyB, "codex-auto-review")
 	probe("caller-b", "gpt-5.6-luna")
 	probe("caller-b", "codex-auto-review")
 	// Duplicate public names and nonexistent upstream choices cannot change serving state.
@@ -214,6 +248,7 @@ func TestModelAliasesServeBothNamesWithRealGateway(t *testing.T) {
 	// Editing an existing mapping removes the old alias from catalog and service.
 	submit(key, []string{"codex-auto-review"}, map[string]string{}, 200)
 	assertCatalog(key, "codex-auto-review")
+	grant(key, "codex-auto-review")
 	probe("caller-a", "codex-auto-review")
 	record, e := store.retainedRecord(ctx, src.ID)
 	if e != nil {
@@ -240,7 +275,7 @@ func TestModelAliasesServeBothNamesWithRealGateway(t *testing.T) {
 	if applied["revision"] == state["revision"] {
 		t.Fatal("not applied")
 	}
-	catalog, _, _ := fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
+	catalog, _, _ := fetchInternalModelChannels(ctx, src, key)
 	if !strings.Contains(mustJSON(catalog), "review-alias") {
 		t.Fatal("sub alias absent")
 	}
@@ -323,7 +358,7 @@ func TestModelAliasesServeBothNamesWithRealGateway(t *testing.T) {
 	if json.Unmarshal(resEdit.Body.Bytes(), &editResult) != nil || editResult.Revision == "" || editResult.Revision != currentState["revision"] {
 		t.Fatal("missing applied edit revision", resEdit.Body.String())
 	}
-	catalog, _, _ = fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
+	catalog, _, _ = fetchInternalModelChannels(ctx, src, key)
 	var ordered []struct {
 		Provider string `json:"provider"`
 		Model    string `json:"model"`
@@ -355,6 +390,7 @@ func TestModelAliasesServeBothNamesWithRealGateway(t *testing.T) {
 	if _, _, e = subGateway(ctx, src, "POST", "/v1/channel-controls/restore", map[string]any{"revision": state["revision"], "snapshot": snapshot}); e != nil {
 		t.Fatal(e)
 	}
+	grant(key, "review-alias")
 	probe("caller-a", "review-alias")
 
 	// Base-config edits replace only this caller's route with an owned copy.
@@ -374,6 +410,7 @@ func TestModelAliasesServeBothNamesWithRealGateway(t *testing.T) {
 	oldRevision := state["revision"].(string)
 	nativeEdit([]string{}, map[string]string{"native-alias": "codex-auto-review"}, "fugue-codex", oldRevision, 200)
 	nativeEdit([]string{"codex-auto-review"}, nil, "fugue-codex", oldRevision, 409)
+	grant(adminKey, "native-alias")
 	probe("admin-fixture", "native-alias")
 	blockedReq, _ := http.NewRequestWithContext(ctx, "POST", src.Base+"/v1/responses", strings.NewReader(`{"model":"codex-auto-review","input":"say test","stream":true}`))
 	blockedReq.Header.Set("Authorization", "Bearer admin-fixture")
@@ -447,6 +484,7 @@ func TestModelAliasesServeBothNamesWithRealGateway(t *testing.T) {
 		}
 	}
 	nativeEdit([]string{"codex-auto-review"}, map[string]string{"native-alias": "codex-auto-review"}, configuredImportName("fugue-codex", adminKey), state["revision"].(string), 200)
+	grant(adminKey, "codex-auto-review")
 	probe("admin-fixture", "codex-auto-review")
 	probe("admin-fixture", "native-alias")
 	record, e = store.retainedRecord(ctx, src.ID)
@@ -552,6 +590,7 @@ func TestModelAliasesServeBothNamesWithRealGateway(t *testing.T) {
 	}
 	state, _, _ = subGateway(ctx, src, "GET", "/v1/channel-controls", nil)
 	nativeEdit([]string{"codex-auto-review"}, nil, "", state["revision"].(string), 200)
+	grant(adminKey, "codex-auto-review")
 	probe("admin-fixture", "codex-auto-review")
 
 	// Explicit editor selection adds an unconfigured model only to this caller's
@@ -584,6 +623,7 @@ func TestModelAliasesServeBothNamesWithRealGateway(t *testing.T) {
 		t.Fatal("explicit unconfigured model edit failed", manualRes.Code, manualRes.Body.String())
 	}
 	for _, public := range []string{"gpt-6-sol", "new-sol-alias"} {
+		grant(adminKey, public)
 		manualCall, _ := http.NewRequestWithContext(ctx, "POST", src.Base+"/v1/responses", strings.NewReader(mustJSON(map[string]any{"model": public, "input": "say test", "stream": true})))
 		manualCall.Header.Set("Authorization", "Bearer admin-fixture")
 		manualCall.Header.Set("Content-Type", "application/json")
@@ -615,7 +655,7 @@ func TestModelAliasesServeBothNamesWithRealGateway(t *testing.T) {
 	// an exact-state retry as a no-op, including after losing the first response.
 	batchTargets := []channelBatchTarget{}
 	for _, caller := range []string{adminKey, keyB} {
-		catalog, _, e := fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {caller}, "endpoint": {"all"}, "stream": {"all"}})
+		catalog, _, e := fetchInternalModelChannels(ctx, src, caller)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -693,8 +733,12 @@ func TestModelAliasesServeBothNamesWithRealGateway(t *testing.T) {
 	if restores.Load() != beforeBatch+1 {
 		t.Fatal("expected one restore for both keys", restores.Load()-beforeBatch)
 	}
-	probe("admin-fixture", "batch-alias")
-	probe("caller-b", "batch-alias")
+	for _, caller := range []string{adminKey, keyB} {
+		public, _, e := fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {caller}, "endpoint": {"all"}, "stream": {"all"}})
+		if e != nil || strings.Contains(mustJSON(public["data"]), "batch-alias") {
+			t.Fatal("batch disclosed a model before the grant", e)
+		}
+	}
 	// Stale retries cannot blindly overwrite newer state.
 	batchCall(input, 409)
 	input.Revision = result["revision"].(string)

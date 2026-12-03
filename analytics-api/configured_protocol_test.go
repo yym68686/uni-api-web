@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -223,7 +222,7 @@ func TestConfiguredProtocolsServeOnOneChannelWithRealGateway(t *testing.T) {
 		"protocols": map[string]string{gemini: "gemini", claude: "messages", chat: "chat"}}, 200)
 	catalog := func(key string) []managementModel {
 		t.Helper()
-		data, _, err := fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
+		data, _, err := fetchInternalModelChannels(ctx, src, key)
 		var rows []managementModel
 		if err != nil || decodeMap(data["data"], &rows) != nil {
 			t.Fatal("catalog unavailable", err)
