@@ -11,6 +11,7 @@ export interface KeyInfo {
   key_id: string;
   prefix: string;
   position: number;
+  name?: string;
   is_current?: boolean;
 }
 export interface Distribution {

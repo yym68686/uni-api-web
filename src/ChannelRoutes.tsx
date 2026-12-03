@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useChannelImportKeys, useDefaultChannelChoice } from "./channelImportKeys";
+import { importKeyLabel, useChannelImportKeys, useDefaultChannelChoice } from "./channelImportKeys";
 import { useRouteKeyRequestStats } from "./keyRequestStats";
 import { ChannelImportKeyFeedback } from "./ChannelImportKeyFeedback";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -687,7 +687,7 @@ export function ConfiguredChannelDialog({
           <select aria-label="添加到 API key" value={selectedKey ? key : ""} disabled={controlsBusy || !directoryKeys.length || (!!selectedKey && directoryKeys.length === 1) || snapshotUnavailable}
             onChange={e => changeKey(e.target.value)}>
             {!selectedKey && <option value="" disabled>{loading ? "—" : directoryKeys.length ? "选择 API key" : "暂无 API key"}</option>}
-            {directoryKeys.map(k => <option key={k.key_id} value={k.key_id}>Key {k.position} · {k.prefix}</option>)}
+            {directoryKeys.map(k => <option key={k.key_id} value={k.key_id}>{importKeyLabel(k)}</option>)}
           </select>
         </label>
         <label><span>路由位置</span>
@@ -976,7 +976,7 @@ export function ConfiguredChannelDialog({
                         )
                         .map((k) => (
                           <option key={k.key_id} value={k.key_id}>
-                            Key {k.position} · {k.prefix}
+                            {importKeyLabel(k)}
                           </option>
                         ))}
                     </select>

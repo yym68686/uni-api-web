@@ -232,6 +232,12 @@ try {
       const stable = await modelBounds();
       await click('.routing-model-table input',`对外开放 ${model}`);
       await until(()=>run(`document.querySelector('.routing-inline-message').textContent === '正在保存…'`),'awaiting model mutation');
+      assert.ok(await run(`(() => {
+        const dlg=document.querySelector('.routing-key-editor');
+        const enabled=text=>[...dlg.querySelectorAll('button')].some(button=>(button.getAttribute('aria-label') || button.textContent.trim())===text && !button.disabled);
+        return [...dlg.querySelectorAll('input[type=checkbox]')].filter(box=>!box.disabled).length===34
+          && !dlg.querySelector('${groupMenu}').disabled && ['授权模型','关闭','完成','查看此 Key 的分组','查看分组 gpt-6.2-astradefault（gpt-6.2-astra）'].every(enabled);
+      })()`),'only the submitted checkbox may be disabled');
       assert.deepEqual(await modelBounds(),stable);
       same(inlineBefore,await bounds(),`${width}/${mode} pending model update`);
       if (mode !== 'success') {

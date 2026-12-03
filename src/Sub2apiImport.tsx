@@ -5,7 +5,7 @@ import { Plus, Trash2 } from "./icons";
 import { ApiError, controlRequest } from "./api";
 import { readCompleteSubTarget } from "./subTargetDetails";
 import { readSummary } from "./summaryFeed";
-import { useChannelImportKeys, useDefaultChannelChoice } from "./channelImportKeys";
+import { importKeyLabel, useChannelImportKeys, useDefaultChannelChoice } from "./channelImportKeys";
 import { useRouteKeyRequestStats } from "./keyRequestStats";
 import { ChannelImportKeyFeedback } from "./ChannelImportKeyFeedback";
 import { channelEngineLabel, channelProtocols } from "./channelProtocol";
@@ -32,6 +32,7 @@ import type { InstalledChannel, SubImportsQuery } from "./sub2apiImports";
 import { boundGroups } from "./sub2apiImports";
 import { ConfiguredChannelDialog, RouteModelTable } from "./ChannelRoutes";
 import { RouteGroupSettings } from "./RouteGroupSettings";
+import { routeGroupsOptions } from "./routeGroupData";
 import {
   ChannelBindingActions,
   BindingRemoveDialog,
@@ -315,12 +316,20 @@ function Sub2apiImportForm({
   const adding = showForm && !editing && (!initialEdit || view === "new");
   const [source, setSource] = useDefaultChannelChoice(destinationSources, adding, initialAdd?.source);
   const [routingSource, setRoutingSource] = useState("");
+  const [routingKey, setRoutingKey] = useState("");
   const keyDirectory = keyDirectories[destinationSources.indexOf(source)];
   const [key, setKey] = useDefaultChannelChoice(
     keyDirectory?.data?.keys.map((key) => key.key_id) ?? [],
     adding,
     initialAdd?.key,
   );
+  const routingDirectory = useQuery({...routeGroupsOptions(source),enabled:adding && !!source && !!key});
+  const keyProfile = routingDirectory.data?.keys.find(item => item.id === key);
+  const groupedImport = adding && !!keyProfile && (keyProfile.managed === true || keyProfile.enabled === false ||
+    models.some(model => keyProfile.disabled_models?.includes(model) ||
+      (Object.hasOwn(keyProfile.models,model) &&
+        routingDirectory.data?.groups.find(group => group.id === keyProfile.models[model])?.legacy_key_id !== key)));
+  const checkingRouting = adding && !!key && routingDirectory.isPending && !routingDirectory.isError;
   const [position, setPosition] = useState(initialAdd?.position ?? 1);
   const [perModel, setPerModel] = useState(initialAdd?.perModel ?? false);
   const [modelPositions, setModelPositions] = useState<Record<string, number>>(
@@ -350,7 +359,7 @@ function Sub2apiImportForm({
     account_id: account.id, group_id: target.group_id, source_id: source, api_key_id: key,
     models: originals, model_mappings: mapping.mappings, protocols,
   });
-  const checkTiers = adding && !!source && !!key && models.length > 0 && !mapping.error &&
+  const checkTiers = adding && !groupedImport && !!source && !!key && models.length > 0 && !mapping.error &&
     !missingProtocol && Object.values(protocols).includes("responses");
   const [settledTierBody, setSettledTierBody] = useState("");
   useEffect(() => {
@@ -392,7 +401,7 @@ function Sub2apiImportForm({
           }),
         { signal },
       ),
-    enabled: showForm && !!source && !!key,
+    enabled: showForm && !groupedImport && !!source && !!key,
     retry: false,
     staleTime: 0,
     refetchOnWindowFocus: false,
@@ -679,6 +688,7 @@ function Sub2apiImportForm({
   ) {
     if (
       busy ||
+      (action === "add" && (groupedImport || checkingRouting)) ||
       (action === "add" && (checkingBinding || groupUnavailable || importBlocked || fingerprintLoading || waitingForTiers || duplicate || compactionScopeUnavailable || ultrafastOnlyBlocked || !options.data?.supported)) ||
       (action === "replace" && verifySave) ||
       (action !== "delete" &&
@@ -819,7 +829,7 @@ function Sub2apiImportForm({
           <CompactDialogHeader context={`${account.name} / ${target.name}`} busy={busy} closeLabel="关闭添加渠道">添加到渠道</CompactDialogHeader>
           <nav className="route-mode-tabs" aria-label="渠道接入视图">
             <button type="button" disabled={busy || !available.length || !destinationSources.length}
-              onClick={() => setRoutingSource(source || destinationSources[0])}>接入路由分组</button>
+              onClick={() => {setRoutingKey("");setRoutingSource(source || destinationSources[0]);}}>接入路由分组</button>
             <button
               type="button"
               aria-pressed={!showForm}
@@ -847,7 +857,8 @@ function Sub2apiImportForm({
           </nav>
           {routingSource && <RouteGroupSettings key={routingSource} source={routingSource}
             sourceName={sources.data?.data.find(item => item.id === routingSource)?.name || routingSource}
-            site={{account:account.id,group:target.group_id,models:available}}
+            site={{account:account.id,group:target.group_id,models:available,callingKey:routingKey || undefined,
+              preferredUpstreams:routingKey ? {...Object.fromEntries(originals.map(model => [model,model])),...mapping.mappings} : undefined}}
             sources={sources.data?.data || []} onSource={setRoutingSource} close={() => setRoutingSource("")} />}
           <div className="compact-dialog-scroll route-import-body">
             {!showForm && imports.isPending && <LoadingIndicator className="route-import-loading" label="读取接入记录" />}
@@ -923,7 +934,8 @@ function Sub2apiImportForm({
                       )}
                       {keyOptions.map((item) => (
                         <option key={item.api_key_id} value={item.api_key_id}>
-                          Key {item.key_position} · {item.key_prefix}
+                          {importKeyLabel(keyDirectories[destinationSources.indexOf(activeSource)]?.data?.keys.find(key => key.key_id === item.api_key_id) ??
+                            {key_id:item.api_key_id,position:item.key_position,prefix:item.key_prefix})}
                           {" · 近 24 小时 · "}
                           {keyRequestStats.label({
                             key_id: item.api_key_id,
@@ -963,7 +975,7 @@ function Sub2apiImportForm({
                                 ([id]) => id === activeSource,
                               )?.[1]
                             }{" "}
-                            · Key {selectedKey.key_position}
+                            · {keyDirectories[destinationSources.indexOf(activeSource)]?.data?.keys.find(key => key.key_id === selectedKey.api_key_id)?.name || `Key ${selectedKey.key_position}`}
                           </strong>
                           <small>
                             {bindings.length} 个渠道 ·{" "}
@@ -1276,11 +1288,12 @@ function Sub2apiImportForm({
                       </option>
                       {keyDirectory?.data?.keys.map((k) => (
                         <option key={k.key_id} value={k.key_id}>
-                          Key {k.position} · {k.prefix}
+                          {importKeyLabel(k)}
                         </option>
                       ))}
                     </select>
                   </label>
+                  {groupedImport ? <p className="sub-import-field">请求位置<span>在路由分组中管理</span></p> :
                   <label className="sub-import-field">
                     请求位置
                     <select
@@ -1311,8 +1324,10 @@ function Sub2apiImportForm({
                         </option>
                       ))}
                     </select>
-                  </label>
+                  </label>}
                 </div>
+                {groupedImport && <p className="muted">此 Key 通过路由分组接入。请选择已开放模型的分组，渠道将加入分组末尾。</p>}
+                {!groupedImport && <>
                 <ChannelModelSelection
                   models={editChecks.map((c) => c.model)}
                   selected={originals}
@@ -1508,12 +1523,13 @@ function Sub2apiImportForm({
                     </select>
                   </label>)}
                 </section>}
+                </>}
               </form>
             )}
           </div>
           {showForm && <div className="compact-dialog-footer import-footer">
                   {batchButton("all")}
-                  {missingProtocol && <button type="button" className="button small ghost" onClick={() => protocolHeading.current?.focus()}>选择协议</button>}
+                  {!groupedImport && missingProtocol && <button type="button" className="button small ghost" onClick={() => protocolHeading.current?.focus()}>选择协议</button>}
                   <button
                     className="button"
                     type="button"
@@ -1527,13 +1543,15 @@ function Sub2apiImportForm({
                   >
                     取消
                   </button>
-                  <button
+                  {groupedImport ? <button className="button primary" type="button" disabled={busy || !available.length}
+                    onClick={() => {setRoutingKey(key);setRoutingSource(source);}}><Plus size={15} />选择此 Key 的分组</button> : <button
                     className="button primary"
                     type="submit"
                     form={formId}
                     aria-busy={busy}
                     disabled={
                       busy ||
+                      checkingRouting ||
                       (!editing && (checkingBinding || groupUnavailable || importBlocked || waitingForTiers || compactionScopeUnavailable || ultrafastOnlyBlocked)) ||
                       (!!editing && verifySave) ||
                       !source ||
@@ -1566,7 +1584,7 @@ function Sub2apiImportForm({
                       {busy ? <span className="spinner small" /> : <Plus size={15} />}
                     </span>
                     {editing ? "保存更改" : "添加到渠道"}
-                  </button>
+                  </button>}
           </div>}
           {saveProblem && <Dialog.Root open onOpenChange={open => { if (!open && !verifySave) setSaveProblem(null); }}>
             <Dialog.Portal>

@@ -206,6 +206,7 @@
 .routing-key-editor-receipt { flex: 0 0 80px; display: flex; flex-direction: column; gap: 4px; padding: 0 var(--routing-gutter) 8px; min-width: 0; min-height: 0; font-size: 12px; }
 .routing-inline-message { flex: 1; min-height: 0; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; color: var(--green); }
 .routing-inline-message[role=alert] { color: var(--ink); }
+.routing-copy-status { height: 2.75em; margin: 8px 0 0; overflow: auto; overflow-wrap: anywhere; font-size: 12px; }
 .routing-key-editor-receipt .routing-actions { justify-content: flex-end; flex: none; }
 
 @media (max-width: 850px) {

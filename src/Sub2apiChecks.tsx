@@ -39,7 +39,7 @@ import { useChannelDetection, detectionEnabled, detectionKey } from "./channelDe
 import { DetectionAction, detectionProjectLabels, detectionProjects, useDetectionProject } from "./DetectionAction";
 import { ResponseLatency } from "./LatencyBadge";
 import { Empty, Spinner, Tip } from "./ui";
-import { loadSubFilters, saveSubFilters, subFilterDefaults, type SubFilters } from "./sub2apiPreferences";
+import { fingerprintProbabilitySteps, loadSubFilters, saveSubFilters, subFilterDefaults, type SubFilters } from "./sub2apiPreferences";
 import { useImportBindings, boundGroups } from "./sub2apiImports";
 import { readCompleteSubTarget } from "./subTargetDetails";
 import { CreateChannel } from "./CreateChannel";
@@ -1020,6 +1020,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
     joined,
     modelMatch,
     fingerprint,
+    minFingerprint,
   } = filters;
   const searchInput = useRef<HTMLInputElement>(null);
   const availabilityOptions = [
@@ -2019,6 +2020,14 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                   <option value="">全部模型指纹</option>
                   {Object.entries(fingerprintLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}
                 </select><ChevronDown size={13}/>
+              </label>
+              <label className="select-field">
+                <select aria-label="指纹匹配概率筛选" value={minFingerprint}
+                  onChange={event => {setFilters(value => ({...value,minFingerprint:event.target.value}));setPage(0);}}>
+                  <option value="">全部指纹匹配概率</option>
+                  {fingerprintProbabilitySteps.map(percent => <option key={percent} value={percent}>指纹匹配 ≥ {percent}%</option>)}
+                </select>
+                <ChevronDown size={13} aria-hidden="true" />
               </label>
               <label className="select-field">
                 <select aria-label="是否支持压缩筛选" value={compaction} onChange={e => {setFilters(v => ({...v, compaction: e.target.value})); setPage(0);}}>

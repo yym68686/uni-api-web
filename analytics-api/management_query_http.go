@@ -185,6 +185,13 @@ func parseManagementQuery(values url.Values) (managementQueryFilters, error) {
 			return filters, errManagementFilters
 		}
 	}
+	if filters.MinFingerprint != "" {
+		minimum, err := strconv.Atoi(filters.MinFingerprint)
+		if err != nil || strconv.Itoa(minimum) != filters.MinFingerprint ||
+			minimum < 0 || minimum > 99 || (minimum < 90 && minimum%5 != 0) {
+			return filters, errManagementFilters
+		}
+	}
 	return filters, nil
 }
 

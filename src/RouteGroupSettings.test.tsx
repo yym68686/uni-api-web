@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { RouteGroupSettings, type RouteGroups } from "./RouteGroupSettings";
 import { SUB_MODELS } from "./sub2apiModels";
@@ -14,14 +14,14 @@ const overview: RouteGroups = {...base,
 
 afterEach(() => vi.unstubAllGlobals());
 
-function setup(reply:(body:Record<string,unknown>)=>Response, view=base, props:Partial<Pick<Parameters<typeof RouteGroupSettings>[0],"channel"|"site">>={}) {
+function setup(reply:(body:Record<string,unknown>)=>Response|Promise<Response>, view=base, props:Partial<Pick<Parameters<typeof RouteGroupSettings>[0],"channel"|"site">>={}) {
   const mutations:Record<string,unknown>[] = [];
   const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
   vi.stubGlobal("fetch",vi.fn(async (_url:string, init:RequestInit) => {
     if (init.method !== "POST") return Response.json(view);
     const body = JSON.parse(String(init.body));
     mutations.push(body);
-    const result = reply(body);
+    const result = await reply(body);
     return result.ok ? Response.json({...await result.json(),last_operation:body.operation_id}) : result;
   }));
   render(<QueryClientProvider client={client}>{props.channel || props.site
@@ -45,14 +45,31 @@ async function create() {
 }
 
 it("shows a new credential once without putting it in the query cache", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator",Object.assign(Object.create(navigator),{clipboard:{writeText}}));
   const {client,mutations} = setup(() => Response.json({...base,revision:"r2",created:{id:"new",secret:"fixture-one-time"}}));
   await create();
   const dialog = await screen.findByRole("dialog",{name:"新的调用 API Key"});
   expect(within(dialog).getByRole("textbox",{name:"API Key"})).toHaveValue("fixture-one-time");
   expect(JSON.stringify(client.getQueryData(["route-groups","one"]))).not.toContain("fixture-one-time");
+  fireEvent.click(within(dialog).getByRole("button",{name:"复制"}));
+  expect(await within(dialog).findByText("已复制到剪贴板。")).toBeVisible();
+  expect(writeText).toHaveBeenCalledWith("fixture-one-time");
   fireEvent.click(within(dialog).getByRole("button",{name:"完成"}));
   expect(screen.queryByDisplayValue("fixture-one-time")).toBeNull();
   expect(mutations).toHaveLength(1);
+});
+
+it("selects the one-time Key for manual copying when clipboard permission fails", async () => {
+  vi.stubGlobal("navigator",Object.assign(Object.create(navigator),{clipboard:{writeText:vi.fn().mockRejectedValue(new Error("permission denied"))}}));
+  setup(() => Response.json({...base,revision:"r2",created:{id:"new",secret:"fixture-one-time"}}));
+  await create();
+  const receipt = within(await screen.findByRole("dialog",{name:"新的调用 API Key"}));
+  fireEvent.click(receipt.getByRole("button",{name:"复制"}));
+  expect(await receipt.findByRole("alert")).toHaveTextContent("手动复制");
+  const input = receipt.getByRole<HTMLInputElement>("textbox",{name:"API Key"});
+  expect(input).toHaveFocus();
+  expect([input.selectionStart,input.selectionEnd]).toEqual([0,input.value.length]);
 });
 
 it("keeps a long definite rejection in its dialog and leaves the original routes unchanged", async () => {
@@ -169,7 +186,7 @@ it("renames a protected Key without altering the credential or authorization", a
 it("reuses the complete built-in model list and requires a same-model group to grant access", async () => {
   const [unrouted,routed] = SUB_MODELS;
   const view = {...overview,groups:[...overview.groups,{id:"ready",name:`${routed}default`,model:routed,channels:["first"],disabled:[]}]};
-  const {mutations} = setup(() => Response.json({...view,revision:"r2"}),view);
+  const {mutations} = setup(() => Response.json({...view,revision:"r2",keys:[{...view.keys[0],models:{m:"g",[routed]:"ready"}},view.keys[1]]}),view);
   const key = await openKey();
   fireEvent.click(key.getByRole("button",{name:"授权模型"}));
   const dialog = within(screen.getByRole("dialog",{name:"授权模型"}));
@@ -190,6 +207,30 @@ it("reuses the complete built-in model list and requires a same-model group to g
   fireEvent.click(save);
   await key.findByText("已保存并核对。");
   expect(mutations).toEqual([expect.objectContaining({action:"assign",id:"k",model:routed,group:"ready"})]);
+});
+
+it("queues different model writes, keeps other controls live, and finishes after closing the editor", async () => {
+  const view = {...overview,keys:[{...overview.keys[0],models:{m:"g",other:"g-other"}},overview.keys[1]]};
+  const first = {...view,revision:"r2",keys:[{...view.keys[0],disabled_models:["m"]},view.keys[1]]};
+  const next = {...first,revision:"r3",keys:[{...first.keys[0],disabled_models:["m","other"]},first.keys[1]]};
+  let resolve!: (reply:Response)=>void;
+  const delayed = new Promise<Response>(done => {resolve=done;});
+  const {mutations,client} = setup(body => body.model === "m" ? delayed : Response.json(next),view);
+  const editor = await openKey();
+  fireEvent.click(editor.getByRole("checkbox",{name:"对外开放 m"}));
+  const other = editor.getByRole("checkbox",{name:"对外开放 other"});
+  expect(other).toBeEnabled();
+  expect(editor.getByRole("combobox",{name:"m 的路由分组"})).toBeEnabled();
+  expect(editor.getByRole("button",{name:"授权模型"})).toBeEnabled();
+  expect(editor.getByRole("button",{name:"关闭"})).toBeEnabled();
+  fireEvent.click(other);
+  expect(mutations).toHaveLength(1);
+  fireEvent.click(editor.getByRole("button",{name:"完成"}));
+  resolve(Response.json(first));
+  await waitFor(() => expect(client.getQueryData(["route-groups","one"])).toMatchObject(next));
+  expect(mutations.map(body=>[body.model,body.revision])).toEqual([["m","r1"],["other","r2"]]);
+  const reopened = await openKey();
+  expect(reopened.getByRole("checkbox",{name:"对外开放 other"})).not.toBeChecked();
 });
 
 it("stops, restores and deletes an ordinary Key without overwriting its model grants or groups", async () => {

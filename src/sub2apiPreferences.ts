@@ -1,5 +1,10 @@
 import { serviceTierFilterLabels } from "./serviceTierStatus";
 
+export const fingerprintProbabilitySteps = [
+  ...Array.from({length:18}, (_, index) => String(index * 5)),
+  ...Array.from({length:10}, (_, index) => String(90 + index)),
+];
+
 export const subFilterDefaults = {
   search: "",
   excludeName: "",
@@ -18,6 +23,7 @@ export const subFilterDefaults = {
   joined: "",
   modelMatch: "",
   fingerprint: "",
+  minFingerprint: "",
 };
 export type SubFilters = typeof subFilterDefaults & { fast?: string; ultrafast?: string };
 const cache = new Map<string, SubFilters>();
@@ -42,6 +48,7 @@ function validate(raw: unknown): SubFilters {
       ? ""
       : groupStatus) || subFilterDefaults.groupStatus,
     fingerprint: field("fingerprint", ["", "match", "mismatch", "insufficient", "error", "queued", "running", "interrupted", "untested", "not_applicable"]),
+    minFingerprint: field("minFingerprint", fingerprintProbabilitySteps),
     modelMatch: field("modelMatch", ["", "match", "mismatch", "missing", "invalid", "unavailable", "legacy", "untested"]),
     platform: field("platform"),
     search: field("search"),

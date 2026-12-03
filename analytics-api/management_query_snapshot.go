@@ -188,7 +188,7 @@ func (s *Service) readManagementQuerySnapshotModeInternal(ctx context.Context, o
 			return view, err
 		}
 		endEvidence := managementReadSpan(ctx, "filter_evidence")
-		out.Evidence = managementQueryEvidence(view.Input, out.Rows, filters.Model, view.Prices)
+		out.Evidence = managementQueryEvidenceForFilters(view.Input, out.Rows, filters, view.Prices)
 		if filters.hasServiceTiers() {
 			out.Evidence.ServiceTiers = managementServiceTiers(view.Input, out.Rows, filters, view.ReadAt.Unix())
 		}

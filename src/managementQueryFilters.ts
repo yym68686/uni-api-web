@@ -12,6 +12,7 @@ export interface ManagementFilterEvidence {
   prices?: ModelPrice[];
   fingerprintReady: boolean;
   fingerprints: (row: ManagementRow) => string[];
+  fingerprintProbability?: (row: ManagementRow) => number | undefined;
   joined: (row: ManagementRow) => string;
 }
 
@@ -41,7 +42,7 @@ export function managementCandidateRows(input:ManagementRow[],filters:SubFilters
 }
 
 export function filterManagementCandidates(candidates:ManagementRow[],filters:SubFilters,evidence:ManagementFilterEvidence) {
-  const {model,maxRate,sort,platform,joined,fingerprint}=filters;
+  const {model,maxRate,sort,platform,joined,fingerprint,minFingerprint}=filters;
   const billing=new Map(candidates.map(row=>[row,billingRate(row.target,model,row.configured)]));
   const withinRate=(row:ManagementRow)=>matchesBillingRateFilter(billing.get(row)!,maxRate);
   const rates=[...new Set(candidates.filter(({target})=>!platform || target.platform===platform)
@@ -51,6 +52,7 @@ export function filterManagementCandidates(candidates:ManagementRow[],filters:Su
   const platforms=[...new Set(candidates.filter(withinRate).map(({target})=>target.platform).filter(Boolean))].sort();
   const rows=candidates.filter(row=>
     (!fingerprint || !evidence.fingerprintReady || (fingerprint==="not_applicable" ? evidence.fingerprints(row).length===0 : evidence.fingerprints(row).includes(fingerprint))) &&
+    (!minFingerprint || (evidence.fingerprintReady && (evidence.fingerprintProbability?.(row) ?? -1) >= Number(minFingerprint)/100)) &&
     withinRate(row) && (!platform || row.target.platform===platform) && (!joined || evidence.joined(row)===joined));
   if(sort)rows.sort((a,b)=>{
     const x=billing.get(a)!.rate,y=billing.get(b)!.rate;

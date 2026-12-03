@@ -5,7 +5,7 @@ import {
   protocolForEngine,
 } from "./channelProtocol";
 import { fingerprintKey, sharedFingerprintIndex } from "./fingerprintResults";
-import type { FingerprintRecord, FingerprintResult } from "./ModelFingerprints";
+import { fingerprintVerdict, type FingerprintRecord, type FingerprintResult } from "./ModelFingerprints";
 import {
   optimizationTierChanges,
   tierOptimizationEvents,
@@ -401,6 +401,8 @@ function modelMatchesFilters(
       (!!e.target?.history?.successful &&
         e.target.history.passed * 100 >=
           Number(filters.minQuality) * e.target.history.successful)) &&
+    (!filters.minFingerprint ||
+      (fingerprintVerdict(e.fingerprint)?.probability ?? -1) >= Number(filters.minFingerprint) / 100) &&
     (!filters.compaction ||
       (e.compaction?.status || "untested") === filters.compaction) &&
     (!filters.availability ||

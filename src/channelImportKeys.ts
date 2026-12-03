@@ -3,12 +3,17 @@ import { useQueries, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { ApiError, controlRequest } from "./api";
 import { channelReadRecovery } from "./channelReadRecovery";
+import { routeGroupsOptions, type RouteGroups } from "./routeGroupData";
 import type { KeyInfo } from "./types";
 
 export interface ChannelImportKeys {
   keys: KeyInfo[];
   stale?: boolean;
   refresh_failed?: boolean;
+}
+
+export function importKeyLabel(key: KeyInfo) {
+  return `${key.name || `Key ${key.position}`} · ${key.prefix}`;
 }
 
 // Take the first option once per draft (or source change), including on a
@@ -100,10 +105,22 @@ export function useChannelImportKeys(sources: string[]) {
       };
     }),
   });
-  // Credential revocation must not leave an old directory selectable.
-  return queries.map((query) =>
-    query.error instanceof ApiError && [401, 403].includes(query.error.status)
-      ? { ...query, data: undefined }
-      : query,
-  );
+  const names = useQueries({
+    queries: sources.map((source,index) => ({
+      ...routeGroupsOptions(source),
+      enabled: !!queries[index].data?.keys.length && !queries[index].isError,
+      select: (directory: RouteGroups) =>
+        new Map(directory.keys.map(key => [key.id,key.name])),
+    })),
+  });
+  // The import directory still controls membership and selection. The routing
+  // directory supplies labels only, keyed by opaque ID within the same source.
+  return queries.map((query,index) => {
+    if (query.error instanceof ApiError && [401, 403].includes(query.error.status))
+      return { ...query,data:undefined };
+    const labels = names[index].data;
+    return !query.data || !labels?.size ? query : {...query,data:{
+      ...query.data,keys:query.data.keys.map(key => ({...key,name:labels.get(key.key_id) || key.name})),
+    }};
+  });
 }

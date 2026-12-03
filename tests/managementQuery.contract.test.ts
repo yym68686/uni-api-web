@@ -126,6 +126,7 @@ it("freezes every filter, facets and stable sort against the browser implementat
     ...["joined","unjoined"].map(joined=>({joined})),
     ...["match","mismatch","legacy","unavailable","untested"].map(modelMatch=>({modelMatch})),
     ...["match","mismatch","untested","not_applicable"].map(fingerprint=>({fingerprint})),
+    ...["0","85","90","91","99"].map(minFingerprint=>({minFingerprint})),
     {maxRate:"1",sort:"asc",availability:"success",minQuality:"50"},
     {maxRate:"0.9",platform:"openai",joined:"joined",fingerprint:"match"},
     {search:"a",excludeName:"GROUP-1",sort:"asc"},
@@ -135,9 +136,12 @@ it("freezes every filter, facets and stable sort against the browser implementat
     const filters={...subFilterDefaults,sort:"",groupStatus:"available",model,...patch};
     const rows=managementRows(priceInputs.accounts,priceInputs.channels,priceInputs.imports,model,filters.accountId,priceInputs.checks);
     const fingerprints=Object.fromEntries(rows.map((row,i)=>[row.id,[[],["match","untested"],["mismatch"],["untested"]][i%4]]));
+    const probability = [undefined,0,.9,.91,.989,1];
+    const fingerprintProbability=Object.fromEntries(rows.map((row,i)=>[row.id,probability[i%probability.length]]));
     const joined=Object.fromEntries(rows.map((row,i)=>[row.id,["joined","unjoined","unknown"][i%3]]));
-    const output=filterManagementRows(rows,filters,{prices,fingerprintReady:true,fingerprints:row=>fingerprints[row.id],joined:row=>joined[row.id]});
-    return {filters,evidence:{prices,fingerprint_ready:true,fingerprints,joined},expected:{ids:output.rows.map(row=>row.id),rates:output.rates,platforms:output.platforms}};
+    const output=filterManagementRows(rows,filters,{prices,fingerprintReady:true,fingerprints:row=>fingerprints[row.id],
+      fingerprintProbability:row=>fingerprintProbability[row.id],joined:row=>joined[row.id]});
+    return {filters,evidence:{prices,fingerprint_ready:true,fingerprints,fingerprint_probability:fingerprintProbability,joined},expected:{ids:output.rows.map(row=>row.id),rates:output.rates,platforms:output.platforms}};
   }));
   const data={input:priceInputs,cases:filterCases};
   const path=resolve("analytics-api/testdata/management-query-filters.json.gz");

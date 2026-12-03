@@ -13,33 +13,35 @@ import (
 )
 
 type managementQueryFilters struct {
-	Search       string `json:"search"`
-	ExcludeName  string `json:"excludeName,omitempty"`
-	AccountID    string `json:"accountId"`
-	Model        string `json:"model"`
-	MaxRate      string `json:"maxRate"`
-	Sort         string `json:"sort"`
-	Availability string `json:"availability"`
-	GroupStatus  string `json:"groupStatus"`
-	PriceStatus  string `json:"priceStatus"`
-	Compaction   string `json:"compaction"`
-	ToolUse      string `json:"toolUse"`
-	Fast         string `json:"fast,omitempty"`
-	Ultrafast    string `json:"ultrafast,omitempty"`
-	Quality      string `json:"quality"`
-	MinQuality   string `json:"minQuality"`
-	Platform     string `json:"platform"`
-	Joined       string `json:"joined"`
-	ModelMatch   string `json:"modelMatch"`
-	Fingerprint  string `json:"fingerprint"`
+	Search         string `json:"search"`
+	ExcludeName    string `json:"excludeName,omitempty"`
+	AccountID      string `json:"accountId"`
+	Model          string `json:"model"`
+	MaxRate        string `json:"maxRate"`
+	Sort           string `json:"sort"`
+	Availability   string `json:"availability"`
+	GroupStatus    string `json:"groupStatus"`
+	PriceStatus    string `json:"priceStatus"`
+	Compaction     string `json:"compaction"`
+	ToolUse        string `json:"toolUse"`
+	Fast           string `json:"fast,omitempty"`
+	Ultrafast      string `json:"ultrafast,omitempty"`
+	Quality        string `json:"quality"`
+	MinQuality     string `json:"minQuality"`
+	Platform       string `json:"platform"`
+	Joined         string `json:"joined"`
+	ModelMatch     string `json:"modelMatch"`
+	Fingerprint    string `json:"fingerprint"`
+	MinFingerprint string `json:"minFingerprint,omitempty"`
 }
 
 type managementFilterEvidence struct {
-	Prices           []Price                         `json:"prices"`
-	FingerprintReady bool                            `json:"fingerprint_ready"`
-	Fingerprints     map[string][]string             `json:"fingerprints"`
-	Joined           map[string]string               `json:"joined"`
-	ServiceTiers     map[string][]managementTierPair `json:"service_tiers,omitempty"`
+	Prices                 []Price                         `json:"prices"`
+	FingerprintReady       bool                            `json:"fingerprint_ready"`
+	Fingerprints           map[string][]string             `json:"fingerprints"`
+	FingerprintProbability map[string]float64              `json:"fingerprint_probability,omitempty"`
+	Joined                 map[string]string               `json:"joined"`
+	ServiceTiers           map[string][]managementTierPair `json:"service_tiers,omitempty"`
 	// Request-local, derived from the already fenced model evidence. Do not
 	// include the optimization in the shared page/complete-selection revision.
 	siteAvailability map[string]bool
@@ -345,6 +347,7 @@ func managementPriceMatches(checks []managementQueryCheck, filter string, prices
 // Facets intentionally use the same pre-rate/platform candidate set as the UI;
 // changing one facet must not erase options selected in another facet.
 func filterManagementQueryRows(rows []managementQueryRow, f managementQueryFilters, evidence managementFilterEvidence) managementFilteredRows {
+	minFingerprint, _ := strconv.ParseFloat(f.MinFingerprint, 64)
 	out := managementFilteredRows{Rows: []managementQueryRow{}, Rates: []float64{}, Platforms: []string{}}
 	candidates := []managementQueryRow{}
 	lower := cases.Lower(language.Und)
@@ -438,6 +441,12 @@ func filterManagementQueryRows(rows []managementQueryRow, f managementQueryFilte
 		if f.Fingerprint != "" && evidence.FingerprintReady {
 			statuses := evidence.Fingerprints[row.ID]
 			if f.Fingerprint == "not_applicable" && len(statuses) > 0 || f.Fingerprint != "not_applicable" && !slices.Contains(statuses, f.Fingerprint) {
+				continue
+			}
+		}
+		if f.MinFingerprint != "" {
+			probability, ok := evidence.FingerprintProbability[row.ID]
+			if !evidence.FingerprintReady || !ok || probability < minFingerprint/100 {
 				continue
 			}
 		}

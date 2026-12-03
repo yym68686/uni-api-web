@@ -18,6 +18,7 @@ import type { ManagedChannel } from "./channelManagement";
 import type { SubAccount, SubTarget } from "./Sub2apiChecks";
 import type { SubImportsQuery } from "./sub2apiImports";
 import type { ConsoleSourcesQuery } from "./consoleSources";
+import type { RoutingGroup } from "./routeGroupData";
 
 const model = "gpt-6-sol";
 const sources = [
@@ -251,6 +252,60 @@ function Directory() {
   );
 }
 
+it.each([false,true])("uses the current name and sends managed Key imports to the authorized group (assigned: %s)", async (assigned) => {
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const id = "new-calling-key";
+  const group:RoutingGroup = {id:"group-m",name:"Gemini shared",model,channels:[],disabled:[]};
+  const key = {id,name:"gemini2b",enabled:true,protected:false,managed:true,prefix:"fixture-mask",disabled_models:[],models:assigned ? {[model]:group.id} : {}};
+  let view = {revision:"r1",writable:true,keys:[key],groups:[group,{...group,id:"unrelated",name:"Unrelated"}],providers:{}};
+  const writes:{path:string; body:Record<string,unknown>}[] = [];
+  vi.stubGlobal("fetch",vi.fn(async (input:string,init?:RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith("/route-groups/site-channel")) {
+      const body = JSON.parse(String(init?.body));
+      writes.push({path:url.pathname,body});
+      view = {...view,revision:"r2",groups:[{...group,channels:["test-provider"]}]};
+      return Response.json({...view,last_operation:body.operation_id});
+    }
+    if (init?.method === "POST" && url.pathname.endsWith("/channels")) {
+      writes.push({path:url.pathname,body:JSON.parse(String(init.body))});
+      return new Response(null,{status:400});
+    }
+    if (url.pathname.endsWith("/route-groups")) return Response.json(view);
+    if (url.pathname.endsWith("/channel-options")) return Response.json({
+      keys:[{key_id:id,position:9,prefix:"fixture-mask"}],revision:"r1",channels:[],supported:true,
+    });
+    if (url.pathname.endsWith("/import-status")) return Response.json({can_import:true,state:"idle",job_kind:""});
+    return Response.json({data:[]});
+  }));
+  render(<QueryClientProvider client={client}><Tooltip.Provider>
+    <Sub2apiImport account={{id:"site",name:"tokents"} as SubAccount}
+      target={{group_id:131,name:"gemini",models:[{model,state:"done",message:"",result}]} as SubTarget}
+      imports={{data:{data:[]},isPending:false,isError:false} as unknown as SubImportsQuery}
+      sources={{data:{data:sources.slice(0,1)}} as ConsoleSourcesQuery} close={()=>{}} />
+  </Tooltip.Provider></QueryClientProvider>);
+  const chooser = await screen.findByRole("button",{name:"选择此 Key 的分组"});
+  const keySelect = screen.getByRole("combobox",{name:"添加到 API key"});
+  expect(await within(keySelect).findByRole("option",{name:"gemini2b · fixture-mask"})).toBeInTheDocument();
+  expect(keySelect).toHaveValue(id);
+  fireEvent.click(chooser);
+  const groups = within(await screen.findByRole("dialog",{name:"渠道接入路由分组"}));
+  expect(groups.queryByText("Unrelated")).toBeNull();
+  if (!assigned) {
+    expect(groups.getByText(/先在「API Key」页授权模型/)).toBeVisible();
+    expect(writes).toHaveLength(0);
+    return;
+  }
+  fireEvent.click(groups.getByRole("button",{name:"加入分组"}));
+  const edit = within(screen.getByRole("dialog",{name:"站点渠道加入路由分组"}));
+  expect(edit.getByRole("combobox",{name:"上游已验证模型"})).toHaveValue(model);
+  fireEvent.click(edit.getByRole("button",{name:"确认保存"}));
+  expect(await groups.findByText("已保存并核对。")).toBeVisible();
+  expect(writes).toEqual([{path:"/analytics/v1/sources/fugue/route-groups/site-channel",body:expect.objectContaining({
+    action:"site_channel",id:group.id,calling_key_id:id,model,upstream_model:model,account_id:"site",site_group_id:131,revision:"r1",
+  })}]);
+});
+
 it("reuses a complete login-scoped directory, normalizes source prefixes and preserves empty-route keys", () => {
   const client = new QueryClient();
   client.setQueryData(["keys", "session:all"], {
@@ -272,19 +327,20 @@ it("reuses a complete login-scoped directory, normalizes source prefixes and pre
   expect(
     screen.getAllByRole("option").map((o) => (o as HTMLOptionElement).value),
   ).toEqual(["do-key-1", "do-key-2"]);
-  expect(fetch).not.toHaveBeenCalled();
+  expect(fetch.mock.calls.some(([url]) => String(url).includes("keys_only"))).toBe(false);
 });
 
 it("shows a recoverable cold timeout and revokes cached keys after explicit permission failure", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const fetch = vi.fn().mockRejectedValueOnce(new DOMException("signal timed out", "TimeoutError"))
+  const directoryFetch = vi.fn().mockRejectedValueOnce(new DOMException("signal timed out", "TimeoutError"))
     .mockRejectedValueOnce(new DOMException("signal timed out", "TimeoutError"))
     .mockResolvedValueOnce(Response.json({keys:keys("do")}))
     .mockResolvedValueOnce(new Response("来源密钥无管理权限，请检查设置",{status:403}));
-  vi.stubGlobal("fetch",fetch);
+  vi.stubGlobal("fetch",(url:string) => String(url).includes("keys_only") ?
+    directoryFetch() : Promise.resolve(new Response(null,{status:404})));
   render(<QueryClientProvider client={client}><Directory /></QueryClientProvider>);
   expect(await screen.findByRole("alert")).toHaveTextContent("API key 列表暂时无法更新，请稍后重试。");
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(directoryFetch).toHaveBeenCalledTimes(2);
   expect(screen.getByLabelText("directory")).toBeDisabled();
   fireEvent.click(screen.getByRole("button",{name:"重新读取 API key"}));
   await waitFor(()=>expect(screen.getByLabelText("directory")).toBeEnabled());
@@ -293,7 +349,7 @@ it("shows a recoverable cold timeout and revokes cached keys after explicit perm
   await waitFor(()=>expect(screen.getByLabelText("directory")).toBeDisabled());
   expect(screen.getByRole("alert")).toHaveTextContent("来源密钥无管理权限");
   expect(screen.queryByRole("option")).not.toBeInTheDocument();
-  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(directoryFetch).toHaveBeenCalledTimes(4);
 });
 
 it("keeps a server-cached directory selectable and explains background refresh failure", async () => {

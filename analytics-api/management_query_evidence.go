@@ -156,9 +156,9 @@ type managementFingerprintEntry struct {
 	Record *managementFingerprintRecord `json:"record,omitempty"`
 }
 
-func managementRowFingerprints(row managementQueryRow, index map[string]managementFingerprintRecord, model string) []string {
+func managementRowFingerprints(entries []managementFingerprintEntry) []string {
 	statuses := []string{}
-	for _, entry := range managementRowFingerprintEntries(row, index, model) {
+	for _, entry := range entries {
 		status := "untested"
 		if record := entry.Record; record != nil {
 			status = record.State
@@ -176,6 +176,30 @@ func managementRowFingerprints(row managementQueryRow, index map[string]manageme
 		statuses = append(statuses, status)
 	}
 	return statuses
+}
+
+// Use the completed or retained verdict shown in the probability column.
+// On a multi-model summary, any model in the row can satisfy the minimum.
+func managementFingerprintProbability(record *managementFingerprintRecord) (float64, bool) {
+	if record == nil {
+		return 0, false
+	}
+	type verdict struct {
+		Status      string   `json:"status"`
+		Probability *float64 `json:"probability"`
+	}
+	var result verdict
+	if record.State != "done" || json.Unmarshal(record.Result, &result) != nil ||
+		(result.Status != "match" && result.Status != "mismatch") {
+		result = verdict{}
+		if json.Unmarshal(record.PreviousResult, &result) != nil {
+			return 0, false
+		}
+	}
+	if (result.Status != "match" && result.Status != "mismatch") || result.Probability == nil || *result.Probability < 0 || *result.Probability > 1 {
+		return 0, false
+	}
+	return *result.Probability, true
 }
 
 func managementRowFingerprintEntries(row managementQueryRow, index map[string]managementFingerprintRecord, model string) []managementFingerprintEntry {
@@ -265,10 +289,25 @@ func managementRowJoined(row managementQueryRow, in managementQueryInput) string
 }
 
 func managementQueryEvidence(in managementQueryInput, rows []managementQueryRow, model string, prices []Price) managementFilterEvidence {
+	return managementQueryEvidenceForFilters(in, rows, managementQueryFilters{Model: model}, prices)
+}
+
+func managementQueryEvidenceForFilters(in managementQueryInput, rows []managementQueryRow, filters managementQueryFilters, prices []Price) managementFilterEvidence {
 	index := managementSharedFingerprints(in)
 	evidence := managementFilterEvidence{Prices: prices, FingerprintReady: in.FingerprintReady, Fingerprints: map[string][]string{}, Joined: map[string]string{}}
+	if in.FingerprintReady && filters.MinFingerprint != "" {
+		evidence.FingerprintProbability = make(map[string]float64)
+	}
 	for _, row := range rows {
-		evidence.Fingerprints[row.ID] = managementRowFingerprints(row, index, model)
+		entries := managementRowFingerprintEntries(row, index, filters.Model)
+		evidence.Fingerprints[row.ID] = managementRowFingerprints(entries)
+		if evidence.FingerprintProbability != nil {
+			for _, entry := range entries {
+				if probability, ok := managementFingerprintProbability(entry.Record); ok && probability >= evidence.FingerprintProbability[row.ID] {
+					evidence.FingerprintProbability[row.ID] = probability
+				}
+			}
+		}
 		evidence.Joined[row.ID] = managementRowJoined(row, in)
 	}
 	return evidence
