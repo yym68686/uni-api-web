@@ -7,6 +7,7 @@ import { CircleCheck, Copy, KeyRound, Layers, Plus, RefreshCw, Search } from "./
 import { invalidateModelRoutes, legacyRoute, modelRouteWrites, type ModelAction } from "./modelRouteWrites";
 import { SUB_MODELS } from "./sub2apiModels";
 import { routeGroupsOptions, routeGroupsPath, type CallingKey, type RouteGroups, type RoutingGroup } from "./routeGroupData";
+import { useCallingKeyCopy } from "./useCallingKeyCopy";
 import "./routeGroups.css";
 
 export type { RouteGroups, RoutingGroup } from "./routeGroupData";
@@ -61,6 +62,7 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
   const query = useQuery(options);
   const modelWrites = modelRouteWrites(cache,source);
   const modelWrite = useSyncExternalStore(modelWrites.subscribe,modelWrites.getSnapshot);
+  const keyCopy = useCallingKeyCopy(source);
   const current = query.data;
   const pickGroup = !!channel || !!site;
   const [keySearch,setKeySearch] = useState("");
@@ -156,7 +158,7 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
   const jobs = [modelWrite.active,modelWrite.unconfirmed,...modelWrite.queued].filter(job => job !== undefined);
   const modelHasJob = (id:string, model:string, action:ModelAction["action"]) =>
     jobs.some(job => job.action.id === id && job.action.model === model && job.action.action === action);
-  const {groups,keys,byID,byModel,keyNames,assignedKeys,keyRoutes,enabledCounts} = useMemo(() => {
+  const {groups,keys,byID,byModel,keyNames,keyLabels,assignedKeys,keyRoutes,enabledCounts} = useMemo(() => {
     const groups = current?.groups ?? [];
     const keys = current?.keys ?? [];
     const keyRoutes = new Map(keys.map(key => [key.id, Object.entries(key.models).filter(([,id]) => id !== null).sort(([a],[b]) => a.localeCompare(b))]));
@@ -176,7 +178,10 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
       const disabled = new Set(key.disabled_models);
       return [key.id,keyRoutes.get(key.id)?.filter(([model]) => !disabled.has(model)).length ?? 0];
     }));
-    return {groups,keys,keyRoutes,assignedKeys,byModel,enabledCounts,byID:new Map(groups.map(group => [group.id,group])),keyNames:new Map(keys.map(key => [key.id,key.name]))};
+    const nameCounts = new Map<string,number>();
+    for (const key of keys) nameCounts.set(key.name,(nameCounts.get(key.name) ?? 0) + 1);
+    const keyLabels = new Map(keys.map((key,index) => [key.id,nameCounts.get(key.name) === 1 ? key.name : `${key.name}（#${index+1} · ${key.prefix}）`]));
+    return {groups,keys,keyRoutes,assignedKeys,byModel,enabledCounts,keyLabels,byID:new Map(groups.map(group => [group.id,group])),keyNames:new Map(keys.map(key => [key.id,key.name]))};
   }, [current]);
   const candidateGroups = groups.filter(group => !channel || channel.models.includes(group.model));
   const groupModels = [...new Set(candidateGroups.map(group => group.model))].sort();
@@ -192,7 +197,8 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
     ...(keyRoutes.get(selectedKey.id) || []).map(([model]) => model),
   ])].sort((a,b) => a.localeCompare(b)).map(model => {
     const binding = selectedKey.models[model];
-    const imported = selectedKey.imported_models?.[model];
+    const candidate = selectedKey.imported_models?.[model];
+    const imported = candidate && (byID.get(candidate.id) ?? candidate);
     return {model,binding,imported,group:binding ? byID.get(binding) : imported};
   }) : [];
   const paused = new Set(selectedKey?.disabled_models);
@@ -266,6 +272,9 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
                 <button type="button" className="button small" aria-label={`编辑 ${key.name}`} onClick={event => {
                   keyEditorOpener.current = event.currentTarget; chooseKey(key.id);
                 }}>编辑</button>
+                <button type="button" className="button small" aria-label={`复制 ${key.name}`} title="复制完整 API Key"
+                  aria-busy={keyCopy.copying === key.id} aria-disabled={keyCopy.copying === key.id}
+                  onClick={event => void keyCopy.copy(key,event.currentTarget)}>复制</button>
                 <button type="button" className="button small" aria-label={`重命名 ${key.name}`}
                   title={!Array.isArray(key.disabled_models) ? "来源需更新 uni-api" : undefined}
                   disabled={!writable || !Array.isArray(key.disabled_models)}
@@ -342,6 +351,21 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
               <thead><tr><th scope="col" className="routing-model-toggle">开放</th><th scope="col">对外模型</th><th scope="col">路由分组</th></tr></thead>
               <tbody>{visibleRoutes.map(({model,binding,imported,group}) => {
                 const groupID = binding || imported?.id;
+                const options = (byModel.get(model) ?? []).filter(item => item.id !== imported?.id);
+                if (imported) options.unshift(imported);
+                const labels = options.map(item => {
+                  const isImported = item.id === imported?.id;
+                  const source = item.source_key_id || item.legacy_key_id || (isImported ? selectedKey.id : undefined);
+                  const users = assignedKeys.get(item.id)?.map(key => keyLabels.get(key.id));
+                  const origin = source ? `来源 Key：${keyLabels.get(source) ?? "不在当前列表"}` : users?.length
+                    ? `使用 Key：${users.join("、")}` : "未绑定 Key";
+                  return `${item.name} · ${origin}${isImported ? " · 已接入渠道" : ""}`;
+                });
+                const counts = new Map<string,number>();
+                for (const label of labels) counts.set(label,(counts.get(label) ?? 0) + 1);
+                const optionLabels = options.map((item,index) => ({id:item.id,
+                  text:counts.get(labels[index]) === 1 ? labels[index] : `${labels[index]}（分组 #${index+1}）`}));
+                const selectedLabel = optionLabels.find(item => item.id === groupID)?.text;
                 const assigning = modelHasJob(selectedKey.id,model,"assign");
                 const toggling = modelHasJob(selectedKey.id,model,"model_status");
                 return <tr key={model}><td className="routing-model-toggle"><input type="checkbox" aria-label={`对外开放 ${model}`}
@@ -353,7 +377,7 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
                   }} /></td>
                   <th scope="row" className="routing-identifier">{model}</th>
                   <td><div className="routing-inline-group">
-                    <select aria-label={`${model} 的路由分组`} title={group?.name} value={groupID} disabled={!modelWritable || assigning || (!binding && !canManageModelStatus)}
+                    <select aria-label={`${model} 的路由分组`} title={selectedLabel} value={groupID} disabled={!modelWritable || assigning || (!binding && !canManageModelStatus)}
                       onChange={event => {
                         const target = byID.get(event.target.value);
                         if (!current || !target || target.model !== model || target.id === groupID) return;
@@ -364,9 +388,8 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
                           setInlineConfirm({action,legacy});
                         } else runModelAction(action);
                       }}>
-                      {imported && <option value={imported.id}>{imported.name} · 已接入渠道</option>}
                       {!group && <option value={groupID} disabled>分组不可用</option>}
-                      {byModel.get(model)?.map(item => <option key={item.id} value={item.id}>{item.name}{item.legacy_key_id ? ` · ${keyNames.get(item.legacy_key_id) || "旧路由"}` : ""}</option>)}
+                      {optionLabels.map(item => <option key={item.id} value={item.id}>{item.text}</option>)}
                     </select>
                     {group && <button type="button" className="routing-text-button routing-inline-inspect" title="查看分组"
                       aria-label={`查看分组 ${group.name}（${model}）`}
@@ -398,6 +421,10 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
         </Dialog.Root>}
         {editor}
         {!!createdKey?.secret && !edit && <CreatedKeyReceipt key={createdKey.id} secret={createdKey.secret} close={() => setCreatedKey(undefined)} />}
+        {keyCopy.copied && <div className="routing-copy-toast" role="status"><CircleCheck aria-hidden="true" />已复制 API Key</div>}
+        {keyCopy.dialog && ("error" in keyCopy.dialog
+          ? <RoutingReadError title="复制 API Key 失败" context={keyCopy.dialog.name} message={keyCopy.dialog.error} close={keyCopy.close} />
+          : <CreatedKeyReceipt secret={keyCopy.dialog.secret} close={keyCopy.close} manualCopy={keyCopy.dialog} />)}
   </>;
   if (page) return <section className={`routing-workspace routing-page-directory routing-flat-page routing-${page}-page`} aria-label={page === "keys" ? "调用 API Key" : "路由分组"}>{workspace}</section>;
   return <Dialog.Root open onOpenChange={open => {if (!open && !busy && !pending) close();}}>
@@ -410,9 +437,9 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
   </Dialog.Root>;
 }
 
-function CreatedKeyReceipt({secret,close}: {secret:string;close:()=>void}) {
+function CreatedKeyReceipt({secret,close,manualCopy}: {secret:string;close:()=>void;manualCopy?:{name:string;opener:HTMLElement}}) {
   const input = useRef<HTMLInputElement>(null);
-  const [copyState,setCopyState] = useState<"idle"|"ok"|"failed">("idle");
+  const [copyState,setCopyState] = useState<"idle"|"ok"|"failed">(manualCopy ? "failed" : "idle");
   async function copy() {
     try {
       await navigator.clipboard.writeText(secret);
@@ -425,8 +452,12 @@ function CreatedKeyReceipt({secret,close}: {secret:string;close:()=>void}) {
   }
   return <Dialog.Root open onOpenChange={open => {if (!open) close();}}>
     <Dialog.Portal><Dialog.Overlay className="dialog-overlay" />
-      <Dialog.Content className="guide-dialog compact-dialog">
-        <CompactDialogHeader context="只显示一次。现在复制并保存到安全位置。">新的调用 API Key</CompactDialogHeader>
+      <Dialog.Content className="guide-dialog compact-dialog" onOpenAutoFocus={event => {
+        if (manualCopy) {event.preventDefault(); input.current?.focus(); input.current?.select();}
+      }} onCloseAutoFocus={event => {
+        if (manualCopy) {event.preventDefault(); manualCopy.opener.focus({preventScroll:true});}
+      }}>
+        <CompactDialogHeader context={manualCopy?.name ?? "现在复制并保存到安全位置。"}>{manualCopy ? "复制 API Key" : "新的调用 API Key"}</CompactDialogHeader>
         <div className="compact-dialog-scroll">
           <label className="dialog-field">API Key<input ref={input} autoComplete="off" value={secret} readOnly onFocus={event => event.target.select()} /></label>
           <p className="routing-copy-status" role={copyState === "failed" ? "alert" : "status"}>

@@ -105,6 +105,9 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 		if w.Code != want {
 			t.Fatalf("%s route groups: got %d, want %d: %s", method, w.Code, want, w.Body.String())
 		}
+		if w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("route groups response can be cached")
+		}
 		var out map[string]any
 		_ = json.Unmarshal(w.Body.Bytes(), &out)
 		return out
@@ -121,6 +124,15 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 	token, _ := newKey["secret"].(string)
 	if token == "" || created["persistence_pending"] == true || strings.Contains(mustJSON(call(nil, 200)), token) {
 		t.Fatal("new key not persisted or leaked in a later response")
+	}
+	keySecretPath := "/key-secret?key_id=" + url.QueryEscape(newKey["id"].(string))
+	if copied := callPath(keySecretPath, nil, 200); len(copied) != 1 || copied["secret"] != token {
+		t.Fatal("copy did not return only the selected calling Key")
+	}
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/sources/"+src.ID+"/route-groups"+keySecretPath, nil))
+	if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), token) {
+		t.Fatal("anonymous copy request was not rejected")
 	}
 	call(create, 409)
 	// Exercise the production site-channel endpoint with a managed caller;
@@ -284,6 +296,9 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 	checkModels()
 	current = call(nil, 200)
 	disabled := call(map[string]any{"revision": current["revision"], "operation_id": "pause-key", "action": "key_status", "id": keyID, "enabled": false}, 200)
+	if callPath(keySecretPath, nil, 200)["secret"] != token {
+		t.Fatal("a paused but existing Key could not be copied")
+	}
 	importSite("replace", disabled["revision"], modelNames, 200)
 	checkInternal(100)
 	if _, status, _ := s.settingsGateway(ctx, caller, "GET", "/v1/models", nil); status != 403 {
@@ -307,6 +322,7 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 	if deleted["persistence_pending"] == true {
 		t.Fatal("revocation not persisted")
 	}
+	callPath(keySecretPath, nil, 404)
 	stop()
 	stop = start()
 	if _, status, _ := s.settingsGateway(ctx, caller, "GET", "/v1/models", nil); status != 403 {

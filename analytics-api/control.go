@@ -352,6 +352,7 @@ func (s *Service) controlHandler() http.Handler {
 	mux.HandleFunc("GET /v1/sources/{id}/managed-config", s.manageConfiguration)
 	mux.HandleFunc("POST /v1/sources/{id}/managed-config", s.manageConfiguration)
 	mux.HandleFunc("GET /v1/sources/{id}/route-groups", s.routeGroups)
+	mux.HandleFunc("GET /v1/sources/{id}/route-groups/key-secret", s.callingKeySecret)
 	mux.HandleFunc("POST /v1/sources/{id}/route-groups", s.routeGroups)
 	mux.HandleFunc("POST /v1/sources/{id}/route-groups/site-channel", s.routeGroups)
 	mux.HandleFunc("GET /v1/sources/{id}/channel-controls", s.channelControls)

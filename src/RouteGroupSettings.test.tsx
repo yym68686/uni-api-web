@@ -13,10 +13,12 @@ const overview: RouteGroups = {...base,
 
 afterEach(() => vi.unstubAllGlobals());
 
-function setup(reply:(body:Record<string,unknown>)=>Response|Promise<Response>, view=base, props:Partial<Pick<Parameters<typeof RouteGroupSettings>[0],"channel"|"site">>={}) {
+function setup(reply:(body:Record<string,unknown>)=>Response|Promise<Response>, view=base, props:Partial<Pick<Parameters<typeof RouteGroupSettings>[0],"channel"|"site">>={}, readKey?:(id:string|null)=>Response|Promise<Response>) {
   const mutations:Record<string,unknown>[] = [];
   const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
   vi.stubGlobal("fetch",vi.fn(async (_url:string, init:RequestInit) => {
+    const url = new URL(_url);
+    if (url.pathname.endsWith("/key-secret")) return readKey?.(url.searchParams.get("key_id")) ?? new Response(null,{status:404});
     if (init.method !== "POST") return Response.json(view);
     const body = JSON.parse(String(init.body));
     mutations.push(body);
@@ -57,6 +59,74 @@ it("shows a new credential once without putting it in the query cache", async ()
   fireEvent.click(within(dialog).getByRole("button",{name:"完成"}));
   expect(screen.queryByDisplayValue("fixture-one-time")).toBeNull();
   expect(mutations).toHaveLength(1);
+});
+
+it("distinguishes imported and inherited groups by their current source Key names", async () => {
+  const imported = {id:"owned",name:"mdefault",model:"m",channels:["first"],disabled:[]};
+  const view:RouteGroups = {...overview,groups:[base.groups[0],{...imported,source_key_id:"new"}],keys:[
+    {...overview.keys[0],name:"生产服务"}, {...overview.keys[1],models:{m:"owned"}},
+    {id:"other",name:"第三个 Key",prefix:"••••",enabled:true,protected:false,models:{m:"owned"},disabled_models:[],imported_models:{m:imported}},
+  ]};
+  const {client} = setup(() => Response.json(view),view);
+  const editor = await openKey("第三个 Key");
+  const select = editor.getByRole("combobox",{name:"m 的路由分组"});
+  expect(within(select).getAllByRole("option")).toHaveLength(2);
+  expect(within(select).getByRole("option",{name:"mdefault · 来源 Key：生产服务"})).toHaveValue("g");
+  expect(select).toHaveAttribute("title","mdefault · 来源 Key：实验服务 · 已接入渠道");
+  client.setQueryData(["route-groups","one"],{...view,keys:view.keys.map(key => key.id === "new" ? {...key,name:"更名后的服务"} : key)});
+  expect(await within(select).findByRole("option",{name:"mdefault · 来源 Key：更名后的服务 · 已接入渠道"})).toHaveValue("owned");
+});
+
+it("copies just the requested row, without sharing its secret with the list or query cache", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator",Object.assign(Object.create(navigator),{clipboard:{writeText}}));
+  let respond!: (response:Response)=>void;
+  const readKey = vi.fn(() => new Promise<Response>(done => {respond = done;}));
+  const {client,mutations} = setup(() => Response.json(overview),overview,{},readKey);
+  const button = await screen.findByRole("button",{name:"复制 实验服务"});
+  expect(readKey).not.toHaveBeenCalled();
+  expect(screen.getByRole("button",{name:"复制 旧服务"})).toBeEnabled();
+  fireEvent.click(button);
+  expect(button).toHaveAttribute("aria-busy","true");
+  expect(screen.getByRole("button",{name:"编辑 实验服务"})).toBeEnabled();
+  expect(readKey.mock.calls).toEqual([["new"]]);
+  respond(Response.json({secret:"fixture-private"}));
+  expect(await screen.findByText("已复制 API Key")).toBeVisible();
+  expect(button).toHaveAttribute("aria-busy","false");
+  expect(writeText).toHaveBeenCalledWith("fixture-private");
+  expect(document.body).not.toHaveTextContent("fixture-private");
+  expect(JSON.stringify(client.getQueryData(["route-groups","one"]))).not.toContain("fixture-private");
+  expect(mutations).toHaveLength(0);
+});
+
+it("offers manual copying when clipboard access fails and clears the revealed key on close", async () => {
+  vi.stubGlobal("navigator",Object.assign(Object.create(navigator),{clipboard:{writeText:vi.fn().mockRejectedValue(new Error("denied"))}}));
+  setup(() => Response.json(base),base,{},() => Response.json({secret:"fixture-private"}));
+  const button = await screen.findByRole("button",{name:"复制 旧服务"});
+  fireEvent.click(button);
+  const dialog = within(await screen.findByRole("dialog",{name:"复制 API Key"}));
+  const input = dialog.getByRole<HTMLInputElement>("textbox",{name:"API Key"});
+  expect(input).toHaveValue("fixture-private");
+  expect([input.selectionStart,input.selectionEnd]).toEqual([0,input.value.length]);
+  fireEvent.click(dialog.getByRole("button",{name:"完成"}));
+  expect(screen.queryByDisplayValue("fixture-private")).toBeNull();
+  await waitFor(() => expect(button).toHaveFocus());
+});
+
+it("shows a separate retryable error dialog if the credential cannot be read", async () => {
+  const message = "读取失败".repeat(200);
+  const readKey = vi.fn(() => new Response(message,{status:502}));
+  setup(() => Response.json(base),base,{},readKey);
+  const button = await screen.findByRole("button",{name:"复制 旧服务"});
+  fireEvent.click(button);
+  const dialog = within(await screen.findByRole("dialog",{name:"复制 API Key 失败"}));
+  expect(dialog.getByRole("alert")).toHaveTextContent(message);
+  expect(document.querySelector(".routing-table")).not.toHaveTextContent(message);
+  fireEvent.click(dialog.getByRole("button",{name:"关闭详情"}));
+  expect(button).toHaveAttribute("aria-busy","false");
+  fireEvent.click(button);
+  expect(await screen.findByRole("dialog",{name:"复制 API Key 失败"})).toBeVisible();
+  expect(readKey).toHaveBeenCalledTimes(2);
 });
 
 it("selects the one-time Key for manual copying when clipboard permission fails", async () => {

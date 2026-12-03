@@ -1,10 +1,13 @@
 package main
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,6 +73,45 @@ func routingResponseError(w http.ResponseWriter, status int) {
 		message = "在线配置版本已变化。请重新读取并检查影响范围后再提交。"
 	}
 	http.Error(w, message, status)
+}
+
+func (s *Service) callingKeySecret(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !s.controlSession(r) {
+		http.Error(w, "请重新登录", http.StatusUnauthorized)
+		return
+	}
+	id := r.URL.Query().Get("key_id")
+	if len(id) != len("key-")+2*sha256.Size || !strings.HasPrefix(id, "key-") || strings.ContainsFunc(id[4:], func(c rune) bool {
+		return !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f')
+	}) {
+		http.Error(w, "无效的 API Key 标识。", http.StatusBadRequest)
+		return
+	}
+	admin, err := s.settingsSource(r)
+	if err != nil {
+		http.Error(w, "来源管理凭据不可用。", http.StatusForbidden)
+		return
+	}
+	path := routeGroupsPath + "/key-secret?" + url.Values{"key_id": {id}}.Encode()
+	value, status, err := s.settingsGateway(r.Context(), admin, http.MethodGet, path, nil)
+	if err != nil {
+		switch status {
+		case http.StatusNotFound, http.StatusMethodNotAllowed:
+			http.Error(w, "此 Key 不存在，或此来源尚未更新到支持复制的版本。", http.StatusNotFound)
+		case http.StatusUnauthorized, http.StatusForbidden:
+			http.Error(w, "来源管理凭据没有读取 Key 的权限。", http.StatusForbidden)
+		default:
+			http.Error(w, "无法读取此 Key，请稍后重试。", http.StatusBadGateway)
+		}
+		return
+	}
+	secret, ok := value["secret"].(string)
+	if value["id"] != id || !ok || secret == "" || fmt.Sprintf("key-%x", sha256.Sum256([]byte(secret))) != id {
+		http.Error(w, "来源返回的 Key 与所选行不符。", http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"secret": secret})
 }
 
 func (s *Service) routeGroups(w http.ResponseWriter, r *http.Request) {

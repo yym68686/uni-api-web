@@ -207,6 +207,13 @@
 .routing-inline-message { flex: 1; min-height: 0; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; color: var(--green); }
 .routing-inline-message[role=alert] { color: var(--ink); }
 .routing-copy-status { height: 2.75em; margin: 8px 0 0; overflow: auto; overflow-wrap: anywhere; font-size: 12px; }
+.routing-copy-toast {
+  position: fixed; z-index: 20; inset-inline-end: 16px; inset-block-end: 16px; max-width: calc(100vw - 32px);
+  display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink); box-shadow: var(--shadow);
+  font-size: 13px; pointer-events: none; overflow-wrap: anywhere;
+}
+.routing-copy-toast svg { color: var(--green); }
 .routing-key-editor-receipt .routing-actions { justify-content: flex-end; flex: none; }
 
 @media (max-width: 850px) {
