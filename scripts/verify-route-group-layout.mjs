@@ -80,6 +80,37 @@ try {
   await until(()=>run(`document.cookie.includes('visual_audit_local=1')`), 'fixture session');
   for (const width of [1280,375,320]) {
     await command('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false});
+    await command('Network.setCookie',{name:'visual_audit_mode',value:'success',url:origin});
+    await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-${width}-observation`,url:origin});
+    await command('Page.navigate',{url:origin+'/?observation-layout='+width+'#view=channels&scope=1'});
+    const keySelect = 'select[aria-label="API key 筛选"]';
+    const groupSelect = 'select[aria-label="分组筛选"]';
+    const readObservation = () => run(`(() => {
+      const key = document.querySelector(${JSON.stringify(keySelect)}), group = document.querySelector(${JSON.stringify(groupSelect)});
+      const heading = document.querySelector('.channel-browser .workbench-heading'), result = document.querySelector('.channel-browser .table-scroll');
+      return key && group && heading && {key:key.value,group:group.value,options:group.options.length,
+        keyCount:document.querySelectorAll(${JSON.stringify(keySelect)}).length,groupCount:document.querySelectorAll(${JSON.stringify(groupSelect)}).length,
+        headingY:heading.getBoundingClientRect().y, headingHeight:heading.getBoundingClientRect().height,
+        tableY:result?.getBoundingClientRect().y, overflow:document.documentElement.scrollWidth-document.documentElement.clientWidth};
+    })()`);
+    const observationBefore = await until(async()=>{const state=await readObservation();return state?.options===109 && state.tableY!=null && state;},'all sources with unfiltered observation groups');
+    await run(`document.querySelector('.channel-filter-disclosure').open = true`);
+    await change(keySelect,'source-1::fixture-key');
+    await until(async()=>{const state=await readObservation();return state?.options===36 && state.tableY!=null && state;},'only groups assigned to fixture Key');
+    await change(groupSelect,JSON.stringify(['source-1','audit-default-0']));
+    const selectedObservation = await until(async()=>{const state=await readObservation();return state?.group && state.tableY!=null && state;},'filtered group channels');
+    assert.equal(selectedObservation.key,'source-1::fixture-key');
+    assert.equal(selectedObservation.keyCount,1);
+    assert.equal(selectedObservation.groupCount,1);
+    assert.equal(selectedObservation.headingY,observationBefore.headingY);
+    assert.equal(selectedObservation.headingHeight,observationBefore.headingHeight);
+    assert.equal(selectedObservation.tableY,observationBefore.tableY);
+    assert.ok(selectedObservation.overflow<=1,`${width}px observation overflow`);
+    await change(keySelect,'source-2::alternate');
+    await until(async()=>{const state=await readObservation();return state?.options===2 && state.group==='' && state;},'switching sources through the Key selector');
+    await change(keySelect,'');
+    await until(async()=>{const state=await readObservation();return state?.options===109 && state.key==='' && state;},'restored observation groups');
+    console.log(`PASS ${width}px Key and group observation filters`);
     for (const mode of ['success','long','partial','uncertain']) {
       await command('Network.setCookie',{name:'visual_audit_mode',value:mode,url:origin});
       await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-${width}-${mode}`,url:origin});

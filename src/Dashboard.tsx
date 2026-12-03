@@ -757,8 +757,9 @@ export default function Dashboard({
   const checks = withSubQuality(rawChecks, imported.data?.data || [], subQuality.data?.data || []);
   const { siteFor } = useChannelSites(baseConnection, imported.data?.data || [], needsChannelData);
   const selectedSourceId = filters.sourceId;
-  const observationGroup = view === "channels" && baseConnection.account ? filters.routeGroup : "";
-  const groupSources = view === "channels" && baseConnection.account
+  const observingAccountChannels = view === "channels" && !!baseConnection.account;
+  const observationGroup = observingAccountChannels ? filters.routeGroup : "";
+  const groupSources = observingAccountChannels
     ? sourceList.filter(source => !selectedSourceId || source.id === selectedSourceId) : [];
   const groupDirectories = useQueries({queries:groupSources.map(source => ({...routeGroupsOptions(source.id),staleTime:20_000}))});
   const groupedSources = groupSources.flatMap((source, index) => {
@@ -778,9 +779,14 @@ export default function Dashboard({
       const owner = group.legacy_key_id && keyLabels.get(group.legacy_key_id);
       return {source,directory,group,id:observationGroupID(source.id,group.id), label:(names.get(name) || 0) > 1 ? `${name} · ${owner || group.id.slice(-8)}` : name};
     });
-    return {source,options};
+    return {source,directory,options};
   });
-  const selectedGroup = observationGroup ? groupChoices.flatMap(({options}) => options).find(item => item.id === observationGroup) : undefined;
+  const observationOptionsForKey = (keyId: string) => !keyId ? groupChoices : groupChoices.map(({source,directory,options}) => {
+    const key = directory.keys.find(key => `${source.id}::${key.id}` === keyId || (selectedSourceId === source.id && key.id === keyId));
+    return {source,directory,options: key ? options.filter(({group}) => key.models[group.model] === group.id) : []};
+  });
+  const visibleGroupChoices = observationOptionsForKey(filters.keyId);
+  const selectedGroup = observationGroup ? visibleGroupChoices.flatMap(({options}) => options).find(item => item.id === observationGroup) : undefined;
   const groupFilterEnabled = !!observationGroup || groupedSources.length > 0;
   const groupScopePending = !!observationGroup && !selectedGroup && (sourceQuery.isPending || groupDirectories.some(query => query.isPending));
   const groupEditorButton = useRef<HTMLElement | null>(null);
@@ -796,6 +802,14 @@ export default function Dashboard({
     }),
     [baseConnection, selectedConnectionSource],
   );
+  // The group narrows the data source, not the Key selector. Keep the selector
+  // scoped to the explicit source so users can switch to a Key on another source.
+  const keyDirectorySource = observingAccountChannels ? selectedSourceId : selectedConnectionSource;
+  const keysConnection = useMemo(() => ({
+    ...baseConnection,
+    sourceId: keyDirectorySource || undefined,
+    session: baseConnection.account ? baseConnection.session + ":" + (keyDirectorySource || "all") : baseConnection.session,
+  }),[baseConnection,keyDirectorySource]);
   const {
     keyId,
     model: savedModel,
@@ -857,7 +871,7 @@ export default function Dashboard({
   const qualityColumns = visibleColumns.includes("quality") || visibleColumns.includes("fingerprint");
   const { observeHeading, level: toolsLevel } = useWorkbenchTools();
   const inlineModel = !groupFilterEnabled && !routeView && toolsLevel >= 1;
-  const inlineKey = !groupFilterEnabled && !routeView && toolsLevel >= 2;
+  const inlineKey = !routeView && toolsLevel >= 2;
   const inlineGroup = groupFilterEnabled && toolsLevel >= 1;
   const inlineRoute = (canEditRoutes || groupFilterEnabled) && toolsLevel >= (routeView ? 1 : 3);
   const [balanceView, setBalanceView] = useState("channels");
@@ -891,8 +905,8 @@ export default function Dashboard({
   const deferredSearch = useDeferredValue(search);
   const keys = useQuery({
     enabled: needsChannelData || (!baseConnection.account && view === "prices"),
-    queryKey: ["keys", connection.session],
-    queryFn: ({ signal }) => readKeys(connection, signal),
+    queryKey: ["keys", keysConnection.session],
+    queryFn: ({ signal }) => readKeys(keysConnection, signal),
   });
   useEffect(() => {
     if (
@@ -901,17 +915,27 @@ export default function Dashboard({
     )
       disconnect(keys.error.message);
   }, [keys.error, disconnect]);
+  const observationKeys = new Map((keys.data?.data || []).map(key => [key.key_id,{
+    source: key.source_name || "", name: `Key ${key.position}`, prefix: key.prefix, enabled: true,
+  }]));
+  for (const {source,directory} of groupChoices) for (const key of directory.keys) {
+    observationKeys.set(`${source.id}::${key.id}`,{source:source.name,name:key.name,prefix:key.prefix,enabled:key.enabled});
+  }
+  const keyAvailable = (id: string) => observationKeys.has(id) ||
+    (!!selectedSourceId && !id.includes("::") && observationKeys.has(`${selectedSourceId}::${id}`));
+  const keyDirectoryPending = keys.isPending || groupDirectories.some(query => query.isPending);
   const keyRemoved =
     !!keyId &&
-    !!keys.data &&
-    !keys.data.data.some((item) => item.key_id === keyId);
+    (observingAccountChannels ? !keyAvailable(keyId) && !keyDirectoryPending && !!(keys.data || groupedSources.length)
+      : !!keys.data && !keys.data.data.some((item) => item.key_id === keyId));
   const keysLoaded = !!keys.data;
+  const invalidGroupScope = !!observationGroup && !selectedGroup;
   const effectiveWindow = window;
   const effectiveEndpoint = view === "balances" ? "all" : endpoint;
   const effectiveStream = view === "balances" ? "all" : stream;
   const keyRequestStats = useKeyRequestStats(connection, {
     range: effectiveWindow, model, endpoint: effectiveEndpoint, stream: effectiveStream,
-  }, (channelView || view === "balances") && (baseConnection.account || keysLoaded), auto);
+  }, (channelView || view === "balances") && !invalidGroupScope && (baseConnection.account || keysLoaded), auto);
   const params = channelParams(
     keyId,
     effectiveWindow,
@@ -927,6 +951,7 @@ export default function Dashboard({
       needsChannelData &&
       (baseConnection.account || keysLoaded) &&
       !keyRemoved &&
+      !invalidGroupScope &&
       (!baseConnection.account || !sourceQuery.isSuccess || sourceList.length > 0),
   });
   const prices = useQuery({
@@ -956,14 +981,14 @@ export default function Dashboard({
         effectiveStream,
       ),
     staleTime: view === "overview" ? 60_000 : 30_000,
-    enabled: needsChannelData && !noSources && !keyRemoved && (baseConnection.account || (keysLoaded && !!catalog.data)),
+    enabled: needsChannelData && !noSources && !keyRemoved && !invalidGroupScope && (baseConnection.account || (keysLoaded && !!catalog.data)),
     refetchInterval: (query) => initializationRetryInterval(query) || (auto ? 30_000 : false),
     refetchIntervalInBackground: false,
   });
   const tierThroughput = useChannelTierTPS(connection, {
     range: effectiveWindow, model: statisticsModel, endpoint: effectiveEndpoint, stream: effectiveStream,
     keyId, to: metrics.data?.to,
-  }, channelView && !keyRemoved && !noSources && visibleColumns.some(isServiceTier));
+  }, channelView && !keyRemoved && !invalidGroupScope && !noSources && visibleColumns.some(isServiceTier));
   const liveMetrics = useQuery({
     queryKey: ["live-metrics", connection.session, keyId, effectiveEndpoint, effectiveStream],
     queryFn: ({ signal }) =>
@@ -975,6 +1000,7 @@ export default function Dashboard({
       ),
     enabled:
       !keyRemoved &&
+      !invalidGroupScope &&
       !noSources &&
       (baseConnection.account || (keysLoaded && !!catalog.data)) &&
       (view === "overview" || channelView),
@@ -1047,7 +1073,9 @@ export default function Dashboard({
   const error =
     sourceQuery.error?.message ||
     (sourceRemoved ? "所选来源已移除，请重新选择。" : "") ||
-    (observationGroup && !selectedGroup && !groupScopePending ? "所选分组无法读取或已移除，请重新选择。" : "") ||
+    (invalidGroupScope && !groupScopePending ? keyId && groupChoices.some(({options}) => options.some(option => option.id === observationGroup))
+      ? "所选 API Key 未使用此分组，请重新选择分组或清除 Key 筛选。"
+      : "所选分组无法读取或已移除，请重新选择。" : "") ||
     (keyRemoved
       ? "所选 API key 已移除，请重新选择。"
       : modelRemoved && !(view === "channels" && provider)
@@ -1364,7 +1392,12 @@ export default function Dashboard({
   }
   function setObservationGroup(value: string) {
     setPage(0);
-    setPageFilters(current => ({...current,channels:{...current.channels,routeGroup:value,model:"",keyId:"",provider:""}}));
+    setPageFilters(current => ({...current,channels:{...current.channels,routeGroup:value,model:"",provider:""}}));
+  }
+  function setObservationKey(value: string) {
+    setPage(0);
+    const keepGroup = !value || observationOptionsForKey(value).some(({options}) => options.some(option => option.id === observationGroup));
+    setPageFilters(current => ({...current,channels:{...current.channels,keyId:value,routeGroup:keepGroup ? current.channels.routeGroup : ""}}));
   }
   function reload() {
     if (
@@ -1405,11 +1438,12 @@ export default function Dashboard({
     if (baseConnection.account && channelView) { void checks.refetch(); void subQuality.refetch(); }
     if (baseConnection.account && balanceEnabled) void imported.refetch({ cancelRefetch: false });
     void keys.refetch();
-    void keyRequestStats.refetch();
-    if (channelView) void liveMetrics.refetch();
+    if (!invalidGroupScope) void keyRequestStats.refetch();
+    if (channelView && !invalidGroupScope) void liveMetrics.refetch();
     if (
       keysLoaded &&
       !keyRemoved &&
+      !invalidGroupScope &&
       (!connection.account || sourceList.length > 0)
     ) {
       void catalog.refetch();
@@ -1637,12 +1671,21 @@ export default function Dashboard({
       `${sourceList.find(source => source.id === issue.source)?.name || issue.source}：${issue.message}`).join("；")}` : "";
   const apiKeyFilter = <label className="select-field key-select">
     <KeyRound size={15} aria-hidden="true" />
-    <select aria-label="API key 筛选" value={keyId} onChange={e => setFilter("keyId", e.target.value)}>
+    <select aria-label="API key 筛选" value={keyId} onChange={e => observingAccountChannels ? setObservationKey(e.target.value) : setFilter("keyId", e.target.value)}>
       <option value="">全部 API Key</option>
-      {keyRemoved && <option value={keyId}>已移除的 API key</option>}
-      {keys.data?.data.map(key => <option key={key.key_id} value={key.key_id}>
+      {observingAccountChannels ? <>
+        {keyId && !observationKeys.has(keyId) && <option value={keyId}>{keyAvailable(keyId)
+          ? observationKeys.get(`${selectedSourceId}::${keyId}`)?.name
+          : keyDirectoryPending ? "正在读取所选 API Key…" : "所选 API Key 不可用"}</option>}
+        {[...observationKeys].map(([id,key]) => <option key={id} value={id}>
+          {key.source ? `${key.source} · ` : ""}{key.name} · {key.prefix}{!key.enabled ? " · 已停用" : ""}
+        </option>)}
+      </> : <>
+        {keyRemoved && <option value={keyId}>已移除的 API key</option>}
+        {keys.data?.data.map(key => <option key={key.key_id} value={key.key_id}>
         {key.source_name ? `${key.source_name} · ` : ""}Key {key.position} · {key.prefix}
-      </option>)}
+        </option>)}
+      </>}
     </select>
     <ChevronDown size={13} aria-hidden="true" />
   </label>;
@@ -1655,14 +1698,15 @@ export default function Dashboard({
     </select>
     <ChevronDown size={13} aria-hidden="true" />
   </label>;
-  const retainedScope = !observationGroup && !!(savedModel || keyId);
+  const retainedScope = !observationGroup && !!savedModel;
+  const noKeyGroups = !!keyId && !visibleGroupChoices.some(({options}) => options.length > 0);
   const observationGroupFilter = <label className="select-field model-select observation-group-select">
     <Layers3 size={15} aria-hidden="true" />
     <select aria-label="分组筛选" value={observationGroup || (retainedScope ? "current" : "")} onChange={event => setObservationGroup(event.target.value)}>
-      <option value="">全部分组</option>
-      {retainedScope && <option value="current" disabled>当前范围 · {savedModel || "全部模型"}{keyId ? ` · Key ${keys.data?.data.find(key => key.key_id === keyId)?.position || "（已选）"}` : ""}</option>}
+      <option value="">{noKeyGroups ? (keyDirectoryPending ? "正在读取此 Key 的分组…" : "此 Key 无可选分组") : "全部分组"}</option>
+      {retainedScope && <option value="current" disabled>当前范围 · {savedModel}</option>}
       {observationGroup && !selectedGroup && <option value={observationGroup} disabled>{groupScopePending ? "正在读取所选分组…" : "所选分组不可用"}</option>}
-      {groupChoices.map(({source,options}) => <optgroup key={source.id} label={source.name}>
+      {visibleGroupChoices.map(({source,options}) => options.length > 0 && <optgroup key={source.id} label={source.name}>
         {options.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
       </optgroup>)}
     </select><ChevronDown size={13} aria-hidden="true" />
@@ -1914,10 +1958,9 @@ export default function Dashboard({
                     <ChevronDown size={13} />
                   </span></label>
                 )}
-                {groupFilterEnabled ? !inlineGroup && <div className="channel-filter-field"><span>分组</span>{observationGroupFilter}</div> : <>
-                  {!inlineKey && <div className="channel-filter-field"><span>API key</span>{apiKeyFilter}</div>}
-                  {!inlineModel && <div className="channel-filter-field"><span>模型</span>{modelFilter}</div>}
-                </>}
+                {!inlineKey && <div className="channel-filter-field"><span>API Key</span>{apiKeyFilter}</div>}
+                {groupFilterEnabled ? !inlineGroup && <div className="channel-filter-field"><span>分组</span>{observationGroupFilter}</div>
+                  : !inlineModel && <div className="channel-filter-field"><span>模型</span>{modelFilter}</div>}
                 {view === "balances" && (
                   <>
                     <label className="channel-filter-field">优先级<span className="select-field">
@@ -2100,7 +2143,8 @@ export default function Dashboard({
                   {canEditRoutes && routingSort.pending && <button className="button small" title="恢复上一次应用前的路由顺序" disabled={routingSort.busy || hasRouteDrafts || controls.pending} onClick={()=>void routingSort.undo()}>撤回排序</button>}
                   {canEditRoutes && routingSort.error && <WorkbenchNotice label="排序操作失败" messages={[routingSort.error]} />}
                   {(canEditRoutes || selectedGroup) && !inlineRoute && !adjustingChannels && activeRouteButton}
-                  {selectedGroup && <p className="routing-muted">分组决定显示的渠道及顺序；统计仍汇总该来源和模型下这些渠道的流量。</p>}
+                  {selectedGroup && <p className="routing-muted">{keyId ? "分组决定显示的渠道及顺序；统计仅计入所选 API Key 的流量。"
+                    : "分组决定显示的渠道及顺序；统计仍汇总该来源和模型下这些渠道的流量。"}</p>}
                   {adjustingChannels && !previewingSort && !routingSort.busy && <ChannelControlReset controls={controls} sources={sourceList} keys={keys.data?.data || []} />}
                   {adjustingChannels && hasRouteDrafts && <button type="button" className="button small"
                     aria-label="放弃全部临时修改" disabled={controls.draftsPending} onClick={controls.discardAll}>放弃草稿</button>}
@@ -2141,7 +2185,7 @@ export default function Dashboard({
                   </div>
                 {!!keys.data?.data.length && <details className="workbench-key-rates data-disclosure">
                   <summary>调用 Key 成功率</summary>
-                  <dl>{keys.data.data.map(key => <div key={key.key_id}>
+                  <dl>{keys.data.data.filter(key => !observingAccountChannels || !selectedConnectionSource || key.source_id === selectedConnectionSource).map(key => <div key={key.key_id}>
                     <dt>{key.source_name ? `${key.source_name} · ` : ""}Key {key.position} · {key.prefix}</dt>
                     <dd>{keyRequestStats.label(key)}</dd>
                   </div>)}</dl>

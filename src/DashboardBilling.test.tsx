@@ -11,9 +11,14 @@ import { readWorkspace, workspaceHash } from "./workspaceLocation";
 import { clearOverviewProfitSnapshots } from "./overviewProfitSnapshot";
 import { observationGroupID } from "./routeGroupData";
 
-it("selects a source-qualified routing group without a second model or Key filter", async () => {
+it("narrows routing groups and statistics by API Key without conflating sources", async () => {
   const model = "gpt-a";
   const sources = ["east","west"].map(id => ({id,name:id,has_storage:true}));
+  const callingKeys = [
+    {id:"same-key", name:"批处理",prefix:"masked",enabled:true,models:{[model]:"same"}},
+    {id:"shares", name:"共享 Key",prefix:"shared",enabled:true,models:{[model]:"same"}},
+    {id:"empty", name:"空 Key",prefix:"empty",enabled:false,models:{}},
+  ];
   const rows = sources.flatMap(({id:source_id}) => ["first","middle","last"].map(provider => ({
     source_id,model,provider,upstream_model:model,eligible:true,reason:"eligible",endpoint:"all",stream:null,stats:emptyStats(),
   })));
@@ -23,9 +28,16 @@ it("selects a source-qualified routing group without a second model or Key filte
     const source = url.pathname.split("/sources/")[1]?.split("/")[0];
     if (url.pathname.endsWith("/auth/me")) return Response.json({enabled:true,authenticated:true,username:"group-admin"});
     if (url.pathname.endsWith("/sources")) return Response.json({data:sources});
-    if (url.pathname.endsWith("/route-groups")) return Response.json({revision:"r1",writable:true,keys:[],providers:{},groups:[{
+    if (url.pathname.endsWith("/route-groups")) return Response.json({revision:"r1",writable:true,keys:source === "east" ? callingKeys : [
+      {...callingKeys[0],models:{[model]:"other"}},
+    ],providers:{},groups:[{
       id:"same",name:"精选",model,channels:source === "east" ? ["last","first"] : ["middle"],disabled:["first"],
+    },{
+      id:"other",name:"备用",model,channels:["middle"],disabled:[],
     }]});
+    if (url.pathname.endsWith("/api-keys")) return Response.json({can_inspect_all:true,data:sources.flatMap(({id}) =>
+      callingKeys.filter(key => key.enabled && (!source || source === "all" || source === id) && (id === "east" || key.id === "same-key"))
+        .map((key,index) => ({key_id:`${id}::${key.id}`,source_id:id,source_name:id,position:index+1,prefix:key.prefix})))});
     if (url.pathname.endsWith("/channel-metrics") || url.pathname.endsWith("/model-channels") || url.pathname.endsWith("/analytics")) {
       reads.push(url);
       const scope = url.searchParams.get("source_id") || source;
@@ -37,20 +49,59 @@ it("selects a source-qualified routing group without a second model or Key filte
   const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
   const app = render(<QueryClientProvider client={client}><MotionConfig reducedMotion="always"><LazyMotion features={domAnimation}><Tooltip.Provider><App /></Tooltip.Provider></LazyMotion></MotionConfig></QueryClientProvider>);
   const user = userEvent.setup();
-  await screen.findByRole("heading",{name:"渠道观测"});
+  await screen.findByRole("heading",{name:"渠道观测"},{timeout:5000});
   await user.click(document.querySelector<HTMLElement>(".channel-filter-disclosure > summary")!);
   const selector = await screen.findByRole("combobox",{name:"分组筛选"});
+  const keySelector = screen.getByRole("combobox",{name:"API key 筛选"});
   expect(screen.queryByLabelText("模型筛选")).toBeNull();
-  expect(screen.queryByLabelText("API key 筛选")).toBeNull();
   const labels = () => within(screen.getByRole("region",{name:"渠道观测表"})).getAllByRole("button",{name:/^查看 .* 详情$/}).map(node => node.getAttribute("aria-label"));
   await user.selectOptions(selector,observationGroupID("east","same"));
   await waitFor(() => expect(labels()).toEqual(["查看 last gpt-a 详情","查看 first gpt-a 详情"]));
-  expect(reads.some(url => url.pathname.endsWith("/analytics") && url.searchParams.get("source_id") === "east" && url.searchParams.get("model") === model && !url.searchParams.get("api_key_id"))).toBe(true);
+  expect(reads.some(url => url.pathname.endsWith("/analytics") && url.searchParams.get("source_id") === "east" && url.searchParams.get("model") === model && !url.searchParams.get("key_id"))).toBe(true);
   expect(readWorkspace(location.hash,true).filters?.routeGroup).toBe(observationGroupID("east","same"));
   await user.selectOptions(selector,observationGroupID("west","same"));
   await waitFor(() => expect(labels()).toEqual(["查看 middle gpt-a 详情"]));
+  const groupValues = () => within(selector).getAllByRole<HTMLOptionElement>("option").map(option => option.value);
+  expect(groupValues()).toHaveLength(5);
+  await user.selectOptions(keySelector,"east::same-key");
+  expect(selector).toHaveValue("");
+  expect(groupValues()).toEqual(["",observationGroupID("east","same")]);
+  await user.selectOptions(selector,observationGroupID("east","same"));
+  expect(keySelector).toHaveValue("east::same-key");
+  await waitFor(() => expect(labels()).toEqual(["查看 last gpt-a 详情","查看 first gpt-a 详情"]));
+  expect(reads.some(url => url.pathname.endsWith("/analytics") && url.searchParams.get("source_id") === "east" && url.searchParams.get("key_id") === "same-key" && url.searchParams.get("model") === model)).toBe(true);
+  expect(readWorkspace(location.hash,true).filters).toMatchObject({keyId:"east::same-key",routeGroup:observationGroupID("east","same")});
+  await user.selectOptions(keySelector,"east::shares");
+  expect(selector).toHaveValue(observationGroupID("east","same"));
+  await user.selectOptions(keySelector,"west::same-key");
+  expect(selector).toHaveValue("");
+  expect(groupValues()).toEqual(["",observationGroupID("west","other")]);
+  await user.selectOptions(keySelector,"east::empty");
+  expect(keySelector).toHaveValue("east::empty");
+  expect(within(keySelector).getByRole("option",{name:/空 Key.*已停用/})).toBeInTheDocument();
+  expect(groupValues()).toEqual([""]);
+  expect(within(selector).getByRole("option",{name:"此 Key 无可选分组"})).toBeInTheDocument();
+  await user.selectOptions(keySelector,"");
+  expect(groupValues()).toHaveLength(5);
+  await user.selectOptions(keySelector,"east::shares");
+  await user.selectOptions(selector,observationGroupID("east","same"));
+  await user.selectOptions(keySelector,"");
+  expect(selector).toHaveValue(observationGroupID("east","same"));
   await user.selectOptions(selector,"");
   await waitFor(() => expect(labels()).toHaveLength(6));
+  await act(async () => {
+    history.pushState(null,"",workspaceHash("channels",{...defaultFilters,keyId:"west::same-key",routeGroup:observationGroupID("east","same")}));
+    dispatchEvent(new PopStateEvent("popstate"));
+  });
+  expect(await screen.findByText("所选 API Key 未使用此分组，请重新选择分组或清除 Key 筛选。")).toBeVisible();
+  expect(screen.queryByRole("region",{name:"渠道观测表"})).toBeNull();
+  await user.selectOptions(selector,observationGroupID("west","other"));
+  await waitFor(() => expect(labels()).toEqual(["查看 middle gpt-a 详情"]));
+  await user.selectOptions(screen.getByRole("combobox",{name:"uni-api 来源"}),"east");
+  expect(keySelector).toHaveValue("");
+  expect(selector).toHaveValue("");
+  await waitFor(() => expect(groupValues()).toEqual(["",observationGroupID("east","other"),observationGroupID("east","same")]));
+  expect(within(keySelector).queryByRole("option",{name:/west/})).toBeNull();
   app.unmount(); client.clear();
 });
 
