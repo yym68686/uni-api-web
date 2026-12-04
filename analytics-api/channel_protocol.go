@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -429,6 +430,12 @@ func splitProtocolChannel(snapshot *retainedSnapshot, old retainedChannel, docum
 		rule := &snapshot.Rules[index]
 		rule.Order, rule.Disabled = replace(rule.Order, rule.Model), replace(rule.Disabled, rule.Model)
 	}
+	// Explicit serving groups can share this provider across calling keys.
+	// Move only the existing membership for each model (and its disabled
+	// state). Leave the group, key assignments and newly added models alone.
+	if err := replaceRoutingGroupMembers(snapshot, old.Provider, replace); err != nil {
+		return nil, err
+	}
 	kept := []retainedChannel{}
 	for _, channel := range snapshot.Channels {
 		if channel.Provider != old.Provider {
@@ -438,4 +445,41 @@ func splitProtocolChannel(snapshot *retainedSnapshot, old retainedChannel, docum
 	snapshot.Channels = append(kept, channels...)
 	delete(snapshot.Settings, old.Provider)
 	return channels, nil
+}
+
+func replaceRoutingGroupMembers(snapshot *retainedSnapshot, provider string, replace func([]string, string) []string) error {
+	if len(snapshot.Routing) == 0 {
+		return nil
+	}
+	var routing map[string]json.RawMessage
+	var groups map[string]map[string]json.RawMessage
+	if json.Unmarshal(snapshot.Routing, &routing) != nil || json.Unmarshal(routing["groups"], &groups) != nil || groups == nil {
+		return errors.New("来源路由分组数据无效")
+	}
+	changed := false
+	for _, group := range groups {
+		var model string
+		var members, disabled []string
+		if json.Unmarshal(group["model"], &model) != nil || model == "" || json.Unmarshal(group["channels"], &members) != nil || members == nil {
+			return errors.New("来源路由分组数据无效")
+		}
+		if !slices.Contains(members, provider) {
+			continue
+		}
+		if raw, ok := group["disabled"]; ok && json.Unmarshal(raw, &disabled) != nil {
+			return errors.New("来源路由分组数据无效")
+		}
+		next := replace(members, model)
+		if slices.Equal(members, next) {
+			continue
+		}
+		group["channels"], _ = json.Marshal(next)
+		group["disabled"], _ = json.Marshal(replace(disabled, model))
+		changed = true
+	}
+	if changed {
+		routing["groups"], _ = json.Marshal(groups)
+		snapshot.Routing, _ = json.Marshal(routing)
+	}
+	return nil
 }

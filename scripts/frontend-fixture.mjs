@@ -52,6 +52,7 @@ for (const [i, log] of logs.entries()) {
   log.requested_service_tier = ['ultrafast','fast','default'][i%3];
 }
 let managementRows;
+let firstImportFixture;
 const prices = models.map(model => ({model, input: 2.75, output: 12, cache_read: 0.25, cache_write: 2.75, cache_write_1h: 2.75, long_context_premium: false, sale_percent: 100, source: 'manual', verified: true}));
 const sortStatus = new Map();
 const scenarioModes = new Set(['success', 'failure', 'uncertain', 'long', 'partial', 'read-error']);
@@ -121,10 +122,11 @@ const plugin = {
       const mode = /(?:^|; *)visual_audit_mode=(success|failure|uncertain|long|partial|read-error)(?:;|$)/.exec(req.headers.cookie || '')?.[1] ?? 'success';
       const routeScope = sid+':'+(/(?:^|; *)visual_audit_route_scope=([a-z0-9-]+)(?:;|$)/.exec(req.headers.cookie || '')?.[1] || '');
       const importAudit = routeScope.includes('-import-');
+      const optimizationAudit = routeScope.includes('-optimization-');
       const fail = () => json({message:mode==='long'?longError:mode==='uncertain'?'模拟网关未回执，请核对原操作':'模拟配置版本冲突'},mode==='uncertain'?502:409);
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         // In-memory fixture only. All unlisted writes are denied.
-        if (!(importAudit && path.endsWith('/sub2api/channels')) && !/^\/analytics\/v1\/(?:prices\/[^/]+|channel-management(?:\/checks)?|sources\/source-\d+\/(?:channel-sort|channel-checks|route-groups|channel-settings(?:\/validate)?)|automations\/audit\/1\/(?:apply|review|rollback))$/.test(path))
+        if (!(importAudit && path.endsWith('/sub2api/channels')) && !(optimizationAudit && path.endsWith('/sources/source-1/channel-batch')) && !/^\/analytics\/v1\/(?:prices\/[^/]+|channel-management(?:\/checks)?|sources\/source-\d+\/(?:channel-sort|channel-checks|route-groups|channel-settings(?:\/validate)?)|automations\/audit\/1\/(?:apply|review|rollback))$/.test(path))
           return json({message:'该写操作未在本地审查夹具中实现'},409);
         let data;
         try {
@@ -160,6 +162,16 @@ const plugin = {
           const status=data.action==='undo'?'undone':'applied';
           sortStatus.set(sid,status);
           return json({status,revision:'r1'});
+        }
+        if (optimizationAudit && path.endsWith('/channel-batch')) {
+          await delay();
+          if (mode === 'partial') {
+            const first = data.first_imports[0];
+            return json({ revision: 'r2', first_imports: data.first_imports.length - 1,
+              skipped_first_imports: [{ account_id: first.account_id, group_id: first.group_id, reason: 'rate_limited' }] });
+          }
+          if (mode === 'success') return json({ revision: 'r2', first_imports: data.first_imports.length });
+          return fail();
         }
         if (mode!=='success') return fail();
         if (path.includes('/prices/')) {
@@ -268,6 +280,21 @@ const plugin = {
         ];
         return json({import:{caught_up:true},data:[{source_id:l.source_id,instance_id:l.instance_id,request_id:l.request_id,ambiguous:false,events}]});
       }
+      if (optimizationAudit && path.endsWith('/channel-management/optimization-preview')) {
+        const fixture = firstImportFixture();
+        const include = req.headers['x-console-optimization-imports'] === 'include';
+        const routes = { 'source-1': fixture.routes.s };
+        for (const item of fixture.imports.data) item.source_id = 'source-1';
+        for (const item of fixture.importDestinations) item.source_id = 'source-1';
+        return json({ format:'management-optimization-preview-v2', owner:'audit-admin', revision:'r1',
+          read_at_ms:Date.now(), total: include ? fixture.rows.length : 1,
+          filters:JSON.parse(url.searchParams.get('filters') || '{}'),
+          rows: (include ? fixture.rows : fixture.rows.slice(0,1)).map(({id,account,target,first_import}) => ({
+            id, account:{id:account.id}, target:{group_id:target.group_id}, first_import,
+          })),
+          input:{ accounts:fixture.accounts, channels:[], imports:fixture.imports.data, checks:[], routes },
+          prices:[], import_destinations:fixture.importDestinations });
+      }
       if (path.endsWith('/channel-management/query')) {
         const rows=managementRows(importAudit ? [importAccount] : [],managed,[],'','',[]);
         const offset=Number(url.searchParams.get('cursor')||0),page=rows.slice(offset,offset+25);
@@ -311,5 +338,6 @@ const cacheDir = resolve(process.env.UNI_VISUAL_CACHE || tmpdir(), 'uni-console-
 const port = Number(process.env.UNI_VISUAL_PORT || 43971);
 const server = await createServer({ root, plugins: [plugin], cacheDir, server: { host: '127.0.0.1', port, strictPort: true, fs: {allow:[root, cacheDir]} } });
 ({managementRows}=await server.ssrLoadModule('/src/channelManagement.ts'));
+({firstImportFixture}=await server.ssrLoadModule('/src/channelOptimization.test-data.ts'));
 await server.listen();
 console.log('Local visual fixture: http://127.0.0.1:'+port);

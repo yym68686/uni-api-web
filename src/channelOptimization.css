@@ -120,6 +120,10 @@
 }
 .optimization-binding header > span {
   color: var(--muted);
+  max-inline-size: 45%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .optimization-binding header > span,
 .optimization-binding header strong {
@@ -195,6 +199,10 @@
   padding: 12px 14px;
   font-size: 12px;
 }
+.optimization-result {
+  block-size: 2.75rem;
+  box-sizing: border-box;
+}
 .optimization-empty {
   padding: 30px 0;
   color: var(--muted);
@@ -214,8 +222,16 @@
   color: var(--muted);
   font-size: 13px;
 }
-.channel-optimization-dialog > .optimization-help {
+.optimization-receipt {
+  flex: 0 0 min(4.75rem, 15dvh);
+  overflow: auto;
+  overflow-wrap: anywhere;
   padding: 0 28px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.optimization-receipt p {
+  margin: 0 0 6px;
 }
 @media (max-width: 650px) {
   .optimization-change {
@@ -227,11 +243,17 @@
   .optimization-binding header {
     flex-wrap: wrap;
   }
+  .optimization-binding header > span {
+    max-inline-size: 100%;
+  }
   .channel-optimization-body {
     padding: 16px;
   }
   .channel-optimization-dialog > footer {
     flex-wrap: wrap;
     padding: 12px 16px;
+  }
+  .optimization-receipt {
+    padding-inline: 16px;
   }
 }

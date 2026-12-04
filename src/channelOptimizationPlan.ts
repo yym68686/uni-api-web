@@ -602,6 +602,8 @@ export function buildOptimizationPlan(
   snapshot: OptimizationSnapshot,
   events: OptimizationEvent[],
   destination?: OptimizationDestination,
+  keyLabel: (source: string, key: string, position: number) => string =
+    (_source, _key, position) => position ? `Key ${position}` : "全部 Key",
 ): OptimizationPlan {
   const notes = new Set<string>(),
     changes: OptimizationChange[] = [];
@@ -721,7 +723,7 @@ export function buildOptimizationPlan(
       // Site checks cannot establish model health at another upstream.
       if (binding.installed?.site_address_mismatch) {
         notes.add(
-          `${binding.name} · ${binding.sourceName} · Key ${binding.keyPosition}：已接入。路由上游与站点账号地址无法匹配，已跳过基于站点检测的模型和协议优化。`,
+          `${binding.name} · ${binding.sourceName} · ${keyLabel(binding.source, binding.key, binding.keyPosition)}：已接入。路由上游与站点账号地址无法匹配，已跳过基于站点检测的模型和协议优化。`,
         );
         continue;
       }
@@ -763,7 +765,7 @@ export function buildOptimizationPlan(
           ))
       ) {
         notes.add(
-          `${binding.name} · Key ${binding.keyPosition}：模型配置已变化，已跳过，请刷新渠道管理。`,
+          `${binding.name} · ${keyLabel(binding.source, binding.key, binding.keyPosition)}：模型配置已变化，已跳过，请刷新渠道管理。`,
         );
         continue;
       }
@@ -1403,7 +1405,8 @@ export function optimizationRequests(
   }
   return requests;
 }
-export type OptimizationProgress = "running" | "done" | "rejected" | "error";
+export type OptimizationProgress = "running" | "done" | "partial" | "rejected" | "error";
+export type SkippedOptimizationImport = { account_id: string; group_id: number; reason: "rate_limited" };
 
 export async function applyOptimization(
   changes: OptimizationChange[],
@@ -1412,6 +1415,7 @@ export async function applyOptimization(
     source: string,
     state: OptimizationProgress,
     message?: string,
+    skipped?: SkippedOptimizationImport[],
   ) => void,
 ) {
   await Promise.all(
@@ -1423,6 +1427,7 @@ export async function applyOptimization(
           tier_changes?: number;
           protocol_moves?: number;
           first_imports?: number;
+          skipped_first_imports?: SkippedOptimizationImport[];
         }>(
           `/v1/sources/${encodeURIComponent(source)}/channel-batch`,
           {
@@ -1433,10 +1438,13 @@ export async function applyOptimization(
           { backgroundChannelAdd: true },
         );
         if (!result.revision) throw Error("未取得应用版本，请刷新核对实际结果");
-        if (
-          body.first_imports?.length &&
-          result.first_imports !== body.first_imports.length
-        )
+        const skipped = result.skipped_first_imports ?? [];
+        const importId = (item: { account_id: string; group_id: number }) =>
+          JSON.stringify([item.account_id, item.group_id]);
+        const imports = new Set(body.first_imports?.map(importId));
+        if (!Array.isArray(skipped) || skipped.some(item =>
+          item?.reason !== "rate_limited" || !imports.delete(importId(item)),
+        ) || (body.first_imports?.length && result.first_imports !== imports.size))
           throw Error("首次接入未收到完整回执，请刷新核对实际结果");
         if (
           body.protocol_moves?.length &&
@@ -1448,7 +1456,8 @@ export async function applyOptimization(
           result.tier_changes !== body.tier_choices.length
         )
           throw Error("档位变更未收到完整回执，请刷新核对实际结果");
-        progress(source, "done");
+        if (skipped.length) progress(source, "partial", undefined, skipped);
+        else progress(source, "done");
       } catch (e) {
         const rejected =
           e instanceof ApiError && e.code === "optimization_first_import_not_submitted";

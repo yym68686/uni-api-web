@@ -64,6 +64,11 @@ func TestChannelProtocolPartitionAndSplitPreservesRules(t *testing.T) {
 		{KeyID: "key", Order: []string{"first", root, "last"}, Disabled: []string{root}},
 		{KeyID: "key", Model: "gpt-alias", Order: []string{root, "last"}, Disabled: []string{root}},
 	}}
+	snapshot.Routing = json.RawMessage(mustJSON(map[string]any{"last_operation": "last", "keys": map[string]any{"caller": map[string]any{"models": map[string]string{"gpt-alias": "alias-group", "removed": "removed-group"}}}, "groups": map[string]any{
+		"alias-group":   map[string]any{"model": "gpt-alias", "name": "Alias", "channels": []string{"other", root}, "disabled": []string{root}},
+		"removed-group": map[string]any{"model": "removed", "name": "Removed", "channels": []string{root}, "disabled": []string{root}},
+		"default-group": map[string]any{"model": "gpt-6-luna", "name": "untouched", "channels": []string{}, "imported_owner": "key"},
+	}}))
 	channels, err := splitProtocolChannel(&snapshot, old, doc, parts)
 	if err != nil || len(channels) != 2 {
 		t.Fatal(channels, err)
@@ -73,6 +78,23 @@ func TestChannelProtocolPartitionAndSplitPreservesRules(t *testing.T) {
 	}
 	if !reflect.DeepEqual(snapshot.Rules[0].Disabled, []string{root, root + "--messages"}) || !reflect.DeepEqual(snapshot.Rules[1].Order, []string{root + "--messages", "last"}) {
 		t.Fatal(snapshot.Rules)
+	}
+	var routing struct {
+		Last   string `json:"last_operation"`
+		Keys   map[string]struct{ Models map[string]string }
+		Groups map[string]struct {
+			Name, Model, ImportedOwner string
+			Channels, Disabled         []string
+		}
+	}
+	if err := json.Unmarshal(snapshot.Routing, &routing); err != nil || routing.Last != "last" ||
+		!reflect.DeepEqual(routing.Keys["caller"].Models, map[string]string{"gpt-alias": "alias-group", "removed": "removed-group"}) ||
+		!reflect.DeepEqual(routing.Groups["alias-group"].Channels, []string{"other", root + "--messages"}) ||
+		!reflect.DeepEqual(routing.Groups["alias-group"].Disabled, []string{root + "--messages"}) ||
+		!reflect.DeepEqual(routing.Groups["removed-group"].Channels, []string{}) ||
+		!reflect.DeepEqual(routing.Groups["removed-group"].Disabled, []string{}) ||
+		!strings.Contains(string(snapshot.Routing), `"imported_owner":"key"`) {
+		t.Fatal("invalid routing group references", routing, err)
 	}
 	for _, channel := range channels {
 		var result map[string]any

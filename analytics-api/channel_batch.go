@@ -316,9 +316,10 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var firstChannels []retainedChannel
+	var skipped []skippedOptimizationImport
 	if len(in.FirstImports) > 0 {
 		var release func()
-		firstChannels, release, err = s.prepareOptimizationFirstImports(ctx, src, owner, in, snapshot)
+		firstChannels, skipped, release, err = s.prepareOptimizationFirstImports(ctx, src, owner, in, snapshot)
 		defer release()
 		if err != nil {
 			writeJSON(w, http.StatusConflict, map[string]string{"code": "optimization_first_import_not_submitted", "message": err.Error()})
@@ -355,7 +356,11 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 		retentionFailure(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"revision": applied["revision"], "changed": changed, "tier_changes": len(in.TierChoices), "protocol_moves": len(in.ProtocolMoves), "first_imports": len(in.FirstImports)})
+	receipt := map[string]any{"revision": applied["revision"], "changed": changed, "tier_changes": len(in.TierChoices), "protocol_moves": len(in.ProtocolMoves), "first_imports": len(in.FirstImports) - len(skipped)}
+	if len(skipped) > 0 {
+		receipt["skipped_first_imports"] = skipped
+	}
+	writeJSON(w, 200, receipt)
 }
 
 // Models are canonical upstream names, not names to resolve through another

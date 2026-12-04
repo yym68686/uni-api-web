@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, Sparkles, X } from "./icons";
 import { Spinner } from "./ui";
 import { rate } from "./format";
@@ -17,7 +17,9 @@ import type {
   OptimizationEvent,
   OptimizationProgress,
   OptimizationSnapshot,
+  SkippedOptimizationImport,
 } from "./channelOptimizationPlan";
+import { routeGroupsOptions } from "./routeGroupData";
 import "./channelOptimization.css";
 
 export function ChannelOptimization({
@@ -48,15 +50,29 @@ export function ChannelOptimization({
   const [importsLoaded, setImportsLoaded] = useState(false);
   const firstImport = events.includes("first-import");
   const [progress, setProgress] = useState<
-    Record<string, { state: OptimizationProgress; message?: string }>
+    Record<string, { state: OptimizationProgress; message?: string; skipped?: SkippedOptimizationImport[] }>
   >({});
   const locked = useRef(false);
+  const sources = useMemo(() => input ? [...new Set([
+    ...Object.keys(input.routes),
+    ...(input.importDestinations ?? []).map(key => key.source_id),
+  ])] : [], [input]);
+  // Directory labels never add/remove targets or change their opaque IDs.
+  const keyNames = useQueries({
+    queries: sources.map(routeGroupsOptions),
+    combine: useCallback((results: { data?: { keys: { id: string; name: string }[] } }[]) =>
+      Object.fromEntries(results.map(({data}, i) => [
+        sources[i], Object.fromEntries((data?.keys ?? []).map(key => [key.id, key.name])),
+      ])), [sources]),
+  });
+  const keyName = useCallback((source: string, key: string, position: number) =>
+    keyNames[source]?.[key] || (position ? `Key ${position}` : "全部 Key"), [keyNames]);
   const plan = useMemo(
     () =>
       input
-        ? buildOptimizationPlan(input, events, destination)
+        ? buildOptimizationPlan(input, events, destination, keyName)
         : { changes: [], notes: [], firstImportNotes: [] },
-    [input, events, destination],
+    [input, events, destination, keyName],
   );
   const groups = useMemo(() => {
     const result = new Map<string, typeof plan.changes>();
@@ -189,8 +205,8 @@ export function ChannelOptimization({
       await applyOptimization(
         eligible.filter((c) => selected.has(c.id)),
         input.routes,
-        (source, state, message) =>
-          setProgress((old) => ({ ...old, [source]: { state, message } })),
+        (source, state, message, skipped) =>
+          setProgress((old) => ({ ...old, [source]: { state, message, skipped } })),
       );
       setFinished(true);
     } catch (e) {
@@ -207,6 +223,7 @@ export function ChannelOptimization({
           "catalog",
           "control-catalog",
           "channel-controls",
+          "route-groups",
           "sub-import-options",
           "configured-import-options",
           "management-query",
@@ -384,7 +401,7 @@ export function ChannelOptimization({
                               key.api_key_id,
                             ])}
                           >
-                            {key.source_name} · Key {key.key_position}
+                            {key.source_name} · {keyName(key.source_id, key.api_key_id, key.key_position)}
                             {key.key_prefix && ` · ${key.key_prefix}`}
                           </option>
                         ))}
@@ -445,28 +462,6 @@ export function ChannelOptimization({
                   {note}
                 </p>
               ))}
-              {error && (
-                <p className="error-banner" role="alert">
-                  {error}
-                </p>
-              )}
-              {Object.entries(progress)
-                .filter(
-                  ([, state]) => state.state === "error" || state.state === "rejected",
-                )
-                .map(([source, state]) => (
-                  <p className="error-banner" role="alert" key={source}>
-                    {groups.find(
-                      (changes) => changes[0].binding.source === source,
-                    )?.[0].binding.sourceName || source}
-                    {state.state === "rejected"
-                      ? "：本批次未提交路由变更。"
-                      : "：本批次优化未确认。"}
-                    {state.message}{" "}
-                    {state.state === "error" &&
-                      "所选渠道属于同一批次，此提示不代表每个渠道都未通过检测。请刷新核对后重新分析。"}
-                  </p>
-                ))}
               <div className="optimization-selection">
                 <label>
                   <input
@@ -525,9 +520,12 @@ export function ChannelOptimization({
               {groups.map((changes) => {
                 const b = changes[0].binding,
                   state = progress[b.source];
-                const keyLabel = b.keyPosition
-                  ? `Key ${b.keyPosition}`
-                  : "全部 Key";
+                const keyLabel = keyName(b.source, b.key, b.keyPosition);
+                const first = b.firstImport;
+                const skipped = first && state?.skipped?.some(item =>
+                  item.account_id === first.account && item.group_id === first.group);
+                const applied = state?.state === "done" || state?.state === "partial";
+                const sent = changes.some(c => selected.has(c.id));
                 const selectable = changes.filter((c) => !c.blockedReason);
                 const keptCount =
                   selectedMembership.get(b.id)?.size ??
@@ -555,7 +553,7 @@ export function ChannelOptimization({
                         />
                         <strong>{b.name}</strong>
                       </label>
-                      <span>
+                      <span title={`${b.sourceName} · ${keyLabel}`}>
                         {b.sourceName} · {keyLabel}
                       </span>
                     </header>
@@ -735,12 +733,10 @@ export function ChannelOptimization({
                         所选变更后原接入不再有模型，将从此 API key 移除。
                       </p>
                     )}
-                    {(state?.state === "running" || state?.state === "done") &&
-                      changes.some((c) => selected.has(c.id)) && (
-                        <p role="status" className="optimization-result">
-                          {state.state === "running" ? "正在应用…" : "已应用"}
-                        </p>
-                      )}
+                    <div role="status" className="optimization-result">
+                      {sent && (state?.state === "running" ? "正在应用…" :
+                        skipped ? "已跳过：站点限流" : applied ? "已应用" : "")}
+                    </div>
                   </section>
                 );
               })}
@@ -773,11 +769,22 @@ export function ChannelOptimization({
                 )}
               </button>
             </footer>
-            {finished && (
-              <p className="optimization-help">
-                需要重试时，请关闭弹窗、刷新渠道管理后重新分析，避免重复提交已应用的变更。
-              </p>
-            )}
+            <div className="optimization-receipt" aria-label="应用回执" role="region" tabIndex={finished ? 0 : undefined}>
+              {error && <p className="error-banner" role="alert">{error}</p>}
+              {Object.entries(progress).map(([source, entry]) => {
+                const name = groups.find(items => items[0].binding.source === source)?.[0].binding.sourceName || source;
+                if (entry.state === "partial") return <p role="status" key={source}>
+                  {name}：已跳过 {entry.skipped?.length} 个受限流的渠道，请查看各渠道的结果。
+                </p>;
+                if (entry.state !== "error" && entry.state !== "rejected") return null;
+                return <p className="error-banner" role="alert" key={source}>
+                  {name}{entry.state === "rejected" ? "：本批次未提交路由变更。" : "：本批次优化未确认。"}
+                  {entry.message}{" "}
+                  {entry.state === "error" && "此提示不代表每个渠道都未通过检测。请刷新核对实际结果。"}
+                </p>;
+              })}
+              {finished && <p>需要重试时，请关闭弹窗、刷新渠道管理后重新分析，避免重复提交已应用的变更。</p>}
+            </div>
           </Dialog.Content>
         </Dialog.Portal>
       )}

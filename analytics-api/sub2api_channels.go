@@ -659,7 +659,7 @@ func (s *Service) subManageChannel(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "来源尚不支持按地址自动识别引擎，请更新 uni-api", 400)
 			return
 		}
-		snapshot, status, e = s.importSnapshot(r.Context(), src, stateMap, in.Revision)
+		snapshot, status, e = s.readImportSnapshot(r.Context(), src, stateMap, in.Revision, true)
 		if e == nil {
 			var document map[string]any
 			document, status, e = s.importProviderDocument(r.Context(), src, snapshot, provider, in.Revision)
@@ -690,7 +690,7 @@ func (s *Service) subManageChannel(w http.ResponseWriter, r *http.Request) {
 							if src.ConfigKey != "" {
 								admin.Key = src.ConfigKey
 							}
-							applied, status, e = subGateway(r.Context(), admin, "POST", "/v1/channel-controls/restore", map[string]any{"revision": in.Revision, "snapshot": snapshot})
+							applied, status, e = subGateway(r.Context(), admin, "POST", "/v1/channel-controls/restore?keep_new_models_private=true", map[string]any{"revision": in.Revision, "snapshot": snapshot})
 						}
 						break
 					}

@@ -70,6 +70,50 @@ try {
   await command('Network.enable');
   await command('Page.navigate',{url:origin+'/_audit/session'});
   await until(()=>run(`document.cookie.includes('visual_audit_local=1')`),'fixture session');
+  if (process.argv.includes('--optimization-only')) {
+    for (const width of [1280,375,320]) for (const mode of ['success','long','partial','uncertain']) {
+      await command('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false});
+      await command('Network.setCookie',{name:'visual_audit_mode',value:mode,url:origin});
+      await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-optimization-${width}-${mode}`,url:origin});
+      await command('Page.navigate',{url:origin+'/?optimization-layout='+width+'-'+mode+'#view=sub2api'});
+      const optimizationBounds = () => run(`(() => {
+        const box = e => ['x','y','width','height'].map(k=>Math.round(e.getBoundingClientRect()[k]*10)/10);
+        const toolbar = document.querySelector('.management-toolbar'), row = document.querySelector('.sub-table tbody tr');
+        const root = document.documentElement, dialog = document.querySelector('.channel-optimization-dialog');
+        return toolbar && row && {toolbar:box(toolbar),row:box(row),scroll:window.scrollY,
+          overflow:root.scrollWidth-root.clientWidth, panels:[...document.querySelectorAll('.channel-optimization-dialog,.channel-optimization-body,.optimization-receipt')].map(e=>e.scrollWidth-e.clientWidth),
+          footer:dialog ? box(dialog.querySelector('footer')) : null,
+          binding:dialog?.querySelector('.optimization-binding') && box(dialog.querySelector('.optimization-binding'))};
+      })()`);
+      const before = await until(optimizationBounds,'management fixture row');
+      if (width < 1100) await run(`document.querySelector('.secondary-actions').open = true`);
+      await click('.management-toolbar button','优化渠道模型');
+      await until(()=>run(`[...document.querySelectorAll('.optimization-events label')].some(label => {
+        if (!label.textContent.includes('首次接入新渠道')) return false;
+        label.querySelector('input').click(); return true;
+      })`),'enable first imports');
+      const selector = '.optimization-destination select';
+      await until(()=>run(`document.querySelector('${selector}')?.options.length > 1`),'destinations');
+      const value = await run(`document.querySelector('${selector}').options[1].value`);
+      await change(selector,value);
+      await click('.optimization-selection input','选择全部优化变更');
+      const preview = await optimizationBounds();
+      await click('.channel-optimization-dialog button','一键应用优化');
+      same(before,await optimizationBounds(),`${width}/optimization/${mode} pending`);
+      const outcome = mode==='success' ? '已应用' : mode==='partial' ? '已跳过：站点限流' : '本批次优化未确认';
+      await until(()=>run(`document.querySelector('.channel-optimization-dialog')?.textContent.includes(${JSON.stringify(outcome)}) && [...document.querySelectorAll('.channel-optimization-dialog footer button')].some(el=>el.textContent.trim()==='完成')`),outcome);
+      const settled = await optimizationBounds();
+      same(before,settled,`${width}/optimization/${mode} finish`);
+      assert.deepEqual(settled.footer,preview.footer,'optimization footer moved');
+      assert.deepEqual(settled.binding,preview.binding,'optimization result moved the row');
+      if (mode==='long') {
+        const wraps = await run(`(() => {const receipt=document.querySelector('.optimization-receipt'); return receipt.scrollHeight>receipt.clientHeight && receipt.scrollWidth===receipt.clientWidth})()`);
+        assert.ok(wraps,'long error must wrap and scroll inside the receipt');
+      }
+      await click('.channel-optimization-dialog footer button','完成');
+      console.log(`PASS ${width}px channel optimization ${mode}`);
+    }
+  } else {
   const keyEditorOnly = process.argv.includes('--key-editor-only');
   if (!keyEditorOnly) for (const width of [1280,375,320]) for (const mode of ['success','long','partial','uncertain']) {
     await command('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false});
@@ -405,6 +449,7 @@ try {
       }
       console.log(`PASS ${width}px ${mode}`);
     }
+  }
   }
 } finally {
   socket?.close();

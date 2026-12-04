@@ -105,6 +105,8 @@ func subGateway(ctx context.Context, src controlSource, method, path string, bod
 				return nil, 400, errors.New("来源拒绝配置快照，可能已达到路由规则或临时渠道数量上限；未提交本来源修改，请核对配置容量")
 			case "Retained rule references an unavailable channel":
 				return nil, 400, errors.New("来源路由引用的渠道或模型已变化；未提交本来源修改，请重新核对")
+			case "Group contains an invalid or unavailable channel or model":
+				return nil, 400, errors.New("路由分组仍引用无效渠道或模型；配置未更改，请核对分组成员")
 			case "Model protocol requires a standard HTTP API-key provider and base path":
 				return nil, 400, errors.New("此渠道不支持所选上游端点。请选择一个可用端点，或沿用渠道默认端点。配置未更改")
 			case "Invalid Gemini upstream model path":
@@ -686,6 +688,10 @@ func (s *Service) subImportCompactionChannel(ctx context.Context, src controlSou
 }
 
 func (s *Service) importSnapshot(ctx context.Context, src controlSource, state map[string]any, revision string) (retainedSnapshot, int, error) {
+	return s.readImportSnapshot(ctx, src, state, revision, false)
+}
+
+func (s *Service) readImportSnapshot(ctx context.Context, src controlSource, state map[string]any, revision string, includeRouting bool) (retainedSnapshot, int, error) {
 	if state["temporary_channel_restore"] != true || state["channel_settings"] != true {
 		return retainedSnapshot{}, 400, errors.New("来源尚不支持带请求规则的渠道添加，请更新 uni-api")
 	}
@@ -707,6 +713,16 @@ func (s *Service) importSnapshot(ctx context.Context, src controlSource, state m
 		return retainedSnapshot{}, 502, errors.New("来源配置快照无效")
 	}
 	snapshot.Rules = append([]retainedRule{}, live.Rules...)
+	if includeRouting && live.RoutingDigest != "" {
+		routing := exported["routing"]
+		if routing == nil || tokenHash(canonicalSettings(routing)) != live.RoutingDigest {
+			return retainedSnapshot{}, 409, errors.New("路由分组版本已变化，请刷新后重试")
+		}
+		snapshot.Routing, err = json.Marshal(routing)
+		if err != nil {
+			return retainedSnapshot{}, 502, errors.New("来源路由分组数据无效")
+		}
+	}
 	// Legacy temporary channels without advanced settings are intentionally
 	// absent from the gateway's definition export. Reuse only a retained snapshot
 	// proven to describe this exact live revision and source credential.

@@ -14,6 +14,11 @@ import (
 )
 
 func TestOptimizationFirstImportWritesOneRestoreAndAppendsRoutes(t *testing.T) {
+	t.Run("all", func(t *testing.T) { testOptimizationFirstImport(t, false) })
+	t.Run("site_rate_limit", func(t *testing.T) { testOptimizationFirstImport(t, true) })
+}
+
+func testOptimizationFirstImport(t *testing.T, rateLimited bool) {
 	s := managementHydrationFixture(t)
 	s.control.controlLocks = s.control.db
 	ctx := context.Background()
@@ -59,6 +64,10 @@ func TestOptimizationFirstImportWritesOneRestoreAndAppendsRoutes(t *testing.T) {
 			var item subRemoteKey
 			if err := json.NewDecoder(r.Body).Decode(&item); err != nil || keys[item.GroupID].ID != 0 {
 				t.Error("duplicate or invalid credential provisioning", err)
+			}
+			if rateLimited && item.GroupID == first {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
 			}
 			created++
 			item.ID, item.Key, item.Status = int64(100+created), "business-secret", "active"
@@ -199,6 +208,21 @@ func TestOptimizationFirstImportWritesOneRestoreAndAppendsRoutes(t *testing.T) {
 	assertRejected("fixture · G2 的 " + existing.Model + " 检测已变化")
 	exec(`UPDATE console_sub_usage SET result='{"input_price":2,"output_price":3,"input_tokens":100,"output_tokens":100}' WHERE id='first-import-price'`)
 	w := apply()
+	if rateLimited {
+		two := subProviderName("a", second, caller)
+		var receipt struct {
+			Applied int                         `json:"first_imports"`
+			Skipped []skippedOptimizationImport `json:"skipped_first_imports"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &receipt); err != nil || w.Code != 200 || receipt.Applied != 1 ||
+			!reflect.DeepEqual(receipt.Skipped, []skippedOptimizationImport{{"a", first, "rate_limited"}}) ||
+			created != 1 || restores != 1 || len(live.Channels) != 1 || live.Channels[0].Provider != two ||
+			!reflect.DeepEqual(live.Rules[0].Order, []string{"native", two}) ||
+			!reflect.DeepEqual(live.Rules[0].Disabled, []string{"native"}) {
+			t.Fatalf("rate limit blocked healthy import or changed existing routes: %d %s; credentials=%d restores=%d channels=%d", w.Code, w.Body.String(), created, restores, len(live.Channels))
+		}
+		return
+	}
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"first_imports":2`) || created != 2 || restores != 1 || len(live.Channels) != 3 {
 		t.Fatalf("first import failed: %d %s credentials=%d restores=%d channels=%d", w.Code, w.Body.String(), created, restores, len(live.Channels))
 	}

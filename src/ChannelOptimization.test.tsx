@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ChannelOptimization } from "./ChannelOptimization";
@@ -11,6 +11,12 @@ import {
   modelCheck,
   protocolSwitchFixture,
 } from "./channelOptimization.test-data";
+
+function mockOptimizationWrites(write: (url: string, init?: RequestInit) => unknown) {
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+    url.endsWith("/route-groups") ? Promise.resolve(Response.json({ groups: [], keys: [] })) : write(url, init),
+  );
+}
 
 it("explains an existing route with a different upstream without offering changes based on site probes", async () => {
   const snapshot = optimizationFixture();
@@ -30,7 +36,7 @@ it("explains an existing route with a different upstream without offering change
   expect(dialog.getByRole("button", { name: "一键应用优化" })).toBeDisabled();
 });
 
-it.each(["success", "failure", "rejected", "partial"])(
+it.each(["success", "failure", "rejected", "incomplete", "rate-limited"])(
   "applies first imports to the reviewed Key and handles a %s receipt",
   async (outcome) => {
     const initial = optimizationFixture();
@@ -39,7 +45,7 @@ it.each(["success", "failure", "rejected", "partial"])(
       include ? expanded : initial,
     );
     const longError = "首次接入被拒绝 " + "长错误".repeat(90);
-    const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+    const write = vi.fn(async (_url: string, _init?: RequestInit) =>
       outcome === "failure"
         ? new Response(longError, { status: 409 })
         : outcome === "rejected"
@@ -47,13 +53,22 @@ it.each(["success", "failure", "rejected", "partial"])(
           : Response.json({
             revision: "r2",
             first_imports: outcome === "success" ? 2 : 1,
+            ...(outcome === "rate-limited" && { skipped_first_imports: [
+              { account_id: "a", group_id: 2, reason: "rate_limited" },
+            ] }),
           }),
     );
-    vi.stubGlobal("fetch", fetch);
+    const directory = { groups: [], keys: [
+      { id: "key", name: "0-0" }, { id: "other", name: "gemini2b" },
+    ] };
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) =>
+      url.endsWith("/route-groups") ? Response.json(directory) : write(url, init),
+    ));
     try {
       const user = userEvent.setup();
+      const queryClient = new QueryClient();
       render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={queryClient}>
           <div data-testid="toolbar">
             <ChannelOptimization snapshot={snapshot} />
           </div>
@@ -81,14 +96,14 @@ it.each(["success", "failure", "rejected", "partial"])(
       ).not.toBeInTheDocument();
       await user.selectOptions(
         key,
-        dialog.getByRole("option", { name: /Key 1/ }),
+        await dialog.findByRole("option", { name: /0-0/ }),
       );
       await user.click(
         dialog.getByRole("checkbox", { name: /首次接入 gemini.*Gemini NX/ }),
       );
       await user.selectOptions(
         key,
-        dialog.getByRole("option", { name: /Key 2/ }),
+        dialog.getByRole("option", { name: /gemini2b/ }),
       );
       expect(
         dialog.getByRole("button", { name: "一键应用优化" }),
@@ -100,15 +115,26 @@ it.each(["success", "failure", "rejected", "partial"])(
       await user.click(
         dialog.getByRole("checkbox", { name: "选择全部优化变更" }),
       );
-      expect(fetch).not.toHaveBeenCalled();
+      act(() => {
+        queryClient.setQueryData(["route-groups", "s"], { ...directory, keys: [
+          directory.keys[0], { id: "other", name: "gemini2b 已重命名" },
+        ] });
+      });
+      expect(key).toHaveValue(JSON.stringify(["s", "other"]));
+      expect(await dialog.findByRole("option", { name: /gemini2b 已重命名/ })).toBeVisible();
+      expect(dialog.getByRole("checkbox", { name: /选择 Fugue gemini2b 已重命名 .*Gemini NX 的优化变更/ })).toBeChecked();
+      expect(write).not.toHaveBeenCalled();
       await user.click(dialog.getByRole("button", { name: "一键应用优化" }));
       if (outcome === "success") {
         await waitFor(() =>
           expect(dialog.getAllByText("已应用")).toHaveLength(3),
         );
+      } else if (outcome === "rate-limited") {
+        expect(await dialog.findByText("已跳过：站点限流")).toBeVisible();
+        expect(dialog.getAllByText("已应用")).toHaveLength(2);
       } else {
         const alert = await dialog.findByRole("alert");
-        expect(alert).toHaveTextContent(outcome === "partial" ? "首次接入未收到完整回执" : longError);
+        expect(alert).toHaveTextContent(outcome === "incomplete" ? "首次接入未收到完整回执" : longError);
         expect(alert).toHaveTextContent(outcome === "rejected" ? "本批次未提交路由变更" : "本批次优化未确认");
         expect(dialog.queryByText("已应用", { exact: true })).not.toBeInTheDocument();
       }
@@ -117,7 +143,7 @@ it.each(["success", "failure", "rejected", "partial"])(
       expect(
         dialog.getByRole("button", { name: "一键应用优化" }),
       ).toBeDisabled();
-      expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({
+      expect(JSON.parse(String(write.mock.calls[0][1]?.body))).toMatchObject({
         revision: "r1",
         part: "optimize_import",
         first_import_key: "other",
@@ -141,7 +167,7 @@ it.each(["success", "failure", "rejected", "partial"])(
           },
         ],
       });
-      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(write).toHaveBeenCalledTimes(1);
       expect(snapshot.mock.calls).toEqual([[], [true]]);
       await user.click(dialog.getByRole("button", { name: "完成" }));
       await user.click(screen.getByRole("button", { name: "优化渠道模型" }));
@@ -185,7 +211,7 @@ it("shows the two protocols and applies only the selected existing model's switc
   const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
     Response.json({ revision: "r2", protocol_moves: 1 }),
   );
-  vi.stubGlobal("fetch", fetch);
+  mockOptimizationWrites(fetch);
   try {
     const user = userEvent.setup();
     render(
@@ -223,7 +249,7 @@ it("lets kedaya be selected from the original card and applies only to its exist
   const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
     Response.json({ revision: "r2" }),
   );
-  vi.stubGlobal("fetch", fetch);
+  mockOptimizationWrites(fetch);
   try {
     const user = userEvent.setup();
     render(
@@ -342,7 +368,7 @@ it("offers all four speed-tier events and applies only chosen changes in the sha
   const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
     Response.json({ revision: "r2", tier_changes: 1 }),
   );
-  vi.stubGlobal("fetch", fetch);
+  mockOptimizationWrites(fetch);
   try {
     const user = userEvent.setup();
     render(
@@ -411,7 +437,7 @@ it("previews a selectable new protocol on an automatic site import and submits t
   const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
     Response.json({ revision: "r2" }),
   );
-  vi.stubGlobal("fetch", fetch);
+  mockOptimizationWrites(fetch);
   try {
     const user = userEvent.setup();
     render(
@@ -455,7 +481,7 @@ it("shows legacy retirement and couples a model addition to its selected protoco
   const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
     Response.json({ revision: "r2" }),
   );
-  vi.stubGlobal("fetch", fetch);
+  mockOptimizationWrites(fetch);
   const user = userEvent.setup();
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -501,7 +527,7 @@ it("shows current and detected protocols per channel and all-selection excludes 
     engine: "claude",
   });
   const fetch = vi.fn(async () => Response.json({ revision: "r2" }));
-  vi.stubGlobal("fetch", fetch);
+  mockOptimizationWrites(fetch);
   const user = userEvent.setup();
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -545,7 +571,7 @@ it("previews without writes and applies only explicitly checked changes", async 
   const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
     Response.json({ revision: "r2" }),
   );
-  vi.stubGlobal("fetch", fetch);
+  mockOptimizationWrites(fetch);
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -588,7 +614,7 @@ it("previews without writes and applies only explicitly checked changes", async 
 it("supports event selection and cancel; freezes the preview scope while open", async () => {
   const snapshot = optimizationFixture();
   const fetch = vi.fn();
-  vi.stubGlobal("fetch", fetch);
+  mockOptimizationWrites(fetch);
   const user = userEvent.setup();
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -616,7 +642,7 @@ it.each([["vendor/actual-model"], [undefined]])(
     check.result!.availability.response_model = returnedModel;
     snapshot.accounts[0].targets[0].models = [check];
     const fetch = vi.fn();
-    vi.stubGlobal("fetch", fetch);
+    mockOptimizationWrites(fetch);
     const user = userEvent.setup();
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -653,7 +679,7 @@ it("reports a rejected atomic source batch once without accusing every selected 
         { status: 400 },
       ),
   );
-  vi.stubGlobal("fetch", fetch);
+  mockOptimizationWrites(fetch);
   const user = userEvent.setup();
   render(
     <QueryClientProvider client={new QueryClient()}>

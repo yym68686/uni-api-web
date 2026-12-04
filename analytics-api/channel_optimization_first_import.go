@@ -19,6 +19,12 @@ type optimizationFirstImport struct {
 	Models  map[string]string `json:"models"` // Model to detected protocol.
 }
 
+type skippedOptimizationImport struct {
+	Account string `json:"account_id"`
+	Group   int64  `json:"group_id"`
+	Reason  string `json:"reason"`
+}
+
 func (in *channelBatchInput) validateFirstImports(source string) error {
 	var err error
 	in.FirstImportKey, err = subRawKey(source, in.FirstImportKey)
@@ -44,7 +50,7 @@ func (in *channelBatchInput) validateFirstImports(source string) error {
 // Account leases serialize first imports across sources, regular site imports,
 // credential refresh and model detection. Acquire all leases before checking
 // live bindings so a second import cannot slip between the check and restore.
-func (s *Service) prepareOptimizationFirstImports(ctx context.Context, src controlSource, owner string, in channelBatchInput, snapshot retainedSnapshot) ([]retainedChannel, func(), error) {
+func (s *Service) prepareOptimizationFirstImports(ctx context.Context, src controlSource, owner string, in channelBatchInput, snapshot retainedSnapshot) ([]retainedChannel, []skippedOptimizationImport, func(), error) {
 	accounts := map[string]siteRoutingAccount{}
 	release := func() {
 		var group errgroup.Group
@@ -62,12 +68,12 @@ func (s *Service) prepareOptimizationFirstImports(ctx context.Context, src contr
 	for _, id := range slices.Compact(accountIDs) {
 		account, err := s.claimSiteRoutingAccount(ctx, owner, id, 125*time.Second)
 		if err != nil {
-			return nil, release, errors.New("首次接入的站点账号不可读取或正在执行任务，请重新预览")
+			return nil, nil, release, errors.New("首次接入的站点账号不可读取或正在执行任务，请重新预览")
 		}
 		accounts[id] = account
 	}
 	if err := s.validateOptimizationFirstImports(ctx, src, owner, in, accounts); err != nil {
-		return nil, release, err
+		return nil, nil, release, err
 	}
 	usedProviders := map[string]bool{}
 	for _, channel := range snapshot.Channels {
@@ -76,7 +82,7 @@ func (s *Service) prepareOptimizationFirstImports(ctx context.Context, src contr
 	for _, item := range in.FirstImports {
 		for _, name := range subProviderNames(item.Account, item.Group, in.FirstImportKey) {
 			if usedProviders[name] {
-				return nil, release, errors.New("首次接入的渠道标识已存在，请重新预览")
+				return nil, nil, release, errors.New("首次接入的渠道标识已存在，请重新预览")
 			}
 		}
 	}
@@ -87,6 +93,7 @@ func (s *Service) prepareOptimizationFirstImports(ctx context.Context, src contr
 		indices[item.Account] = append(indices[item.Account], i)
 	}
 	parts := make([][]retainedChannel, len(in.FirstImports))
+	rateLimited := make([]bool, len(in.FirstImports))
 	group, child := errgroup.WithContext(ctx)
 	group.SetLimit(4)
 	for id, indexes := range indices {
@@ -99,6 +106,12 @@ func (s *Service) prepareOptimizationFirstImports(ctx context.Context, src contr
 					return fmt.Errorf("%s · 分组 %d 已不可用，请重新预览", account.name, item.Group)
 				}
 				key, _, err := s.prepareSiteRoutingKey(child, src, account, item.Group, g)
+				// A typed site 429 is local to credential preparation. The site
+				// client still owns cooldowns; never retry this group in the batch.
+				if subPlanRateLimit(err) {
+					rateLimited[i] = true
+					continue
+				}
 				if err != nil {
 					return fmt.Errorf("%s · 分组 %d：%w", account.name, item.Group, err)
 				}
@@ -118,19 +131,24 @@ func (s *Service) prepareOptimizationFirstImports(ctx context.Context, src contr
 		})
 	}
 	if err := group.Wait(); err != nil {
-		return nil, release, err
+		return nil, nil, release, err
 	}
 	channels := []retainedChannel{}
-	for _, batch := range parts {
+	skipped := []skippedOptimizationImport{}
+	for i, batch := range parts {
+		if rateLimited[i] {
+			item := in.FirstImports[i]
+			skipped = append(skipped, skippedOptimizationImport{item.Account, item.Group, "rate_limited"})
+		}
 		channels = append(channels, batch...)
 	}
 	for _, a := range accounts {
 		var job string
 		if err := s.control.db.QueryRowContext(ctx, `SELECT job_id FROM console_sub_accounts WHERE id=$1 AND owner=$2`, a.id, owner).Scan(&job); err != nil || job != a.job {
-			return nil, release, errors.New("首次接入已停止，请重新预览")
+			return nil, nil, release, errors.New("首次接入已停止，请重新预览")
 		}
 	}
-	return channels, release, nil
+	return channels, skipped, release, nil
 }
 
 func (s *Service) validateOptimizationFirstImports(ctx context.Context, src controlSource, owner string, in channelBatchInput, accounts map[string]siteRoutingAccount) error {
