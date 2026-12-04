@@ -47,6 +47,9 @@ import {
   ModelPositions,
   selectedModelPositions,
   modelPositionLimit,
+  positionChannels,
+  providerModelPositions,
+  type ModelRouteOrders,
 } from "./ModelPositions";
 
 type AccessRead = {
@@ -172,7 +175,7 @@ export function ChannelRoutes({
                       )}
                     </div>
                   </div>
-                  <RouteModelTable rows={models} />
+                  <RouteModelTable rows={models} orders={query.data?.route_orders?.[key]} orderUnavailable={query.data?.route_orders_unavailable} />
                 </article>
               );
             })}
@@ -188,8 +191,11 @@ export function ChannelRoutes({
 export function RouteModelTable({
   rows,
   showChannel = false,
+  orders,
+  orderUnavailable,
 }: {
   rows: {
+    provider: string;
     model: string;
     upstream_model?: string;
     upstream_protocol?: string;
@@ -197,7 +203,17 @@ export function RouteModelTable({
     channel?: string;
   }[];
   showChannel?: boolean;
+  orders?: ModelRouteOrders;
+  orderUnavailable?: boolean;
 }) {
+  function positionLabel(row: typeof rows[number]) {
+    if (orderUnavailable) return "无法核对";
+    if (orders && Object.hasOwn(orders, row.model)) {
+      const rank = orders[row.model].indexOf(row.provider) + 1;
+      return rank ? `第 ${rank} 位` : "未接入当前分组";
+    }
+    return row.position ? `第 ${row.position} 位` : "默认顺序";
+  }
   const showProtocol = rows.some(row => row.upstream_protocol);
   return (
     <div className="route-model-table">
@@ -217,7 +233,7 @@ export function RouteModelTable({
               {showChannel && <td>{row.channel}</td>}
               <td>{row.upstream_model || row.model}</td>
               <td>{row.model}</td>
-              <td>{row.position ? `第 ${row.position} 位` : "默认顺序"}</td>
+              <td>{positionLabel(row)}</td>
               {showProtocol && <td>{configuredChannelProtocols.find(option => option.protocol === row.upstream_protocol)?.endpoint || "渠道默认"}</td>}
             </tr>
           ))}
@@ -359,6 +375,7 @@ export function ConfiguredChannelDialog({
       const result = await controlRequest<{
         revision: string;
         model_upstream_protocols?: boolean;
+        route_orders?: ModelRouteOrders;
         keys: KeyInfo[];
         channels: {
           provider: string;
@@ -404,12 +421,8 @@ export function ConfiguredChannelDialog({
   const staleDraft = !!draftRevision && !!options.data && draftRevision !== options.data.revision;
   const invalidModels=unavailableModelChanges(desiredModels,savedModels,upstream=>allChecks.some(c=>(item.model_mappings?.[c.model]||c.model)===upstream&&canSelectModel(c.model)));
   const routePending = !!catalog && (!adding || !key || !options.data || options.isFetching || !!options.error || (!!editingProvider && initializedEdit.current !== `${item.source_id}:${key}:${editingProvider}`));
-  const currentPositions: Record<string, number> = Object.create(null);
-  const positionCounts: Record<string, number> = Object.create(null);
-  for (const row of options.data?.channels || []) {
-    positionCounts[row.model] = (positionCounts[row.model] || 0) + 1;
-    if (row.provider === editingProvider) currentPositions[row.model] = positionCounts[row.model];
-  }
+  const positionRows = positionChannels(options.data?.channels || [], options.data?.route_orders);
+  const currentPositions = providerModelPositions(positionRows, editingProvider);
   useEffect(() => {
     if (
       !editingProvider ||
@@ -434,22 +447,13 @@ export function ConfiguredChannelDialog({
   }, [editingProvider, options.data, options.isFetching, options.isError, item, key, inventory.isPending, catalog]);
   const positions = mapping.models.length
     ? Math.min(
-        ...mapping.models.map(
-          (model) =>
-            new Set(
-              (options.data?.channels || [])
-                .filter(
-                  (c) => c.model === model && c.provider !== editingProvider,
-                )
-                .map((c) => c.provider),
-            ).size + 1,
-        ),
+        ...mapping.models.map(model => modelPositionLimit(model, positionRows, editingProvider)),
       )
     : 1;
   const canSaveModels = !catalog || Object.keys(protocolChoices).length > 0 ||
     Object.keys(savedModels).length !== Object.keys(desiredModels).length ||
     Object.entries(desiredModels).some(([name, up]) => savedModels[name] !== up) ||
-    Object.keys(savedModels).some(name => (activePositions[name] ?? Math.min(position, positions)) !== currentPositions[name]);
+    Object.keys(savedModels).some(name => currentPositions[name] != null && (activePositions[name] ?? Math.min(position, positions)) !== currentPositions[name]);
   function batchDraft(part:BatchPart):BatchDraft {
     const resolve=(m:string)=>item.model_mappings?.[m]||m;
     const originals=Object.fromEntries(selected.map(m=>[m,resolve(m)]));
@@ -475,7 +479,7 @@ export function ConfiguredChannelDialog({
       !keyDirectory?.data?.keys.some(k => k.key_id === key) ||
       !options.data?.keys.some(k => k.key_id === key) ||
       !mapping.models.length ||
-      mapping.models.some(m => (activePositions[m] ?? Math.min(position, positions)) > modelPositionLimit(m, options.data?.channels || [], editingProvider)) ||
+      mapping.models.some(m => (activePositions[m] ?? Math.min(position, positions)) > modelPositionLimit(m, positionRows, editingProvider)) ||
       !options.data
     );
   async function save() {
@@ -502,6 +506,7 @@ export function ConfiguredChannelDialog({
           "control-catalog",
           "sub2api-imports",
           "channel-controls",
+          "route-groups",
           "configured-import-options",
         ].map((name) => client.invalidateQueries({ queryKey: [name] })),
       );
@@ -625,7 +630,7 @@ export function ConfiguredChannelDialog({
           setAliases(aliases.map((alias,i) => i === entry.aliasIndex ? { ...alias, public: name } : alias));
         }
         const prior = activePositions[entry.name.trim()];
-        if (prior != null) setModelPositions(old => ({ ...old, [name.trim()]: Math.min(prior, modelPositionLimit(name.trim(), options.data?.channels || [], editingProvider)) }));
+        if (prior != null) setModelPositions(old => ({ ...old, [name.trim()]: Math.min(prior, modelPositionLimit(name.trim(), positionRows, editingProvider)) }));
       }}
       onAlias={upstream => setAliases([...aliases, { upstream, public: "" }])}
       onRemoveAlias={(up, index) => {
@@ -637,7 +642,7 @@ export function ConfiguredChannelDialog({
       onProbe={model => void probeModel(model)}
       position={name => {
         if (!name.trim()) return "—";
-        const limit = modelPositionLimit(name.trim(), options.data?.channels || [], editingProvider);
+        const limit = modelPositionLimit(name.trim(), positionRows, editingProvider);
         return <select aria-label={`${name} 路由位置`} disabled={controlDisabled || !perModel}
           value={activePositions[name.trim()] ?? Math.min(position, positions)}
           onChange={event => setModelPositions(old => ({...old, [name.trim()]: Number(event.target.value)}))}>
@@ -1012,7 +1017,7 @@ export function ConfiguredChannelDialog({
                 {mapping.models.length > 0 && <ModelPositions
                   actions={batchButton("positions","路由位置")}
                   models={mapping.models}
-                  channels={options.data?.channels || []}
+                  channels={positionRows}
                   provider={editingProvider}
                   positions={activePositions}
                   defaultPosition={Math.min(position, positions)}

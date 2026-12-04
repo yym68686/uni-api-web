@@ -110,7 +110,7 @@ export function useRouteGroupOrder(selection: Selection | undefined, editable: b
       }
       await cache.cancelQueries({queryKey:options.queryKey});
       cache.setQueryData(options.queryKey, result);
-      for (const key of ["channel-management","channel-routes","catalog","model-channels"]) {
+      for (const key of ["channel-management","channel-routes","catalog","model-channels","sub-import-options","configured-import-options"]) {
         void cache.invalidateQueries({queryKey:[key]});
       }
       setFeedback(null);

@@ -3,6 +3,25 @@ export interface PositionChannel {
   provider: string;
   model: string;
 }
+export type ModelRouteOrders = Record<string, string[]>;
+export function positionChannels(channels: PositionChannel[], assigned?: ModelRouteOrders | null): PositionChannel[] {
+  if (!assigned) return channels;
+  return [
+    ...channels.filter(row => !Object.hasOwn(assigned, row.model)),
+    ...Object.entries(assigned).flatMap(([model, providers]) => providers.map(provider => ({ model, provider }))),
+  ];
+}
+export function providerModelPositions(channels: PositionChannel[], provider: string) {
+  const positions: Record<string, number> = Object.create(null);
+  const seen = new Map<string, Set<string>>();
+  for (const row of channels) {
+    const peers = seen.get(row.model) ?? new Set<string>();
+    peers.add(row.provider);
+    seen.set(row.model, peers);
+    if (row.provider === provider && !Object.hasOwn(positions, row.model)) positions[row.model] = peers.size;
+  }
+  return positions;
+}
 export function modelPositionLimit(
   model: string,
   channels: PositionChannel[],

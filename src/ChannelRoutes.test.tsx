@@ -2,12 +2,32 @@ import { afterEach, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ConfiguredChannelDialog } from "./ChannelRoutes";
+import { ConfiguredChannelDialog, RouteModelTable } from "./ChannelRoutes";
+import { scopedGroupChannels } from "./routeGroupData";
+import type { Channel } from "./types";
 import type { ManagedChannel } from "./channelManagement";
 import type { ConfiguredChannelAddDraft, SubmitChannelAdd } from "./channelAdd";
 
 afterEach(() => vi.unstubAllGlobals());
 const passedModels=(source_id:string,provider:string,models:string[])=>models.map(model=>({source_id,provider,kind:"model",model,fingerprint:"",state:"done",message:"",history:{},result:{model,checked_at:1,availability:{status:"success"}}}));
+
+it("uses the assigned group order in both views and never labels a non-member first", () => {
+ const model = "gemini-4-neon";
+ const group = {id:"assigned", name:model, model, channels:["sub102522", "apichatgpt-1"], disabled:[]};
+ const rows = [{provider:"apichatgpt-1",model,position:1,channel:"当前渠道"},{provider:"other",model,position:1,channel:"未接入渠道"}];
+ const observation = (channels: string[]) => scopedGroupChannels(["apichatgpt-1","sub102522","other"].map(provider => ({source_id:"fugue",provider,model} as Channel)), "fugue", {...group,channels});
+ const {rerender} = render(<RouteModelTable rows={rows} showChannel orders={{[model]:group.channels}}/>);
+ const currentRow = () => within(screen.getByRole("row", {name:/当前渠道/}));
+ expect(currentRow().getByText("第 2 位")).toBeVisible();
+ expect(within(screen.getByRole("row",{name:/未接入渠道/})).getByText("未接入当前分组")).toBeVisible();
+ expect(observation(group.channels)[0].provider).toBe("sub102522");
+ const channels = [...group.channels].reverse();
+ rerender(<RouteModelTable rows={rows} showChannel orders={{[model]:channels}}/>);
+ expect(currentRow().getByText("第 1 位")).toBeVisible();
+ expect(observation(channels)[0].provider).toBe("apichatgpt-1");
+ rerender(<RouteModelTable rows={rows} showChannel orderUnavailable/>);
+ expect(currentRow().getByText("无法核对")).toBeVisible();
+});
 
 it("annotates degraded Astra in the native editor without disabling selection and removes the badge after a passing retest", async()=>{
  const models=["gpt-6-astra","gpt-6-sol"];

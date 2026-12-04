@@ -3,6 +3,7 @@ import { controlRequest } from "./api";
 import { channelReadRecovery } from "./channelReadRecovery";
 import { channelMembers } from "./channelManagement";
 import type { ManagedChannel } from "./channelManagement";
+import type { ModelRouteOrders } from "./ModelPositions";
 export interface ChannelRoute {
   engine_origin?: "legacy_default" | "user_override" | "unknown";
   engine?: string;
@@ -21,6 +22,8 @@ export interface Routes {
   data: ChannelRoute[];
   unavailable_keys: string[];
   revision?: string;
+  route_orders?: Record<string, ModelRouteOrders> | null;
+  route_orders_unavailable?: boolean;
   snapshot_consistent?: boolean;
   manageable?: boolean;
   batch_revisions?: boolean;

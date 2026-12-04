@@ -668,6 +668,7 @@ func (s *Service) subManageChannel(w http.ResponseWriter, r *http.Request) {
 				status = 409
 				for _, old := range snapshot.Channels {
 					if old.Provider == provider {
+						before := old.Models
 						var parts []protocolPartition
 						parts, e = partitionChannelModels(publicChannelModels(in.Models, in.ModelMappings), in.Protocols)
 						if e != nil {
@@ -684,13 +685,17 @@ func (s *Service) subManageChannel(w http.ResponseWriter, r *http.Request) {
 							if e != nil {
 								break
 							}
+							if e = publishManagedImports(&snapshot, channel.KeyID, addedModels(channel.Models, before)); e != nil {
+								status = 409
+								break
+							}
 						}
 						if e == nil {
 							admin := src
 							if src.ConfigKey != "" {
 								admin.Key = src.ConfigKey
 							}
-							applied, status, e = subGateway(r.Context(), admin, "POST", "/v1/channel-controls/restore?keep_new_models_private=true", map[string]any{"revision": in.Revision, "snapshot": snapshot})
+							applied, status, e = subGateway(r.Context(), admin, "POST", "/v1/channel-controls/restore", map[string]any{"revision": in.Revision, "snapshot": snapshot})
 						}
 						break
 					}

@@ -346,6 +346,7 @@ func (s *Service) channelRoutes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "渠道配置读取失败", 503)
 		return
 	}
+	orders, orderErr := routingOrderDirectory(ctx, src, state)
 	unavailable := []string{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -427,12 +428,30 @@ func (s *Service) channelRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 		return a.Position < b.Position
 	})
+	// Keep all internal model rows for editing, but never present an internal
+	// inventory slot as a serving position for an assigned model.
+	type routeScope struct{ key, model string }
+	ranks := map[routeScope]map[string]int{}
+	for key, models := range orders {
+		for model, providers := range models {
+			positions := make(map[string]int, len(providers))
+			for index, provider := range providers {
+				positions[provider] = index + 1
+			}
+			ranks[routeScope{key, model}] = positions
+		}
+	}
+	for i := range data {
+		if positions, assigned := ranks[routeScope{data[i].KeyID, data[i].Model}]; assigned {
+			data[i].Position = positions[data[i].Provider]
+		}
+	}
 	// A preview can reuse this full per-source catalog instead of fetching
 	// channel-options separately for every caller key. Fence the parallel reads
 	// with the same live revision; an inconsistent read is display-only.
 	endState, _, endErr := subGateway(ctx, src, "GET", "/v1/channel-controls", nil)
 	revision, _ := state["revision"].(string)
-	consistent := endErr == nil && revision != "" && endState["revision"] == revision
+	consistent := endErr == nil && orderErr == nil && revision != "" && endState["revision"] == revision
 	// Classification is optional display metadata. Unavailable evidence never
 	// invents a migration candidate or makes the existing route list disappear.
 	if consistent {
@@ -447,9 +466,10 @@ func (s *Service) channelRoutes(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"data": data, "unavailable_keys": unavailable,
-		"revision": revision, "snapshot_consistent": consistent,
-		"manageable":      state["temporary_channel_management"] == true,
-		"batch_revisions": true, "atomic_batch": true, "optimize_batch": true, "checked_at": time.Now().UnixMilli(),
+		"revision": revision, "snapshot_consistent": consistent, "route_orders": orders,
+		"route_orders_unavailable": orderErr != nil,
+		"manageable":               state["temporary_channel_management"] == true,
+		"batch_revisions":          true, "atomic_batch": true, "optimize_batch": true, "checked_at": time.Now().UnixMilli(),
 		"legacy_engine_migration": state["automatic_engine"] == true,
 	})
 }

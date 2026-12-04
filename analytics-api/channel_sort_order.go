@@ -236,6 +236,13 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "当前筛选没有可排序渠道", 400)
 			return
 		}
+		// Aggregate sorting only owns the inherited rules. An assigned
+		// model must be edited in its group, not via a second legacy order.
+		assigned, err := routingOrderDirectory(ctx, src, state)
+		if err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
 		key := ""
 		if in.Key != "" {
 			key, err = subRawKey(src.ID, in.Key)
@@ -270,7 +277,13 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, err.Error(), 503)
 				return
 			}
-			changes, err := channelSortOrders(rows, in.Models, k.ID, k.Position)
+			selections := make([]channelSortSelection, 0, len(in.Models))
+			for _, model := range in.Models {
+				if _, grouped := assigned[k.ID][model.Model]; !grouped {
+					selections = append(selections, model)
+				}
+			}
+			changes, err := channelSortOrders(rows, selections, k.ID, k.Position)
 			if err != nil {
 				http.Error(w, err.Error(), 400)
 				return
@@ -319,7 +332,16 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	catalogs := map[string][]batchCatalogRow{}
+	assigned, err := routingOrderDirectory(ctx, src, state)
+	if err != nil {
+		http.Error(w, err.Error(), 409)
+		return
+	}
 	for _, change := range receipt.Changes {
+		if _, grouped := assigned[change.Key][change.Model]; grouped {
+			http.Error(w, "模型已使用独立分组，请在该分组内调整顺序", 409)
+			return
+		}
 		rows, ok := catalogs[change.Key]
 		if !ok {
 			rows, err = s.sortCatalog(ctx, src, state, change.Key)

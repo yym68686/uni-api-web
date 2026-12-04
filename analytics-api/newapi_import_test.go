@@ -112,8 +112,8 @@ func TestNewAPIImportReportsTokenLimitThenAppliesExactlyOnce(t *testing.T) {
 			}
 			writeJSON(w, 200, map[string]any{"can_inspect_all": true, "data": []importKey{{ID: callerID, Position: 1}}})
 		case "/v1/channel-controls/restore":
-			if r.URL.Query().Get("keep_new_models_private") != "true" {
-				t.Error("import must keep models private by default")
+			if r.URL.Query().Has("keep_new_models_private") {
+				t.Error("import must expose newly added models to the selected Key by default")
 			}
 			applies++
 			json.NewDecoder(r.Body).Decode(&applied)

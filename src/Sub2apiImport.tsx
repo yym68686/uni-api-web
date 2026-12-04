@@ -52,6 +52,9 @@ import {
   ModelPositions,
   selectedModelPositions,
   modelPositionLimit,
+  positionChannels,
+  providerModelPositions,
+  type ModelRouteOrders,
 } from "./ModelPositions";
 import type { ManagedChannel } from "./channelManagement";
 import {
@@ -72,6 +75,7 @@ interface Options {
   revision: string;
   keys: KeyInfo[];
   channels: { provider: string; model: string }[];
+  route_orders?: ModelRouteOrders;
 }
 const siteLoginRequired = (message: string) =>
   /站点登录|站点会话|登录会话|重新登录|刷新凭据/.test(message);
@@ -503,28 +507,17 @@ function Sub2apiImportForm({
       return;
     const id = `${editing.provider}:${editing.revision}`;
     if (initializedPositions.current === id) return;
-    const counts: Record<string, number> = {},
-      current: Record<string, number> = { ...editing.positions };
-    for (const c of options.data.channels) {
-      counts[c.model] = (counts[c.model] || 0) + 1;
-      if (c.provider === editing.provider) current[c.model] = counts[c.model];
-    }
+    const current = { ...editing.positions };
+    for (const model of Object.keys(options.data.route_orders || {})) delete current[model];
+    Object.assign(current, providerModelPositions(positionChannels(options.data.channels, options.data.route_orders), editing.provider));
     setModelPositions(current);
     initializedPositions.current = id;
   }, [editing, options.data, options.isFetching]);
+  const positionRows = positionChannels(options.data?.channels || [], options.data?.route_orders);
+  const positionProvider = editing?.provider || options.data?.provider;
   const positions = models.length
     ? Math.min(
-        ...models.map(
-          (model) =>
-            new Set(
-              options.data?.channels
-                .filter(
-                  (c) =>
-                    c.model === model && c.provider !== options.data?.provider,
-                )
-                .map((c) => c.provider) || [],
-            ).size + 1,
-        ),
+        ...models.map(model => modelPositionLimit(model, positionRows, positionProvider)),
       )
     : 1;
   const validPosition = Math.min(position, positions);
@@ -687,7 +680,7 @@ function Sub2apiImportForm({
           invalidModels.length ||
           missingProtocol ||
           !models.length ||
-          models.some(m => (activePositions[m] ?? validPosition) > modelPositionLimit(m, options.data?.channels || [], options.data?.provider)) ||
+          models.some(m => (activePositions[m] ?? validPosition) > modelPositionLimit(m, positionRows, positionProvider)) ||
           options.isFetching ||
           options.isError ||
           !options.data?.keys.some((k) => k.key_id === key) ||
@@ -1092,6 +1085,8 @@ function Sub2apiImportForm({
                         ))}
                       </div>
                       <RouteModelTable
+                        orders={sourceRoutes?.data?.route_orders?.[activeKey]}
+                        orderUnavailable={sourceRoutes?.isError || sourceRoutes?.data?.route_orders_unavailable}
                         showChannel={bindings.length > 1}
                         rows={bindings
                           .flatMap((binding) =>
@@ -1446,8 +1441,8 @@ function Sub2apiImportForm({
                 <ModelPositions
                   actions={batchButton("positions", "路由位置")}
                   models={models}
-                  channels={options.data?.channels || []}
-                  provider={options.data?.provider}
+                  channels={positionRows}
+                  provider={positionProvider}
                   positions={activePositions}
                   defaultPosition={validPosition}
                   onChange={setModelPositions}
@@ -1555,8 +1550,8 @@ function Sub2apiImportForm({
                           (activePositions[m] ?? validPosition) >
                           modelPositionLimit(
                             m,
-                            options.data?.channels || [],
-                            options.data?.provider,
+                            positionRows,
+                            positionProvider,
                           ),
                       ) ||
                       stale ||

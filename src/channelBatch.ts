@@ -1,5 +1,5 @@
 import { controlRequest } from "./api";
-import { modelPositionLimit } from "./ModelPositions";
+import { modelPositionLimit, positionChannels, providerModelPositions, type ModelRouteOrders } from "./ModelPositions";
 import { boundGroups } from "./sub2apiImports";
 import type { InstalledChannel, SubImports } from "./sub2apiImports";
 import type { ManagedChannel } from "./channelManagement";
@@ -37,6 +37,7 @@ interface Options {
   revision: string;
   manageable: boolean;
   channels: { provider: string; model: string; upstream_model?: string }[];
+  route_orders?: ModelRouteOrders;
 }
 export interface BatchBinding {
   id: string;
@@ -151,16 +152,8 @@ export function batchTargetSettings(
     throw new Error(
       `${t.sourceName} · Key ${t.keyPosition} 将没有任何模型，请保留至少一个模型。`,
     );
-  const currentPositions: Record<string, number> = {},
-    counts: Record<string, number> = {};
-  const seen = new Set<string>();
-  for (const c of options.channels) {
-    const key = JSON.stringify([c.provider, c.model]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    counts[c.model] = (counts[c.model] || 0) + 1;
-    if (c.provider === t.provider) currentPositions[c.model] = counts[c.model];
-  }
+  const rows = positionChannels(options.channels, options.route_orders);
+  const currentPositions = providerModelPositions(rows, t.provider);
   const positions: Record<string, number> = {};
   let clamped = false;
   for (const m of Object.keys(models)) {
@@ -172,7 +165,7 @@ export function batchTargetSettings(
           : (currentPositions[m] ?? 1);
     positions[m] = Math.min(
       requested,
-      modelPositionLimit(m, options.channels, t.provider),
+      modelPositionLimit(m, rows, t.provider),
     );
     clamped ||= positions[m] !== requested;
   }
@@ -380,12 +373,13 @@ export function buildChannelBatch(
       atomic_batch: sourceRoutes.atomic_batch,
       manageable: !!sourceRoutes.manageable,
       channels: keyCatalog,
+      route_orders: sourceRoutes.route_orders?.[t.key],
     };
     if (!options.batch_revisions || !options.atomic_batch)
       throw new Error(
         "后端正在更新批量操作能力，请稍后重新读取；尚未修改任何接入。",
       );
-    usedCatalogs.set(catalogKey, options.channels);
+    usedCatalogs.set(catalogKey, positionChannels(options.channels, options.route_orders));
     if (!options.revision || !options.manageable)
       throw new Error(`${t.sourceName} 尚不支持批量编辑所需的配置校验。`);
     const revision = revisions.get(t.source);

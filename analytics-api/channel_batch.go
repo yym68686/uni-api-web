@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 )
@@ -169,7 +171,7 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "该来源不支持首次接入，请更新 uni-api", http.StatusConflict)
 		return
 	}
-	snapshot, code, err := s.importSnapshot(ctx, src, state, in.Revision)
+	snapshot, code, err := s.readImportSnapshot(ctx, src, state, in.Revision, true)
 	if err != nil {
 		http.Error(w, err.Error(), code)
 		return
@@ -343,7 +345,7 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 		if src.ConfigKey != "" {
 			admin.Key = src.ConfigKey
 		}
-		applied, code, err = subGateway(ctx, admin, "POST", "/v1/channel-controls/restore?keep_new_models_private=true", map[string]any{"revision": in.Revision, "snapshot": snapshot})
+		applied, code, err = subGateway(ctx, admin, "POST", "/v1/channel-controls/restore", map[string]any{"revision": in.Revision, "snapshot": snapshot})
 		if err != nil {
 			http.Error(w, err.Error(), code)
 			return
@@ -366,6 +368,10 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 // Models are canonical upstream names, not names to resolve through another
 // source's alias table. Validate all bindings before changing the snapshot.
 func buildBatchSnapshot(snapshot *retainedSnapshot, in channelBatchInput, catalogs map[string][]batchCatalogRow, documents map[string]map[string]any, firstChannels ...retainedChannel) (bool, error) {
+	originalGroups, err := readAssignedRouteOrders(*snapshot)
+	if err != nil {
+		return false, err
+	}
 	callerChannels := make(map[string]string, len(snapshot.Channels))
 	for _, channel := range snapshot.Channels {
 		callerChannels[channel.Provider] = channel.KeyID
@@ -404,13 +410,53 @@ func buildBatchSnapshot(snapshot *retainedSnapshot, in channelBatchInput, catalo
 		}
 		same := !t.MigrateLegacyEngine && len(t.SplitProtocols) == 0 && !in.removes(t) && reflect.DeepEqual(actual, t.Models)
 		for m, pos := range t.Positions {
+			id, group, err := originalGroups.group(t.Key, m)
+			if err != nil {
+				return false, err
+			}
+			if id != "" {
+				// A match in the internal inventory does not confirm the
+				// position in the assigned group.
+				rank := slices.Index(group.Channels, t.Provider) + 1
+				same = same && (rank == 0 || rank == min(pos, len(group.Channels)))
+				continue
+			}
 			same = same && positions[m] == pos
 		}
 		noop[t.Key+"\n"+t.Provider] = same
 	}
 	moves := map[string][]routeMove{}
+	publish := map[string][]string{}
+	additions := map[string]map[string]string{}
+	add := func(key, provider, origin string) {
+		if additions[key] == nil {
+			additions[key] = map[string]string{}
+		}
+		additions[key][provider] = origin
+	}
 	changedKeys := map[string]bool{}
 	changed := false
+	for _, move := range in.ProtocolMoves {
+		// Preserve assignments and their disabled flags when optimization
+		// moves a model between existing protocol siblings.
+		if err := replaceRoutingGroupMembers(snapshot, move.From, func(names []string, model string) []string {
+			if model != move.Model {
+				return names
+			}
+			if slices.Contains(names, move.To) {
+				return withoutProvider(names, move.From)
+			}
+			members := slices.Clone(names)
+			for i := range members {
+				if members[i] == move.From {
+					members[i] = move.To
+				}
+			}
+			return members
+		}); err != nil {
+			return false, err
+		}
+	}
 	for _, t := range in.Targets {
 		id := t.Key + "\n" + t.Provider
 		if noop[id] {
@@ -430,6 +476,21 @@ func buildBatchSnapshot(snapshot *retainedSnapshot, in channelBatchInput, catalo
 			if err != nil {
 				return false, err
 			}
+			if err = replaceRoutingGroupMembers(snapshot, provider, func(names []string, model string) []string {
+				if protocol := t.SplitProtocols[model]; protocol != "" {
+					sibling := protocolProvider(subProviderName(t.Account, t.Group, t.Key), protocol)
+					members := slices.Clone(names)
+					for i := range members {
+						if members[i] == provider {
+							members[i] = sibling
+						}
+					}
+					return members
+				}
+				return names
+			}); err != nil {
+				return false, err
+			}
 			if reflect.DeepEqual(t.Models, t.Current) {
 				// A protocol sibling is an addition, not a rewrite of the old
 				// channel. Keep its definition, settings and rules intact.
@@ -439,6 +500,13 @@ func buildBatchSnapshot(snapshot *retainedSnapshot, in channelBatchInput, catalo
 		if in.removes(t) {
 			if err := removeConfiguredFromSnapshot(snapshot, t.Key, provider, t.Account == ""); err != nil {
 				return false, err
+			}
+			if callerChannels[provider] == t.Key {
+				if err := replaceRoutingGroupMembers(snapshot, provider, func(names []string, _ string) []string {
+					return withoutProvider(names, provider)
+				}); err != nil {
+					return false, err
+				}
 			}
 		} else if in.Part != "positions" {
 			doc := documents[id]
@@ -459,6 +527,18 @@ func buildBatchSnapshot(snapshot *retainedSnapshot, in channelBatchInput, catalo
 					return false, err
 				}
 			}
+			origin := ""
+			if provider != t.Provider {
+				origin = t.Provider
+			} else if err := replaceRoutingGroupMembers(snapshot, provider, func(names []string, model string) []string {
+				if _, kept := t.Models[model]; !kept {
+					return withoutProvider(names, provider)
+				}
+				return names
+			}); err != nil {
+				return false, err
+			}
+			add(t.Key, provider, origin)
 			public, err := importPublicModels(nil, t.Models)
 			if err != nil {
 				return false, err
@@ -507,6 +587,11 @@ func buildBatchSnapshot(snapshot *retainedSnapshot, in channelBatchInput, catalo
 			catalogs[t.Key] = rows
 		}
 		if !in.removes(t) {
+			for model := range t.Models {
+				if _, existed := t.Current[model]; !existed {
+					publish[t.Key] = append(publish[t.Key], model)
+				}
+			}
 			for model, pos := range t.Positions {
 				moves[t.Key] = append(moves[t.Key], routeMove{Provider: provider, Model: model, Position: pos})
 			}
@@ -516,18 +601,34 @@ func buildBatchSnapshot(snapshot *retainedSnapshot, in channelBatchInput, catalo
 		if err := appendFirstImportRoutes(snapshot, in.FirstImportKey, catalogs, moves, firstChannels); err != nil {
 			return false, err
 		}
+		for _, channel := range firstChannels {
+			add(in.FirstImportKey, channel.Provider, "")
+			publish[in.FirstImportKey] = append(publish[in.FirstImportKey], channel.Models...)
+		}
 		changedKeys[in.FirstImportKey], changed = true, true
 	}
-	for key, ms := range moves {
+	groups, err := readAssignedRouteOrders(*snapshot)
+	if err != nil {
+		return false, err
+	}
+	keys := slices.Sorted(maps.Keys(moves))
+	for _, key := range keys {
 		if !changedKeys[key] {
 			delete(moves, key)
 			continue
 		}
+		ms := moves[key]
 		rows := []routeMove{}
 		for _, row := range catalogs[key] {
 			rows = append(rows, routeMove{Provider: row.Provider, Model: row.Model})
 		}
-		if err := applyRouteMoves(snapshot, key, rows, ms); err != nil {
+		if err := applyAssignedRouteMoves(snapshot, groups, key, rows, ms, additions[key]); err != nil {
+			return false, err
+		}
+	}
+	groups.save(snapshot)
+	for key, models := range publish {
+		if err := publishManagedImports(snapshot, key, models); err != nil {
 			return false, err
 		}
 	}

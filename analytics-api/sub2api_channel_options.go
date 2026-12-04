@@ -105,6 +105,7 @@ func subChannelOptionsData(ctx context.Context, src controlSource, query url.Val
 		return nil, keys.status, errors.New("无法读取来源 API key")
 	}
 	channels := []any{}
+	var routeOrders map[string][]string
 	var capability <-chan subOptionsRead
 	if keyInput != "" {
 		if keyErr != nil {
@@ -122,6 +123,11 @@ func subChannelOptionsData(ctx context.Context, src controlSource, query url.Val
 		if catalog.err != nil {
 			return nil, catalog.status, errors.New("无法读取当前渠道顺序")
 		}
+		orders, err := routingOrderDirectory(ctx, src, state.data)
+		if err != nil {
+			return nil, http.StatusConflict, err
+		}
+		routeOrders = orders[key]
 		if data, ok := catalog.data["data"].([]any); ok {
 			replaced := configuredExcluded(state.data, key)
 			for _, row := range data {
@@ -134,6 +140,9 @@ func subChannelOptionsData(ctx context.Context, src controlSource, query url.Val
 		}
 	}
 	result := map[string]any{"batch_revisions": true, compactionUltrafastOnly: state.data[compactionUltrafastOnly] == true, configuredProtocolField: state.data[configuredProtocolField] == true, "revision": state.data["revision"], "supported": state.data["temporary_channel_import"] == true, "manageable": state.data["temporary_channel_management"] == true, "keys": keys.data["data"], "channels": channels, "provider": subProviderName(query.Get("account_id"), int64Param(query.Get("group_id")), strings.TrimPrefix(keyInput, src.ID+"::"))}
+	if len(routeOrders) != 0 {
+		result["route_orders"] = routeOrders
+	}
 	if capability != nil {
 		for name, value := range (<-capability).data {
 			result[name] = value

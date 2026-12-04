@@ -70,7 +70,7 @@ func TestSiteChannelSavePrunesRemovedModelFromSharedGroupAtomically(t *testing.T
 				Keys   map[string]any
 			}
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Revision != "boot:1" ||
-				r.URL.Query().Get("keep_new_models_private") != "true" ||
+				r.URL.Query().Has("keep_new_models_private") ||
 				json.Unmarshal(input.Snapshot.Routing, &saved) != nil ||
 				!reflect.DeepEqual(saved.Groups["shared"].Channels, []string{"other"}) ||
 				!reflect.DeepEqual(saved.Groups["shared"].Disabled, []string{}) ||

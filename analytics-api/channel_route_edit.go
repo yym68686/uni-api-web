@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"time"
 )
@@ -16,6 +17,24 @@ type routeMove struct {
 // Move only selected providers while retaining the relative order of every
 // other provider and the exact disabled policy. Apply all models atomically.
 func applyRouteMoves(snapshot *retainedSnapshot, key string, catalog []routeMove, moves []routeMove) error {
+	groups, err := readAssignedRouteOrders(*snapshot)
+	if err != nil {
+		return err
+	}
+	if err = applyAssignedRouteMoves(snapshot, groups, key, catalog, moves, nil); err != nil {
+		return err
+	}
+	groups.save(snapshot)
+	return nil
+}
+
+func applyAssignedRouteMoves(snapshot *retainedSnapshot, groups *assignedRouteOrders, key string, catalog []routeMove, moves []routeMove, additions map[string]string) error {
+	owned := map[string]bool{}
+	for _, channel := range snapshot.Channels {
+		if channel.KeyID == key {
+			owned[channel.Provider] = true
+		}
+	}
 	orders := map[string][]string{}
 	for _, row := range catalog {
 		seen := false
@@ -38,7 +57,11 @@ func applyRouteMoves(snapshot *retainedSnapshot, key string, catalog []routeMove
 				found = true
 			}
 		}
-		if seen[id] || !found || move.Position < 1 || move.Position > len(orders[move.Model]) {
+		_, group, err := groups.group(key, move.Model)
+		if err != nil {
+			return err
+		}
+		if seen[id] || !found || move.Position < 1 || move.Position > max(len(orders[move.Model]), len(group.Channels)) {
 			return errors.New("模型或位置已变化，请重新读取路由后重试")
 		}
 		seen[id] = true
@@ -53,37 +76,75 @@ func applyRouteMoves(snapshot *retainedSnapshot, key string, catalog []routeMove
 		}
 	}
 	for model, rows := range byModel {
-		order := []string{}
-		for _, p := range orders[model] {
-			if !seen[p+"\n"+model] {
-				order = append(order, p)
+		if owner := groups.importedOwner(key, model); owner != "" {
+			if owner != key {
+				continue // The assigned group follows its owning Key, not this consumer.
 			}
-		}
-		final := make([]string, len(orders[model]))
-		for _, move := range rows {
-			final[move.Position-1] = move.Provider
-		}
-		n := 0
-		for i := range final {
-			if final[i] == "" {
-				final[i] = order[n]
-				n++
+			members := slices.DeleteFunc(slices.Clone(orders[model]), func(provider string) bool { return !owned[provider] })
+			rows = slices.DeleteFunc(rows, func(move routeMove) bool { return !owned[move.Provider] })
+			if len(rows) > 0 {
+				clampRouteMoves(rows, len(members))
+				setLegacyRouteOrder(snapshot, key, model, orderedRouteMoves(members, rows))
 			}
+			continue
 		}
-		found := false
-		for i := range snapshot.Rules {
-			rule := &snapshot.Rules[i]
-			if rule.KeyID == key && rule.Model == model {
-				rule.Order = final
-				found = true
-				break
-			}
+		handled, err := groups.apply(key, model, rows, additions)
+		if err != nil {
+			return err
 		}
-		if !found {
-			snapshot.Rules = append(snapshot.Rules, retainedRule{KeyID: key, Model: model, Order: final, Disabled: []string{}})
+		if !handled {
+			setLegacyRouteOrder(snapshot, key, model, orderedRouteMoves(orders[model], rows))
+		} else {
+			clearLegacyRouteOrder(snapshot, key, model)
 		}
 	}
 	return nil
+}
+
+func clearLegacyRouteOrder(snapshot *retainedSnapshot, key, model string) {
+	for i := range snapshot.Rules {
+		rule := &snapshot.Rules[i]
+		if rule.KeyID == key && rule.Model == model {
+			if len(rule.Disabled) == 0 {
+				snapshot.Rules = append(snapshot.Rules[:i], snapshot.Rules[i+1:]...)
+			} else {
+				rule.Order = []string{}
+			}
+			return
+		}
+	}
+}
+
+func orderedRouteMoves(members []string, moves []routeMove) []string {
+	final := make([]string, len(members))
+	moved := make(map[string]bool, len(moves))
+	for _, move := range moves {
+		final[move.Position-1] = move.Provider
+		moved[move.Provider] = true
+	}
+	index := 0
+	for _, name := range members {
+		if moved[name] {
+			continue
+		}
+		for final[index] != "" {
+			index++
+		}
+		final[index] = name
+		index++
+	}
+	return final
+}
+
+func setLegacyRouteOrder(snapshot *retainedSnapshot, key, model string, order []string) {
+	for i := range snapshot.Rules {
+		rule := &snapshot.Rules[i]
+		if rule.KeyID == key && rule.Model == model {
+			rule.Order = order
+			return
+		}
+	}
+	snapshot.Rules = append(snapshot.Rules, retainedRule{KeyID: key, Model: model, Order: order, Disabled: []string{}})
 }
 
 func (s *Service) editChannelRoutes(w http.ResponseWriter, r *http.Request) {
@@ -121,7 +182,7 @@ func (s *Service) editChannelRoutes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 409)
 		return
 	}
-	snapshot, code, err := s.importSnapshot(ctx, src, state, in.Revision)
+	snapshot, code, err := s.readImportSnapshot(ctx, src, state, in.Revision, true)
 	if err != nil {
 		http.Error(w, err.Error(), code)
 		return

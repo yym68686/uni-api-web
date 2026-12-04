@@ -198,7 +198,7 @@ func (s *Service) configuredImport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 409)
 		return
 	}
-	snapshot, code, err := s.importSnapshot(ctx, src, state, in.Revision)
+	snapshot, code, err := s.readImportSnapshot(ctx, src, state, in.Revision, true)
 	if err != nil {
 		http.Error(w, err.Error(), code)
 		return

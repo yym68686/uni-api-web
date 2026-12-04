@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -223,13 +224,19 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 		if err != nil || decodeMap(result["data"], &rows) != nil || len(rows) != len(want) {
 			t.Fatalf("unexpected public model list: %v %v", result, err)
 		}
-		for i, model := range want {
-			if rows[i].ID != model {
-				t.Fatalf("unexpected public model: %v", rows)
-			}
+		actual := []string{}
+		for _, row := range rows {
+			actual = append(actual, row.ID)
+		}
+		expected := slices.Clone(want)
+		slices.Sort(actual)
+		slices.Sort(expected)
+		if !slices.Equal(actual, expected) {
+			t.Fatalf("unexpected public models: %v", actual)
 		}
 	}
-	checkModels()
+	checkModels(modelNames...)
+	otherModels := slices.DeleteFunc(slices.Clone(modelNames), func(model string) bool { return model == upstream })
 	checkInternal := func(count int) {
 		t.Helper()
 		raw, _, e := fetchInternalModelChannels(ctx, src, keyID)
@@ -243,17 +250,17 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 	importedModelGroup := func(view map[string]any) (string, int) {
 		t.Helper()
 		var keys []struct {
-			ID       string                      `json:"id"`
-			Imported map[string]targetRouteGroup `json:"imported_models"`
+			ID     string            `json:"id"`
+			Models map[string]string `json:"models"`
 		}
 		if err := decodeMap(view["keys"], &keys); err != nil {
 			t.Fatal(err)
 		}
 		for _, key := range keys {
 			if key.ID == keyID {
-				return key.Imported[upstream].ID, len(key.Imported)
+				return key.Models[upstream], len(key.Models)
 			}
-			if len(key.Imported) > 0 {
+			if key.Models[upstream] != "" {
 				t.Fatal("unrelated Key received imported models")
 			}
 		}
@@ -262,12 +269,10 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 	}
 	owned, count := importedModelGroup(current)
 	if owned == "" || count != 100 {
-		t.Fatalf("expected 100 private imported models, got %d", count)
+		t.Fatalf("expected 100 public imported models, got %d", count)
 	}
-	opened := call(map[string]any{"revision": current["revision"], "operation_id": "expose-import", "action": "assign", "id": keyID, "model": upstream, "group": owned, "enabled": true}, 200)
-	checkModels(upstream)
-	current = call(map[string]any{"revision": opened["revision"], "operation_id": "close-import", "action": "model_status", "id": keyID, "model": upstream, "enabled": false}, 200)
-	checkModels()
+	current = call(map[string]any{"revision": current["revision"], "operation_id": "close-import", "action": "model_status", "id": keyID, "model": upstream, "enabled": false}, 200)
+	checkModels(otherModels...)
 	// Explicit group attachment remains separate and doesn't require a Key
 	// mapping, even if an older client still includes the calling-key field.
 	attach := map[string]any{"revision": current["revision"], "operation_id": "attach", "action": "site_channel", "id": groups[0].ID, "model": "m", "account_id": accountID, "site_group_id": 131, "upstream_model": upstream, "calling_key_id": keyID}
@@ -281,11 +286,38 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 	if len(createdCredentials) != 1 {
 		t.Fatal("site credential was not reused")
 	}
-	checkModels()
+	checkModels(otherModels...)
 	assigned := call(map[string]any{"revision": attached["revision"], "operation_id": "assign", "action": "assign", "id": keyID, "model": "m", "group": groups[0].ID}, 200)
-	checkModels("m")
+	checkModels(append(slices.Clone(otherModels), "m")...)
+	adminID := "key-" + tokenHash(admin)
+	request := httptest.NewRequest(http.MethodPatch, "/v1/sources/"+src.ID+"/channel-routes", strings.NewReader(mustJSON(map[string]any{
+		"api_key_id": adminID, "revision": assigned["revision"], "moves": []routeMove{{Provider: "first", Model: "m", Position: 1}},
+	})))
+	request.Header.Set("Content-Type", "application/json")
+	request.AddCookie(&http.Cookie{Name: "uni_console_session", Value: session})
+	writer := httptest.NewRecorder()
+	s.Handler().ServeHTTP(writer, request)
+	if writer.Code != 200 {
+		t.Fatalf("edit assigned group: %d %s", writer.Code, writer.Body.String())
+	}
+	verifyOrder := func() map[string]any {
+		t.Helper()
+		view := call(nil, 200)
+		var entries []targetRouteGroup
+		if err := decodeMap(view["groups"], &entries); err != nil {
+			t.Fatal(err)
+		}
+		for _, group := range entries {
+			if group.ID == groups[0].ID && len(group.Channels) > 0 && group.Channels[0] == "first" {
+				return view
+			}
+		}
+		t.Fatal("effective group still ignores the saved first position")
+		return nil
+	}
+	assigned = verifyOrder()
 	paused := call(map[string]any{"revision": assigned["revision"], "operation_id": "pause-model", "action": "model_status", "id": keyID, "model": "m", "enabled": false}, 200)
-	checkModels()
+	checkModels(otherModels...)
 	verified := mustJSON(subResult{Model: "m", Availability: subProbe{Status: "success", Protocol: "gemini"}})
 	if _, err := store.db.Exec(`INSERT INTO console_sub_models(account_id,group_id,model,state,result) VALUES($1,131,'m','done',$2)`, accountID, verified); err != nil {
 		t.Fatal(err)
@@ -293,7 +325,7 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 	// Add an internal model with the same name as a paused public assignment.
 	importSite("replace", paused["revision"], append(append([]string{}, modelNames[:99]...), "m"), 200)
 	checkInternal(100)
-	checkModels()
+	checkModels(slices.DeleteFunc(slices.Clone(otherModels), func(model string) bool { return model == modelNames[99] })...)
 	current = call(nil, 200)
 	disabled := call(map[string]any{"revision": current["revision"], "operation_id": "pause-key", "action": "key_status", "id": keyID, "enabled": false}, 200)
 	if callPath(keySecretPath, nil, 200)["secret"] != token {
@@ -309,11 +341,11 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 	call(map[string]any{"revision": enabled["revision"], "operation_id": "resume-model", "action": "model_status", "id": keyID, "model": "m", "enabled": true}, 200)
 	stop()
 	stop = start()
-	checkModels("m")
+	checkModels(append(slices.Clone(otherModels), "m")...)
 	checkInternal(100)
-	restarted := call(nil, 200)
-	if _, count := importedModelGroup(restarted); count != 99 {
-		t.Fatalf("private import catalogue not restored: %d", count)
+	restarted := verifyOrder()
+	if _, count := importedModelGroup(restarted); count != 101 {
+		t.Fatalf("public model assignments not restored: %d", count)
 	}
 	if !strings.Contains(mustJSON(restarted["groups"]), "site-route-") {
 		t.Fatal("site channel did not survive restart")

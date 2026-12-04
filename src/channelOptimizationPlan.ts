@@ -1196,20 +1196,26 @@ export function optimizationRequests(
   const orders = new Map<string, string[]>();
   const orderID = (source: string, key: string, model: string) =>
     JSON.stringify([source, key, model]);
-  for (const [source, data] of Object.entries(routes))
+  for (const [source, data] of Object.entries(routes)) {
+    for (const [key, assignments] of Object.entries(data.route_orders || {}))
+      for (const [model, providers] of Object.entries(assignments))
+        orders.set(orderID(source, key, model), [...providers]);
     for (const r of data.data) {
+      if (Object.hasOwn(data.route_orders?.[r.api_key_id] || {}, r.model)) continue;
       const id = orderID(source, r.api_key_id, r.model),
         list = orders.get(id) || [];
       if (!list.includes(r.provider)) list.push(r.provider);
       orders.set(id, list);
     }
+  }
   for (const c of changes) {
     if (!c.protocolMove) continue;
     const b = c.binding;
     const id = orderID(b.source, b.key, c.model);
     const list = orders.get(id);
-    if (!list?.includes(b.provider))
+    if (!list?.includes(b.provider) && !Object.hasOwn(routes[b.source]?.route_orders?.[b.key] || {}, c.model))
       throw Error("模型路由已变化，请重新读取优化预览");
+    if (!list?.includes(b.provider)) continue;
     const destination = c.protocolMove.provider;
     orders.set(
       id,
@@ -1222,10 +1228,10 @@ export function optimizationRequests(
     for (const model of Object.keys(b.current))
       if (!Object.hasOwn(models, model) || splitProtocols[model]) {
         const id = orderID(b.source, b.key, model);
-        orders.set(
-          id,
-          (orders.get(id) || []).filter((p) => p !== b.provider),
-        );
+        const order = orders.get(id) || [];
+        orders.set(id, splitProtocols[model]
+          ? order.map(p => p === b.provider ? protocolSibling(p, splitProtocols[model]) : p)
+          : order.filter(p => p !== b.provider));
       }
   for (const { binding: b, models, splitProtocols } of bindings.values())
     for (const model of Object.keys(models)) {

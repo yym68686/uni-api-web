@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -561,7 +562,7 @@ func (s *Service) subImportCompactionChannel(ctx context.Context, src controlSou
 	if err != nil {
 		return nil, 400, err
 	}
-	snapshot, code, err := s.importSnapshot(ctx, src, state, in.Revision)
+	snapshot, code, err := s.readImportSnapshot(ctx, src, state, in.Revision, true)
 	if err != nil {
 		return nil, code, err
 	}
@@ -612,6 +613,9 @@ func (s *Service) subImportCompactionChannel(ctx context.Context, src controlSou
 		snapshot, code, err = s.prepareImportSnapshot(ctx, src, snapshot, channel, in.Position, protocolPositions(channel.Models, in.Positions))
 		if err != nil {
 			return nil, code, err
+		}
+		if err = publishManagedImports(&snapshot, channel.KeyID, channel.Models); err != nil {
+			return nil, 409, err
 		}
 		if part.Protocol == "responses" {
 			tierProvider = name
@@ -670,7 +674,7 @@ func (s *Service) subImportCompactionChannel(ctx context.Context, src controlSou
 	if src.ConfigKey != "" {
 		admin.Key = src.ConfigKey
 	}
-	applied, code, err := subGateway(ctx, admin, "POST", "/v1/channel-controls/restore?keep_new_models_private=true", map[string]any{"revision": in.Revision, "snapshot": snapshot})
+	applied, code, err := subGateway(ctx, admin, "POST", "/v1/channel-controls/restore", map[string]any{"revision": in.Revision, "snapshot": snapshot})
 	if err != nil {
 		return nil, code, err
 	}
@@ -770,15 +774,25 @@ func (s *Service) readImportSnapshot(ctx context.Context, src controlSource, sta
 }
 
 func (s *Service) applyImportSnapshot(ctx context.Context, src controlSource, snapshot retainedSnapshot, revision string, channel retainedChannel, position int, positions map[string]int, suppress ...string) (map[string]any, int, error) {
+	added := slices.Clone(channel.Models)
+	for _, prior := range snapshot.Channels {
+		if prior.Provider == channel.Provider && prior.KeyID == channel.KeyID {
+			added = addedModels(channel.Models, prior.Models)
+			break
+		}
+	}
 	next, code, err := s.prepareImportSnapshot(ctx, src, snapshot, channel, position, positions, suppress...)
 	if err != nil {
 		return nil, code, err
+	}
+	if err = publishManagedImports(&next, channel.KeyID, added); err != nil {
+		return nil, 409, err
 	}
 	admin := src
 	if src.ConfigKey != "" {
 		admin.Key = src.ConfigKey
 	}
-	return subGateway(ctx, admin, "POST", "/v1/channel-controls/restore?keep_new_models_private=true", map[string]any{"revision": revision, "snapshot": next})
+	return subGateway(ctx, admin, "POST", "/v1/channel-controls/restore", map[string]any{"revision": revision, "snapshot": next})
 }
 
 func (s *Service) prepareImportSnapshot(ctx context.Context, src controlSource, snapshot retainedSnapshot, channel retainedChannel, position int, positions map[string]int, suppress ...string) (retainedSnapshot, int, error) {
@@ -796,6 +810,18 @@ func (s *Service) prepareImportSnapshot(ctx context.Context, src controlSource, 
 	kept := map[string]bool{}
 	for _, model := range channel.Models {
 		kept[model] = true
+	}
+	if err := replaceRoutingGroupMembers(&snapshot, channel.Provider, func(names []string, model string) []string {
+		if !kept[model] {
+			return withoutProvider(names, channel.Provider)
+		}
+		return names
+	}); err != nil {
+		return snapshot, 409, err
+	}
+	groups, err := readAssignedRouteOrders(snapshot)
+	if err != nil {
+		return snapshot, 409, err
 	}
 	for i := range snapshot.Rules {
 		r := &snapshot.Rules[i]
@@ -823,6 +849,12 @@ func (s *Service) prepareImportSnapshot(ctx context.Context, src controlSource, 
 	if decodeMap(catalog["data"], &channels) != nil {
 		return snapshot, 502, errors.New("渠道顺序无效")
 	}
+	owned := map[string]bool{}
+	for _, installed := range snapshot.Channels {
+		if installed.KeyID == channel.KeyID {
+			owned[installed.Provider] = true
+		}
+	}
 	for _, model := range channel.Models {
 		modelPosition := position
 		if p, ok := positions[model]; ok {
@@ -836,25 +868,39 @@ func (s *Service) prepareImportSnapshot(ctx context.Context, src controlSource, 
 				seen[c.Provider] = true
 			}
 		}
-		if modelPosition < 1 || modelPosition > len(order)+1 {
+		_, assigned, groupErr := groups.group(channel.KeyID, model)
+		if groupErr != nil {
+			return snapshot, 409, groupErr
+		}
+		if modelPosition < 1 || modelPosition > max(len(order)+1, len(assigned.Channels)+1) {
 			return snapshot, 400, errors.New("添加位置已失效，请刷新后重试")
+		}
+		origin := ""
+		for _, provider := range suppress {
+			if provider != channel.Provider && slices.Contains(assigned.Channels, provider) {
+				origin = provider
+				break
+			}
+		}
+		if handled, e := groups.apply(channel.KeyID, model, []routeMove{{Provider: channel.Provider, Model: model, Position: modelPosition}}, map[string]string{channel.Provider: origin}); e != nil {
+			return snapshot, 409, e
+		} else if handled {
+			clearLegacyRouteOrder(&snapshot, channel.KeyID, model)
+			continue
+		}
+		if owner := groups.importedOwner(channel.KeyID, model); owner != "" {
+			if owner != channel.KeyID {
+				continue
+			}
+			order = slices.DeleteFunc(order, func(provider string) bool { return !owned[provider] })
+			modelPosition = min(modelPosition, len(order)+1)
 		}
 		order = append(order, "")
 		copy(order[modelPosition:], order[modelPosition-1:])
 		order[modelPosition-1] = channel.Provider
-		found := false
-		for i := range snapshot.Rules {
-			r := &snapshot.Rules[i]
-			if r.KeyID == channel.KeyID && r.Model == model {
-				r.Order = order
-				found = true
-				break
-			}
-		}
-		if !found {
-			snapshot.Rules = append(snapshot.Rules, retainedRule{KeyID: channel.KeyID, Model: model, Order: order, Disabled: []string{}})
-		}
+		setLegacyRouteOrder(&snapshot, channel.KeyID, model, order)
 	}
+	groups.save(&snapshot)
 	snapshot.Channels = append(snapshot.Channels, channel)
 	if len(snapshot.Rules) > 128 {
 		// Single-channel saves need the same scope-budget handling as batch
