@@ -149,7 +149,7 @@ import { PageBoundary } from "./PageBoundary";
 import type { PriceDrafts } from "./PriceSettings";
 import { hasChannelScope, isRoutingWorkspace, readWorkspace, requestLocation, routingWorkspaceLocation, validLogWindow, workspaceHash } from "./workspaceLocation";
 import { useTheme } from "./theme";
-import { observationGroupID, routeGroupsOptions, scopedGroupChannels } from "./routeGroupData";
+import { observationGroupID, routeGroupModelLabel, routeGroupsOptions, scopedGroupChannels } from "./routeGroupData";
 import { loadManagementModule } from "./workspaceModules";
 import "./dashboard.css";
 const SourceSettings = lazy(() => import("./SourceSettings").then(m => ({default:m.SourceSettings})));
@@ -770,13 +770,12 @@ export default function Dashboard({
   const groupChoices = groupedSources.map(({source,directory,groups}) => {
     const keyLabels = new Map(directory.keys.map(key => [key.id, key.name]));
     const names = new Map<string, number>();
-    const label = (name: string, model: string) => name === `${model}default` ? name : `${name} · ${model}`;
     for (const group of groups) {
-      const name = label(group.name, group.model);
+      const name = routeGroupModelLabel(group);
       names.set(name,(names.get(name) || 0) + 1);
     }
     const options = groups.map(group => {
-      const name = label(group.name, group.model);
+      const name = routeGroupModelLabel(group);
       const owner = group.legacy_key_id && keyLabels.get(group.legacy_key_id);
       return {source,directory,group,id:observationGroupID(source.id,group.id), label:(names.get(name) || 0) > 1 ? `${name} · ${owner || group.id.slice(-8)}` : name};
     });

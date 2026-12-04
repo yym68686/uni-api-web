@@ -17,6 +17,12 @@ export type RouteGroups = {
   persistence_pending?: boolean; created?: { id: string; secret: string };
 };
 
+// Keep the generated name in the routing directory and write payloads; only
+// shorten the exact default-name convention when presenting it to users.
+export const isDefaultRouteGroup = (group: RoutingGroup) => group.name === `${group.model}default`;
+export const routeGroupDisplayName = (group: RoutingGroup) => isDefaultRouteGroup(group) ? group.model : group.name;
+export const routeGroupModelLabel = (group: RoutingGroup) => isDefaultRouteGroup(group) ? group.model : `${group.name} · ${group.model}`;
+
 export const routeGroupsPath = (source: string) => `/v1/sources/${encodeURIComponent(source)}/route-groups`;
 export const routeGroupsOptions = (source: string) => ({
   queryKey: ["route-groups", source],

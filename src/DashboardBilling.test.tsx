@@ -31,9 +31,9 @@ it("narrows routing groups and statistics by API Key without conflating sources"
     if (url.pathname.endsWith("/route-groups")) return Response.json({revision:"r1",writable:true,keys:source === "east" ? callingKeys : [
       {...callingKeys[0],models:{[model]:"other"}},
     ],providers:{},groups:[{
-      id:"same",name:"精选",model,channels:source === "east" ? ["last","first"] : ["middle"],disabled:["first"],
+      id:"same",name:`${model}default`,model,channels:source === "east" ? ["last","first"] : ["middle"],disabled:["first"],
     },{
-      id:"other",name:"备用",model,channels:["middle"],disabled:[],
+      id:"other",name:"backup-default",model,channels:["middle"],disabled:[],
     }]});
     if (url.pathname.endsWith("/api-keys")) return Response.json({can_inspect_all:true,data:sources.flatMap(({id}) =>
       callingKeys.filter(key => key.enabled && (!source || source === "all" || source === id) && (id === "east" || key.id === "same-key"))
@@ -52,6 +52,9 @@ it("narrows routing groups and statistics by API Key without conflating sources"
   await screen.findByRole("heading",{name:"渠道观测"},{timeout:5000});
   await user.click(document.querySelector<HTMLElement>(".channel-filter-disclosure > summary")!);
   const selector = await screen.findByRole("combobox",{name:"分组筛选"});
+  const east = within(within(selector).getByRole("group",{name:"east"}));
+  expect(east.getByRole("option",{name:model})).toHaveValue(observationGroupID("east","same"));
+  expect(east.getByRole("option",{name:`backup-default · ${model}`})).toHaveValue(observationGroupID("east","other"));
   const keySelector = screen.getByRole("combobox",{name:"API key 筛选"});
   expect(screen.queryByLabelText("模型筛选")).toBeNull();
   const labels = () => within(screen.getByRole("region",{name:"渠道观测表"})).getAllByRole("button",{name:/^查看 .* 详情$/}).map(node => node.getAttribute("aria-label"));

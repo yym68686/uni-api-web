@@ -42,14 +42,14 @@ it("filters the active source by model and never shows the previous source's sam
   let finishWest!: (value: Response) => void;
   const west = new Promise<Response>(resolve => {finishWest = resolve;});
   const {request} = mount(source => source === "east" ? Response.json(forSource("华东渠道")) : west);
-  expect(await screen.findByRole("button",{name:"model-adefault"})).toBeVisible();
+  expect(await screen.findByRole("button",{name:"model-a"})).toHaveAttribute("title","model-a");
   fireEvent.change(screen.getByRole("combobox",{name:"按对外模型筛选"}),{target:{value:"model-a"}});
   expect(screen.queryByRole("button",{name:"测试组"})).toBeNull();
   fireEvent.change(screen.getByRole("combobox",{name:"来源"}),{target:{value:"west"}});
-  expect(screen.queryByRole("button",{name:"model-adefault"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"model-a"})).toBeNull();
   expect(screen.getByRole("button",{name:"创建分组"})).toBeDisabled();
   finishWest(Response.json(forSource("华西渠道")));
-  fireEvent.click(await screen.findByRole("button",{name:"model-adefault"}));
+  fireEvent.click(await screen.findByRole("button",{name:"model-a"}));
   const details = screen.getByRole("dialog",{name:"路由分组详情"});
   expect(within(details).getByText("华西渠道")).toBeVisible();
   expect(within(details).queryByText("华东渠道")).toBeNull();
@@ -64,7 +64,7 @@ it("does not fall back to a different source when a linked source is missing", a
   expect(screen.getByRole("combobox",{name:"来源"})).toHaveValue("");
   expect(request).toHaveBeenCalledTimes(1);
   fireEvent.change(screen.getByRole("combobox",{name:"来源"}),{target:{value:"east"}});
-  expect(await screen.findByRole("button",{name:"model-adefault"})).toBeVisible();
+  expect(await screen.findByRole("button",{name:"model-a"})).toBeVisible();
 });
 
 it("intersects source, model and Key filters, keeping disabled Keys and shared groups visible", async () => {
@@ -73,13 +73,13 @@ it("intersects source, model and Key filters, keeping disabled Keys and shared g
   const key = screen.getByRole("combobox",{name:"按 API Key 筛选"});
   expect(within(key).getByRole("option",{name:/测试 Key.*已停用/})).toBeVisible();
   fireEvent.change(key,{target:{value:"routine"}});
-  expect(screen.getByRole("button",{name:"model-adefault"})).toBeVisible();
+  expect(screen.getByRole("button",{name:"model-a"})).toBeVisible();
   expect(screen.queryByRole("button",{name:"测试组"})).toBeNull();
   fireEvent.change(key,{target:{value:"trial"}});
-  expect(screen.getByRole("button",{name:"model-adefault"})).toBeVisible();
+  expect(screen.getByRole("button",{name:"model-a"})).toBeVisible();
   expect(screen.getByRole("button",{name:"测试组"})).toBeVisible();
   fireEvent.change(screen.getByRole("combobox",{name:"按对外模型筛选"}),{target:{value:"model-b"}});
-  expect(screen.queryByRole("button",{name:"model-adefault"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"model-a"})).toBeNull();
 });
 
 it("puts all filters outside the table and sends a metadata-only rename for an inherited group", async () => {
@@ -93,7 +93,7 @@ it("puts all filters outside the table and sends a metadata-only rename for an i
     }
     return Response.json(routing);
   });
-  const row = (await screen.findByRole("button",{name:"model-adefault"})).closest("tr")!;
+  const row = (await screen.findByRole("button",{name:"model-a"})).closest("tr")!;
   const toolbar = row.closest("section")!.querySelector(".routing-toolbar")!;
   expect(within(toolbar as HTMLElement).getAllByRole("combobox")).toHaveLength(3);
   expect(within(toolbar as HTMLElement).getByRole("searchbox")).toBeVisible();
@@ -104,6 +104,8 @@ it("puts all filters outside the table and sends a metadata-only rename for an i
   fireEvent.click(actions.getByRole("button",{name:"重命名"}));
   const dialog = within(screen.getByRole("dialog",{name:"重命名分组"}));
   expect(dialog.queryByRole("combobox")).toBeNull();
+  expect(dialog.getByRole("textbox",{name:"分组名称"})).toHaveValue("model-a");
+  expect(dialog.getByRole("button",{name:"确认保存"})).toBeDisabled();
   fireEvent.change(dialog.getByRole("textbox",{name:"分组名称"}),{target:{value:"新的默认组名称"}});
   fireEvent.click(dialog.getByRole("button",{name:"确认保存"}));
   expect(await screen.findByRole("button",{name:"新的默认组名称"})).toBeVisible();

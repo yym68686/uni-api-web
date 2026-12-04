@@ -16,7 +16,7 @@ import type { ModelAlias } from "./ModelAliases";
 import { Spinner } from "./ui";
 import { automaticChannelDocument } from "./channelProtocol";
 import { CompactDialogHeader } from "./CompactDialog";
-import { routeGroupsPath, type RouteGroups } from "./routeGroupData";
+import { routeGroupModelLabel, routeGroupsPath, type RouteGroups } from "./routeGroupData";
 
 type Document = Record<string, unknown>;
 interface Schema {
@@ -518,7 +518,7 @@ export function CreateChannel({
                   <select value={routeGroup} onChange={event => setRouteGroup(event.target.value)}
                     disabled={routing.isFetching || !routing.data?.writable}>
                     <option value="">{routing.isFetching ? "读取中…" : "选择路由分组"}</option>
-                    {routing.data?.groups.map(group => <option key={group.id} value={group.id}>{group.name} · {group.model}
+                    {routing.data?.groups.map(group => <option key={group.id} value={group.id}>{routeGroupModelLabel(group)}
                       {group.legacy_key_id ? ` · ${routing.data?.keys.find(key => key.id === group.legacy_key_id)?.name || "旧路由"}` : ""}</option>)}
                   </select>
                 </label> : <label>

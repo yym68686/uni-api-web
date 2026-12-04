@@ -7,7 +7,7 @@ import { CircleCheck, Copy, KeyRound, Layers, Plus, RefreshCw, Search } from "./
 import { IntentMenu } from "./IntentMenu";
 import { invalidateModelRoutes, legacyRoute, modelRouteWrites, type ModelAction } from "./modelRouteWrites";
 import { SUB_MODELS } from "./sub2apiModels";
-import { routeGroupsOptions, routeGroupsPath, type CallingKey, type RouteGroups, type RoutingGroup } from "./routeGroupData";
+import { isDefaultRouteGroup, routeGroupDisplayName, routeGroupsOptions, routeGroupsPath, type CallingKey, type RouteGroups, type RoutingGroup } from "./routeGroupData";
 import { useCallingKeyCopy } from "./useCallingKeyCopy";
 import "./routeGroups.css";
 
@@ -30,7 +30,6 @@ type Pending = { id: string; create: boolean; rename?: Extract<Action,{action:"r
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : "无法确认在线配置。";
 const matches = (query: string, ...values: string[]) => values.some(value => value.toLowerCase().includes(query.trim().toLowerCase()));
-const defaultName = (group: RoutingGroup) => group.name === `${group.model}default`;
 
 function KeyState({callingKey}: {callingKey: CallingKey}) {
   return <span className={`routing-key-state ${callingKey.enabled ? "is-enabled" : ""}`}>
@@ -294,9 +293,12 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
                 <tbody>{visibleGroups.map(group => {
                   const count = assignedKeys.get(group.id)?.length ?? 0;
                   const attached = !!channel && group.channels.includes(channel.name);
+                  const isDefault = isDefaultRouteGroup(group);
+                  const name = routeGroupDisplayName(group);
                   return <tr className="routing-row" key={group.id}>
-                    <th scope="row"><button type="button" className="routing-group-name" title={group.name} onClick={event => inspectGroup(group.id,event.currentTarget)}>{group.name}</button>
-                      <span className="routing-row-meta" title={group.legacy_key_id ? `${group.model} · 沿用 ${keyNames.get(group.legacy_key_id) || "旧 Key"}` : group.model}><span>{group.model}</span>{page && defaultName(group) && <span className="routing-default-tag">默认</span>}{group.legacy_key_id && <span>沿用 {keyNames.get(group.legacy_key_id) || "旧 Key"}</span>}</span></th>
+                    <th scope="row"><button type="button" className="routing-group-name" title={name} onClick={event => inspectGroup(group.id,event.currentTarget)}>{name}</button>
+                      <span className="routing-row-meta" title={group.legacy_key_id ? `${group.model} · 沿用 ${keyNames.get(group.legacy_key_id) || "旧 Key"}` : group.model}>
+                        {isDefault ? <span className="routing-default-tag">默认</span> : <span>{group.model}</span>}{group.legacy_key_id && <span>沿用 {keyNames.get(group.legacy_key_id) || "旧 Key"}</span>}</span></th>
                     <td><span className="routing-usage"><span>{group.channels.length} 渠道</span><span>{count} Key</span></span></td>
                     <td><div className="routing-actions routing-group-actions">
                       {pickGroup ? <button type="button" className="button small" disabled={!writable || attached}
@@ -307,7 +309,7 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
                       <button type="button" className="button small" disabled={!writable} onClick={() => begin({type:"rename",group})}>重命名</button>
                       <button type="button" className="button small" disabled={!writable || !!group.legacy_key_id || count > 0}
                         title={count ? "先从调用 Key 解除分组引用" : undefined}
-                        onClick={() => begin({type:"confirm",title:"删除路由分组",description:`删除「${group.name}」不会移除上游渠道。`,action:{action:"remove_group",id:group.id}})}>删除</button></>}
+                        onClick={() => begin({type:"confirm",title:"删除路由分组",description:`删除「${name}」不会移除上游渠道。`,action:{action:"remove_group",id:group.id}})}>删除</button></>}
                     </div></td>
                   </tr>;
                 })}</tbody>
@@ -347,6 +349,7 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
               <thead><tr><th scope="col" className="routing-model-toggle">开放</th><th scope="col">对外模型</th><th scope="col">路由分组</th></tr></thead>
               <tbody>{visibleRoutes.map(({model,binding,imported,group}) => {
                 const groupID = binding || imported?.id;
+                const groupName = group && routeGroupDisplayName(group);
                 const options = (byModel.get(model) ?? []).filter(item => item.id !== imported?.id);
                 if (imported) options.unshift(imported);
                 const labels = options.map(item => {
@@ -355,7 +358,7 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
                   const users = assignedKeys.get(item.id)?.map(key => keyLabels.get(key.id));
                   const origin = source ? `来源 Key：${keyLabels.get(source) ?? "不在当前列表"}` : users?.length
                     ? `使用 Key：${users.join("、")}` : "未绑定 Key";
-                  return `${item.name} · ${origin}${isImported ? " · 已接入渠道" : ""}`;
+                  return `${routeGroupDisplayName(item)} · ${origin}${isImported ? " · 已接入渠道" : ""}`;
                 });
                 const counts = new Map<string,number>();
                 for (const label of labels) counts.set(label,(counts.get(label) ?? 0) + 1);
@@ -388,7 +391,7 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
                       {optionLabels.map(item => <option key={item.id} value={item.id}>{item.text}</option>)}
                     </select>
                     {group && <button type="button" className="routing-text-button routing-inline-inspect" title="查看分组"
-                      aria-label={`查看分组 ${group.name}（${model}）`}
+                      aria-label={`查看分组 ${groupName}${groupName === model ? "" : `（${model}）`}`}
                       onClick={event => inspectGroup(group.id,event.currentTarget)}><Layers /></button>}
                   </div></td></tr>;
               })}</tbody></table>
@@ -489,7 +492,7 @@ function GroupInspection({group,keys,close,restoreFocus}: {group:RoutingGroup;ke
     <Dialog.Content className="guide-dialog compact-dialog routing-inspect-dialog" onCloseAutoFocus={event => {event.preventDefault();restoreFocus();}}>
       <CompactDialogHeader context={`对外模型：${group.model}`}>路由分组详情</CompactDialogHeader>
       <div className="compact-dialog-scroll routing-inspect-body">
-        <h3>{group.name}</h3>
+        <h3>{routeGroupDisplayName(group)}</h3>
         <p>{group.legacy_key_id ? "沿用旧路由策略。下方为已配置的渠道顺序。" : "按下列顺序尝试可用渠道。"}</p>
         <h4>使用此分组的 Key（{keys.length}）</h4>
         {keys.length ? <ul className="routing-linked-keys">{keys.map(key => <li key={key.id}>{key.name}{!key.enabled && " · 已停用"}</li>)}</ul> : <p>暂无 Key 使用。</p>}
@@ -509,7 +512,8 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
   close:()=>void; reconcile:()=>void; submit:(action:Action)=>void; acknowledge:()=>void; restoreFocus:()=>void;
 }) {
   const initial = edit.type === "group" || edit.type === "rename" ? edit.group : undefined;
-  const [name,setName] = useState(initial?.name || (edit.type === "renameKey" ? edit.key.name : ""));
+  const initialName = initial ? routeGroupDisplayName(initial) : edit.type === "renameKey" ? edit.key.name : "";
+  const [name,setName] = useState(initialName);
   const [model,setModel] = useState(initial?.model || "");
   const [modelQuery,setModelQuery] = useState("");
   const [channels,setChannels] = useState(initial?.channels || []);
@@ -533,8 +537,8 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
   const action:Action | undefined = edit.type === "confirm" ? edit.action :
     edit.type === "create" ? (name.trim() ? {action:"create_key",name:name.trim()} : undefined) :
     edit.type === "renameKey" ? (name.trim() && name.trim() !== edit.key.name ? {action:"rename_key",id:edit.key.id,name:name.trim()} : undefined) :
-    edit.type === "rename" ? (name.trim() && name.trim() !== edit.group.name ? {action:"rename_group",id:edit.group.id,model:edit.group.model,name:name.trim()} : undefined) :
-    edit.type === "group" ? (name.trim() && model ? {action:"save_group",id:initial!.id,name:name.trim(),model,channels,disabled} : undefined) :
+    edit.type === "rename" ? (name.trim() && name.trim() !== initialName ? {action:"rename_group",id:edit.group.id,model:edit.group.model,name:name.trim()} : undefined) :
+    edit.type === "group" ? (name.trim() && model ? {action:"save_group",id:edit.group.id,name:name.trim() === initialName ? edit.group.name : name.trim(),model,channels,disabled} : undefined) :
     upstream ? {action:"site_channel", id:edit.group.id, model:edit.group.model, account_id:edit.account, site_group_id:edit.siteGroup, upstream_model:upstream} : undefined;
   function apply(event:FormEvent) {
     event.preventDefault();
@@ -547,7 +551,7 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
   }
   let fields:ReactNode;
   if (edit.type === "site") fields = <>
-    <p className="dialog-field-full">对外模型 {edit.group.model} · 加到「{edit.group.name}」末尾。</p>
+    <p className="dialog-field-full">对外模型 {edit.group.model} · 加到「{routeGroupDisplayName(edit.group)}」末尾。</p>
     {edit.keyCount > 1 && <p className="dialog-field-full">这会同时影响使用该分组的 {edit.keyCount} 个 Key。</p>}
     {edit.group.legacy_key_id && <p className="dialog-field-full">添加后，此旧模型路由切换到分组的固定顺序。</p>}
     <label className="dialog-field dialog-field-full">上游已验证模型

@@ -153,6 +153,22 @@ it("loads caller keys inside channel management without depending on observation
   await user.selectOptions(screen.getByLabelText("调用 API key"), "caller-key");
   expect(screen.getByLabelText("调用 API key")).toHaveValue("caller-key");
 });
+
+it("shows a default group's model name in channel creation but selects its original ID", async () => {
+  const model = "gemini-4-hydrogen";
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/schema")
+    ? Response.json({...schema, route_groups: true})
+    : Response.json({writable: true, keys: [], groups: [
+      {id: "default-id", name: `${model}default`, model, channels: [], disabled: []},
+      {id: "custom-id", name: "备用default", model, channels: [], disabled: []},
+    ]})));
+  const user = await mount();
+  expect(await screen.findByRole("option", {name: model})).toHaveValue("default-id");
+  expect(screen.getByRole("option", {name: `备用default · ${model}`})).toHaveValue("custom-id");
+  await user.selectOptions(screen.getByRole("combobox", {name: "路由分组"}), "default-id");
+  expect(screen.getByRole("combobox", {name: "路由分组"})).toHaveValue("default-id");
+});
+
 async function fill(user: ReturnType<typeof userEvent.setup>) {
   await user.type(screen.getByLabelText("渠道名称"), "my-channel.1");
   await user.selectOptions(screen.getByLabelText("渠道引擎"), "claude");

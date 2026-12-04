@@ -44,6 +44,10 @@ try {
     return value.result.value;
   };
   const click=(selector,text)=>until(()=>run(`(() => {const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find(x => (x.getAttribute('aria-label') || x.textContent.trim()) === ${JSON.stringify(text)} && !x.disabled); if (!el) return false; el.focus({preventScroll:true}); el.click(); return true;})()`),text);
+  const keyAction=async (key, action) => {
+    await click('.routing-keys-table button',`${key} 的操作`);
+    await click('.routing-keys-table [role=menuitem]',action);
+  };
   const change=(selector,value)=>run(`(() => {
     const el=document.querySelector(${JSON.stringify(selector)});
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,${JSON.stringify(value)});
@@ -274,8 +278,9 @@ try {
       const modelBounds = () => run(`[...document.querySelectorAll('.routing-key-editor-tools,.routing-model-table thead,.routing-model-table tr:has(${checkbox}),.routing-key-editor .compact-dialog-footer')]
         .map(node=>{const rect=node.getBoundingClientRect();return [rect.x,rect.y,rect.width,rect.height]})`);
       const inlineBefore = await bounds();
-      await click('.routing-keys-table button','编辑 演示 Key');
+      await keyAction('演示 Key','编辑');
       await until(()=>run(`document.querySelector('${checkbox}')?.checked`),'checked model in Key editor');
+      assert.match(await run(`document.querySelector('${groupMenu}').selectedOptions[0]?.textContent`),/^gpt-6\.2-astra · 来源 Key：演示 Key$/);
       const stable = await modelBounds();
       await click('.routing-model-table input',`对外开放 ${model}`);
       await until(()=>run(`document.querySelector('.routing-inline-message').textContent === '正在保存…'`),'awaiting model mutation');
@@ -283,7 +288,7 @@ try {
         const dlg=document.querySelector('.routing-key-editor');
         const enabled=text=>[...dlg.querySelectorAll('button')].some(button=>(button.getAttribute('aria-label') || button.textContent.trim())===text && !button.disabled);
         return [...dlg.querySelectorAll('input[type=checkbox]')].filter(box=>!box.disabled).length===34
-          && !dlg.querySelector('${groupMenu}').disabled && ['关闭','完成','查看此 Key 的分组','查看分组 gpt-6.2-astradefault（gpt-6.2-astra）'].every(enabled);
+          && !dlg.querySelector('${groupMenu}').disabled && ['关闭','完成','查看此 Key 的分组','查看分组 gpt-6.2-astra'].every(enabled);
       })()`),'only the submitted checkbox may be disabled');
       assert.deepEqual(await modelBounds(),stable);
       same(inlineBefore,await bounds(),`${width}/${mode} pending model update`);
@@ -304,11 +309,11 @@ try {
       await click('.routing-key-editor button','完成');
       if (mode==='success') {
         const keyBounds=await bounds();
-        await click('.routing-keys-table button','编辑 实验 Key');
+        await keyAction('实验 Key','编辑');
         await until(()=>run(`document.querySelectorAll('.routing-model-table tbody tr').length === 1`),'alternate Key model table');
         same(keyBounds,await bounds(),`${width} alternate Key editor`);
         await click('.routing-key-editor button','完成');
-        await click('.routing-keys-table button','编辑 演示 Key');
+        await keyAction('演示 Key','编辑');
         await until(()=>run(`document.querySelectorAll('.routing-model-table tbody tr').length === 35`),'default Key model table');
         await change(groupMenu,'custom-experiment');
         await until(()=>run(`document.querySelectorAll('[role=dialog]').length === 1 &&
@@ -316,16 +321,16 @@ try {
           !document.querySelector('${checkbox}').checked &&
           document.querySelector('.routing-key-editor-receipt')?.textContent.includes('已保存并核对')`),'group changes inline without republishing the model');
         same(keyBounds,await bounds(),`${width} model assignment saved`);
-        await click('.routing-scroll button','查看分组 claude-fable-5-2default（claude-fable-5-2）');
+        await click('.routing-scroll button','查看分组 claude-fable-5-2');
         await until(()=>run(`document.querySelector('.routing-inspect-order')?.children.length===2`),'read-only group detail');
         same(keyBounds,await bounds(),`${width} group inspection`);
         await click('.routing-inspect-dialog button','完成');
         await click('.routing-key-editor button','完成');
-        await click('.routing-keys-table button','重命名 演示 Key');
+        await keyAction('演示 Key','重命名');
         await until(()=>run(`document.querySelector('.routing-edit-dialog fieldset input')?.value === '演示 Key'`),'rename a protected Key');
         await change('.routing-edit-dialog fieldset input','演示业务 Key');
         await receipt(keyBounds,width,mode);
-        await until(()=>run(`!!document.querySelector('.routing-keys-table button[aria-label="重命名 演示业务 Key"]')`),'new Key name');
+        await until(()=>run(`!!document.querySelector('.routing-keys-table button[aria-label="演示业务 Key 的操作"]')`),'new Key name');
         await command('Network.setCookie',{name:'visual_audit_mode',value:'read-error',url:origin});
         await click('.routing-toolbar button','刷新配置');
         same(keyBounds,await bounds(),`${width} refresh pending`);
@@ -339,11 +344,11 @@ try {
         same(keyBounds,await bounds(),`${width} refresh recovery`);
       }
       const keyBefore=await bounds();
-      await click('.routing-keys-table button','恢复启用');
+      await keyAction('实验 Key','恢复启用');
       same(keyBefore,await bounds(),`${width}/${mode} Key dialog`);
       await receipt(keyBefore,width,mode);
       if (mode==='success') {
-        await click('.routing-keys-table button','编辑 实验 Key');
+        await keyAction('实验 Key','编辑');
         await click('.routing-key-editor button','查看此 Key 的分组');
         await until(()=>run(`location.hash === '#view=route-groups&source=source-1&key=alternate' && document.querySelectorAll('.routing-group-name').length === 1 && document.querySelector('.routing-group-name').textContent === '实验分组'`),'same-source and Key-filtered shortcut');
         await change('.routing-source-filter select','source-2');
@@ -373,7 +378,7 @@ try {
       } else {
         await command('Page.navigate',{url:origin+'/?layout='+width+'-'+mode+'#view=route-groups&source=source-1'});
       }
-      await until(()=>run(`document.querySelector('.routing-row')?.textContent.includes('default')`),'old route');
+      await until(()=>run(`document.querySelector('.routing-row .routing-default-tag') && !document.querySelector('.routing-group-name').textContent.endsWith('default')`),'default route shows its model name');
       await pause(150);
       const before=await bounds();
       if (mode==='success') {

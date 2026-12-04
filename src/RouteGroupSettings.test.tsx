@@ -83,10 +83,10 @@ it("distinguishes imported and inherited groups by their current source Key name
   const editor = await openKey("第三个 Key");
   const select = editor.getByRole("combobox",{name:"m 的路由分组"});
   expect(within(select).getAllByRole("option")).toHaveLength(2);
-  expect(within(select).getByRole("option",{name:"mdefault · 来源 Key：生产服务"})).toHaveValue("g");
-  expect(select).toHaveAttribute("title","mdefault · 来源 Key：实验服务 · 已接入渠道");
+  expect(within(select).getByRole("option",{name:"m · 来源 Key：生产服务"})).toHaveValue("g");
+  expect(select).toHaveAttribute("title","m · 来源 Key：实验服务 · 已接入渠道");
   client.setQueryData(["route-groups","one"],{...view,keys:view.keys.map(key => key.id === "new" ? {...key,name:"更名后的服务"} : key)});
-  expect(await within(select).findByRole("option",{name:"mdefault · 来源 Key：更名后的服务 · 已接入渠道"})).toHaveValue("owned");
+  expect(await within(select).findByRole("option",{name:"m · 来源 Key：更名后的服务 · 已接入渠道"})).toHaveValue("owned");
 });
 
 it("uses one keyboard-accessible menu per row and leaves read-only actions available", async () => {
@@ -188,7 +188,7 @@ it("keeps a long definite rejection in its dialog and leaves the original routes
   expect(mutations).toHaveLength(1);
 });
 
-it("keeps other keys' authorizations out of the detail table and exposes the default group's full name and channel order", async () => {
+it("keeps other keys' authorizations out of the detail table and shows the default model name and channel order", async () => {
   setup(() => Response.json(base),overview);
   await keyMenuButton();
   expect(screen.getByRole("table",{name:"调用 Key 列表"})).toBeVisible();
@@ -196,12 +196,12 @@ it("keeps other keys' authorizations out of the detail table and exposes the def
   expect(screen.getByText("受保护")).toBeVisible();
   expect((await openKeyMenu()).queryByRole("menuitem",{name:"删除 Key"})).toBeNull();
   const key = await openKey();
-  const inspect = key.getByRole("button",{name:"查看分组 mdefault（m）"});
+  const inspect = key.getByRole("button",{name:"查看分组 m"});
   expect(key.getByRole("combobox",{name:"m 的路由分组"})).toHaveValue("g");
   expect(screen.queryByRole("rowheader",{name:"other"})).toBeNull();
   fireEvent.click(inspect);
   const details = screen.getByRole("dialog",{name:"路由分组详情"});
-  expect(within(details).getByRole("heading",{name:"mdefault"})).toBeVisible();
+  expect(within(details).getByRole("heading",{name:"m"})).toBeVisible();
   const order = details.querySelector("ol")!;
   expect(within(order).getAllByRole("listitem").map(row=>row.textContent)).toEqual(["1second","2first"]);
   fireEvent.click(within(details).getByRole("button",{name:"完成"}));
@@ -362,13 +362,18 @@ it("stops, restores and deletes an ordinary Key without overwriting its model gr
 });
 
 it("preserves the channel attachment entry point without exposing Key lifecycle actions", async () => {
-  setup(() => Response.json(base),overview,{channel:{name:"candidate",models:["m"]}});
+  const {mutations} = setup(() => Response.json(base),overview,{channel:{name:"candidate",models:["m"]}});
   expect(await screen.findByRole("dialog",{name:"渠道接入路由分组"})).toBeVisible();
-  expect(await screen.findByRole("button",{name:"mdefault"})).toBeVisible();
+  const row = (await screen.findByRole("button",{name:"m"})).closest("tr")!;
   expect(screen.queryByRole("button",{name:"实验分组"})).toBeNull();
   expect(screen.queryByRole("button",{name:"创建 Key"})).toBeNull();
-  fireEvent.click(within(screen.getByRole("row",{name:/mdefault/})).getByRole("button",{name:"加入分组"}));
-  expect(screen.getByRole("list",{name:"分组渠道顺序"})).toHaveTextContent("candidate");
+  fireEvent.click(within(row).getByRole("button",{name:"加入分组"}));
+  const edit = within(screen.getByRole("dialog",{name:"编辑路由分组"}));
+  expect(edit.getByRole("list",{name:"分组渠道顺序"})).toHaveTextContent("candidate");
+  expect(edit.getByRole("textbox",{name:"分组名称"})).toHaveValue("m");
+  fireEvent.click(edit.getByRole("button",{name:"确认保存"}));
+  await waitFor(() => expect(screen.queryByRole("dialog",{name:"编辑路由分组"})).toBeNull());
+  expect(mutations).toEqual([expect.objectContaining({action:"save_group",id:"g",name:"mdefault",channels:["second","first","candidate"]})]);
 });
 
 it.each(["partial","unknown"])("reconciles a %s create without sending a second mutation", async scenario => {
