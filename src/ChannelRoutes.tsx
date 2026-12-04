@@ -175,7 +175,10 @@ export function ChannelRoutes({
                       )}
                     </div>
                   </div>
-                  <RouteModelTable rows={models} orders={query.data?.route_orders?.[key]} orderUnavailable={query.data?.route_orders_unavailable} />
+                  <RouteModelTable rows={models}
+                    orders={query.data?.route_orders == null ? undefined : query.data.route_orders[key] ?? {}}
+                    orderUnavailable={query.isError || query.data?.route_orders_unavailable ||
+                      (query.data?.route_orders != null && query.data.snapshot_consistent === false)} />
                 </article>
               );
             })}
@@ -192,6 +195,7 @@ export function RouteModelTable({
   rows,
   showChannel = false,
   orders,
+  orderPending,
   orderUnavailable,
 }: {
   rows: {
@@ -204,12 +208,14 @@ export function RouteModelTable({
   }[];
   showChannel?: boolean;
   orders?: ModelRouteOrders;
+  orderPending?: boolean;
   orderUnavailable?: boolean;
 }) {
   function positionLabel(row: typeof rows[number]) {
     if (orderUnavailable) return "无法核对";
-    if (orders && Object.hasOwn(orders, row.model)) {
-      const rank = orders[row.model].indexOf(row.provider) + 1;
+    if (orderPending) return "正在核对";
+    if (orders) {
+      const rank = Object.hasOwn(orders, row.model) ? orders[row.model].indexOf(row.provider) + 1 : 0;
       return rank ? `第 ${rank} 位` : "未接入当前分组";
     }
     return row.position ? `第 ${row.position} 位` : "默认顺序";
@@ -233,7 +239,7 @@ export function RouteModelTable({
               {showChannel && <td>{row.channel}</td>}
               <td>{row.upstream_model || row.model}</td>
               <td>{row.model}</td>
-              <td>{positionLabel(row)}</td>
+              <td><span className="route-model-position">{positionLabel(row)}</span></td>
               {showProtocol && <td>{configuredChannelProtocols.find(option => option.protocol === row.upstream_protocol)?.endpoint || "渠道默认"}</td>}
             </tr>
           ))}

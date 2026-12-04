@@ -238,7 +238,7 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 		}
 		// Aggregate sorting only owns the inherited rules. An assigned
 		// model must be edited in its group, not via a second legacy order.
-		assigned, err := routingOrderDirectory(ctx, src, state)
+		assigned, err := routingOrderDirectory(ctx, src, state, false)
 		if err != nil {
 			http.Error(w, err.Error(), 409)
 			return
@@ -332,7 +332,7 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	catalogs := map[string][]batchCatalogRow{}
-	assigned, err := routingOrderDirectory(ctx, src, state)
+	assigned, err := routingOrderDirectory(ctx, src, state, false)
 	if err != nil {
 		http.Error(w, err.Error(), 409)
 		return

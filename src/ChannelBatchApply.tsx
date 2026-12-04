@@ -159,6 +159,7 @@ function BatchDialog({
         [
           "channel-management",
           "channel-routes",
+          "route-groups",
           "sub2api-imports",
           "catalog",
           "control-catalog",

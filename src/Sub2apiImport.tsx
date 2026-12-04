@@ -39,7 +39,7 @@ import {
 } from "./ChannelBindingActions";
 import { channelBindingView } from "./channelBindingView";
 import type { ChannelRoute } from "./channelRouteData";
-import { providerRoutes, useAllChannelRoutes } from "./channelRouteData";
+import { providerRoutes, routeOptions, useAllChannelRoutes } from "./channelRouteData";
 import { ModelAliases, aliasMappings } from "./ModelAliases";
 import {
   ChannelModelSelection,
@@ -235,6 +235,14 @@ function Sub2apiImportForm({
       !installed.length &&
       !configuredChannels.length &&
       !imports.isPending);
+  // A saved site-only binding has no configured/native channel to load
+  // sourceRoutes. Its old positions are inventory, not the serving order.
+  const siteRouteRead = useQuery({
+    ...routeOptions(activeSource),
+    enabled: !!activeSource && !sourceRoutes && !showForm,
+  });
+  const routeRead = sourceRoutes ?? siteRouteRead;
+  const effectiveOrders = routeRead.data?.route_orders;
   const fingerprintQuery = useSiteFingerprints(account.id, target.group_id, showForm && !editing);
   const fingerprintLoading = !editing && fingerprintQuery.isLoading;
   const fingerprintFor = (model: string) => fingerprintVerdict(fingerprintQuery.data?.get(model));
@@ -1085,8 +1093,10 @@ function Sub2apiImportForm({
                         ))}
                       </div>
                       <RouteModelTable
-                        orders={sourceRoutes?.data?.route_orders?.[activeKey]}
-                        orderUnavailable={sourceRoutes?.isError || sourceRoutes?.data?.route_orders_unavailable}
+                        orders={effectiveOrders == null ? undefined : effectiveOrders[activeKey] ?? {}}
+                        orderPending={routeRead.isPending}
+                        orderUnavailable={routeRead.isError || routeRead.data?.route_orders_unavailable ||
+                          (effectiveOrders != null && routeRead.data?.snapshot_consistent === false)}
                         showChannel={bindings.length > 1}
                         rows={bindings
                           .flatMap((binding) =>

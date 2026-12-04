@@ -320,8 +320,8 @@ type channelRoute struct {
 	Position       int    `json:"position"`
 }
 
-// The catalog already expands wildcards/nested keys and applies temporary
-// order rules. Count positions per model from that effective ordered catalog.
+// Keep the internal, editable inventory, but only report serving positions
+// from the Key's active group when the gateway supports route groups.
 func (s *Service) channelRoutes(w http.ResponseWriter, r *http.Request) {
 	src, err := s.control.source(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -346,7 +346,7 @@ func (s *Service) channelRoutes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "渠道配置读取失败", 503)
 		return
 	}
-	orders, orderErr := routingOrderDirectory(ctx, src, state)
+	orders, orderErr := routingOrderDirectory(ctx, src, state, true)
 	unavailable := []string{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -418,40 +418,17 @@ func (s *Service) channelRoutes(w http.ResponseWriter, r *http.Request) {
 	for i := range data {
 		data[i].OriginProvider = origins[data[i].Provider]
 	}
-	sort.Slice(data, func(i, j int) bool {
-		a, b := data[i], data[j]
-		if a.KeyPosition != b.KeyPosition {
-			return a.KeyPosition < b.KeyPosition
-		}
-		if a.Model != b.Model {
-			return a.Model < b.Model
-		}
-		return a.Position < b.Position
-	})
-	// Keep all internal model rows for editing, but never present an internal
-	// inventory slot as a serving position for an assigned model.
-	type routeScope struct{ key, model string }
-	ranks := map[routeScope]map[string]int{}
-	for key, models := range orders {
-		for model, providers := range models {
-			positions := make(map[string]int, len(providers))
-			for index, provider := range providers {
-				positions[provider] = index + 1
-			}
-			ranks[routeScope{key, model}] = positions
-		}
-	}
-	for i := range data {
-		if positions, assigned := ranks[routeScope{data[i].KeyID, data[i].Model}]; assigned {
-			data[i].Position = positions[data[i].Provider]
-		}
-	}
 	// A preview can reuse this full per-source catalog instead of fetching
 	// channel-options separately for every caller key. Fence the parallel reads
 	// with the same live revision; an inconsistent read is display-only.
 	endState, _, endErr := subGateway(ctx, src, "GET", "/v1/channel-controls", nil)
 	revision, _ := state["revision"].(string)
 	consistent := endErr == nil && orderErr == nil && revision != "" && endState["revision"] == revision
+	if !consistent && orders != nil {
+		orders = nil
+		orderErr = errManagementSourceRevision
+	}
+	rankChannelRoutes(data, orders, orderErr != nil)
 	// Classification is optional display metadata. Unavailable evidence never
 	// invents a migration candidate or makes the existing route list disappear.
 	if consistent {
@@ -471,5 +448,38 @@ func (s *Service) channelRoutes(w http.ResponseWriter, r *http.Request) {
 		"manageable":               state["temporary_channel_management"] == true,
 		"batch_revisions":          true, "atomic_batch": true, "optimize_batch": true, "checked_at": time.Now().UnixMilli(),
 		"legacy_engine_migration": state["automatic_engine"] == true,
+	})
+}
+
+func rankChannelRoutes(data []channelRoute, orders map[string]map[string][]string, unavailable bool) {
+	type scope struct{ key, model string }
+	ranks := map[scope]map[string]int{}
+	for key, models := range orders {
+		for model, providers := range models {
+			positions := make(map[string]int, len(providers))
+			for index, provider := range providers {
+				positions[provider] = index + 1
+			}
+			ranks[scope{key, model}] = positions
+		}
+	}
+	if orders != nil || unavailable {
+		for i := range data {
+			row := &data[i]
+			row.Position = ranks[scope{row.KeyID, row.Model}][row.Provider]
+		}
+	}
+	sort.SliceStable(data, func(i, j int) bool {
+		a, b := data[i], data[j]
+		if a.KeyPosition != b.KeyPosition {
+			return a.KeyPosition < b.KeyPosition
+		}
+		if a.Model != b.Model {
+			return a.Model < b.Model
+		}
+		if a.Position == 0 || b.Position == 0 {
+			return a.Position != 0
+		}
+		return a.Position < b.Position
 	})
 }

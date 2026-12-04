@@ -12,9 +12,11 @@ import (
 
 // Read the same effective groups that power channel observation. Keep the
 // internal catalog's membership (including models the Key does not expose),
-// but prefer the assigned order for channels that belong to that group.
-func routingOrderDirectory(ctx context.Context, src controlSource, state map[string]any) (map[string]map[string][]string, error) {
-	if digest, _ := state["routing_digest"].(string); digest == "" {
+// but use effective group membership and order when displaying serving ranks.
+// The legacy aggregate sorter only needs to identify persisted assignments it
+// cannot edit; inherited groups still use the rules that sorter updates.
+func routingOrderDirectory(ctx context.Context, src controlSource, state map[string]any, includeInherited bool) (map[string]map[string][]string, error) {
+	if digest, supported := state["routing_digest"].(string); !supported || (!includeInherited && digest == "") {
 		return nil, nil
 	}
 	if src.ConfigKey != "" {
@@ -26,8 +28,10 @@ func routingOrderDirectory(ctx context.Context, src controlSource, state map[str
 	}
 	var groups []targetRouteGroup
 	var keys []struct {
-		ID     string            `json:"id"`
-		Models map[string]string `json:"models"`
+		ID       string            `json:"id"`
+		Enabled  *bool             `json:"enabled"`
+		Models   map[string]string `json:"models"`
+		Disabled []string          `json:"disabled_models"`
 	}
 	if decodeMap(raw["groups"], &groups) != nil || groups == nil ||
 		decodeMap(raw["keys"], &keys) != nil || keys == nil {
@@ -35,14 +39,24 @@ func routingOrderDirectory(ctx context.Context, src controlSource, state map[str
 	}
 	byID := make(map[string]targetRouteGroup, len(groups))
 	for _, group := range groups {
-		if group.Legacy == "" {
+		if includeInherited || group.Legacy == "" {
 			byID[group.ID] = group
 		}
 	}
 	orders := make(map[string]map[string][]string, len(keys))
 	for _, key := range keys {
+		paused := make(map[string]bool, len(key.Disabled))
+		for _, model := range key.Disabled {
+			paused[model] = true
+		}
 		for model, id := range key.Models {
 			if group, ok := byID[id]; ok && group.Model == model {
+				// For display, a paused model or Key has no serving rank.
+				// For the aggregate writer its persisted assignment still owns
+				// the order, so do not let that writer fall back to legacy rules.
+				if includeInherited && (paused[model] || key.Enabled != nil && !*key.Enabled) {
+					continue
+				}
 				if orders[key.ID] == nil {
 					orders[key.ID] = map[string][]string{}
 				}
@@ -128,7 +142,10 @@ func (orders *assignedRouteOrders) apply(key, model string, moves []routeMove, a
 	for _, move := range moves {
 		if !slices.Contains(members, move.Provider) {
 			origin, adding := additions[move.Provider]
-			if !adding || !orders.exclusive(id, key, model) {
+			if !adding {
+				continue
+			}
+			if !orders.exclusive(id, key, model) {
 				continue
 			}
 			// A configured copy may replace its native member in this Key's

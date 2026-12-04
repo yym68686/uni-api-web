@@ -123,7 +123,7 @@ func subChannelOptionsData(ctx context.Context, src controlSource, query url.Val
 		if catalog.err != nil {
 			return nil, catalog.status, errors.New("无法读取当前渠道顺序")
 		}
-		orders, err := routingOrderDirectory(ctx, src, state.data)
+		orders, err := routingOrderDirectory(ctx, src, state.data, true)
 		if err != nil {
 			return nil, http.StatusConflict, err
 		}

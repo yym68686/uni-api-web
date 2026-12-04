@@ -263,6 +263,7 @@ export function useRouteSorting(scope: string) {
           "catalog",
           "control-catalog",
           "channel-controls",
+          "route-groups",
           "channel-routes",
           "channel-management",
           "sub2api-imports",

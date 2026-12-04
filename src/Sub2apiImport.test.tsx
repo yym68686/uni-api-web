@@ -63,19 +63,16 @@ const configured = (source: string): InstalledChannel => ({
   ],
 });
 function mount(checkedTarget: SubTarget = target, prices?: ModelPrice[],
-  addProps?: Pick<ComponentProps<typeof Sub2apiImport>, "initialAdd" | "submitAdd">) {
-  const data = [
+  addProps?: Pick<ComponentProps<typeof Sub2apiImport>, "initialAdd" | "submitAdd">,
+  data: InstalledChannel[] = [
     imported("primary"),
     imported("do"),
     configured("primary"),
     configured("do"),
-  ];
-  return render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
+  ]) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return {client, ...render(
+    <QueryClientProvider client={client}>
       <Tooltip.Provider>
         <Sub2apiImport
           {...addProps}
@@ -103,7 +100,7 @@ function mount(checkedTarget: SubTarget = target, prices?: ModelPrice[],
         />
       </Tooltip.Provider>
     </QueryClientProvider>,
-  );
+  )};
 }
 const route = (
   provider: string,
@@ -117,6 +114,49 @@ const route = (
   key_position: key === "key1" ? 1 : 2,
   key_prefix: key === "key1" ? "masked-one" : "masked-two",
   position,
+});
+
+it("reads the serving order for a site-only binding and never shows its obsolete saved position", async () => {
+  const model = "gemini-4-neon";
+  const vertex = "apichatgpt-vertex-1";
+  const other = "apichatgpt-other-0.4";
+  let resolveInitial!: (response: Response) => void;
+  const initial = new Promise<Response>(resolve => { resolveInitial = resolve; });
+  const response = (channels: string[], extra = {}) => Response.json({
+    data: [route(vertex, model), route(other, model)],
+    unavailable_keys: [],
+    route_orders: {key1:{[model]:channels}},
+    ...extra,
+  });
+  let next: () => Response | Promise<Response> = () => initial;
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    if (input.endsWith("/primary/channel-routes")) return next();
+    return Response.json({data:[], unavailable_sources:[]});
+  }));
+  const {client} = mount(target, undefined, undefined, [{
+    ...imported("primary"), provider: vertex, name: "apichatgpt-1",
+    models:[model], positions:{[model]:1},
+  }]);
+  const table = screen.getByRole("table", {name:"当前模型路由"});
+  const selectors = screen.getByLabelText("查看 API key");
+  const row = within(table).getByRole("row", {name:/gemini-4-neon/});
+  expect(row).toHaveTextContent("正在核对");
+  expect(row).not.toHaveTextContent("第 1 位");
+  resolveInitial(response(["sub102522", other]));
+  await within(row).findByText("未接入当前分组");
+  const refresh = () => client.invalidateQueries({queryKey:["channel-routes","primary"]});
+  next = () => response([vertex, "sub102522", other]);
+  await refresh();
+  await within(row).findByText("第 1 位");
+  next = () => response([vertex], {snapshot_consistent:false, route_orders_unavailable:true});
+  await refresh();
+  await within(row).findByText("无法核对");
+  next = () => new Response("网关暂时不可用".repeat(100), {status:503});
+  await refresh();
+  expect(row).toHaveTextContent("无法核对");
+  expect(row).not.toHaveTextContent("网关暂时不可用");
+  expect(screen.getByRole("table", {name:"当前模型路由"})).toBe(table);
+  expect(screen.getByLabelText("查看 API key")).toBe(selectors);
 });
 
 it("defaults away from an exact-group confirmed or provisional mismatch but permits explicit choice", async () => {
