@@ -206,10 +206,43 @@ func (s *Service) runAstraQualityJob(ctx, worker context.Context, job configured
 
 func astraGatewayRouteMiss(reader io.Reader) bool {
 	var response struct {
-		Error struct{ Message string } `json:"error"`
+		Error json.RawMessage `json:"error"`
 	}
-	return json.NewDecoder(io.LimitReader(reader, 4096)).Decode(&response) == nil &&
-		response.Error.Message == "No available providers at the moment: "+astraQualityModel
+	if json.NewDecoder(io.LimitReader(reader, 4096)).Decode(&response) != nil {
+		return false
+	}
+	var text string
+	if json.Unmarshal(response.Error, &text) != nil {
+		var problem struct{ Message string }
+		_ = json.Unmarshal(response.Error, &problem)
+		text = problem.Message
+	}
+	return text == "No available providers at the moment: "+astraQualityModel
+}
+
+// The inventory includes advertised models even when provider rules make this
+// particular standard request ineligible. Read authoritative effective settings
+// before billing instead of guessing eligibility from an upstream 404 message.
+func astraRouteRestriction(ctx context.Context, src controlSource, provider string) string {
+	probe, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	data, _, err := subGateway(probe, src, "GET", "/v1/channel-settings?"+url.Values{"provider": {provider}}.Encode(), nil)
+	var config struct {
+		OnlyRequestTypes []string `json:"only_request_types"`
+		Preferences      struct {
+			AcceleratedOnly bool `json:"ultrafast_only"`
+		} `json:"preferences"`
+	}
+	if err != nil || data["provider"] != provider || data["conflict"] != nil || decodeMap(data["effective"], &config) != nil {
+		return ""
+	}
+	if len(config.OnlyRequestTypes) > 0 {
+		return "渠道仅接受指定请求类型，本次未发起请求"
+	}
+	if config.Preferences.AcceleratedOnly {
+		return "渠道仅接受加速档请求，本次未发起请求"
+	}
+	return ""
 }
 
 var astraQualityHTTP = &http.Client{Timeout: 120 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -248,6 +281,10 @@ func runAstraQuality(ctx context.Context, src controlSource, provider string) Ch
 	}
 	if !supported {
 		out.Verdict, out.Message = "not_applicable", "渠道未配置此模型，未发起请求"
+		return out
+	}
+	if message := astraRouteRestriction(preflight, src, provider); message != "" {
+		out.Verdict, out.Message = "not_applicable", message
 		return out
 	}
 	probe := subProbeResponses(ctx, astraQualityHTTP, src.Key, astraQualityModel, true, func(id string) (*http.Request, error) {

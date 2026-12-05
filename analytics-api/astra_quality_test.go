@@ -67,6 +67,8 @@ func TestAstraQualityRequestAndTerminal(t *testing.T) {
 		{"terminal error", "error", "error", true},
 		{"missing correlation", "inconclusive", "unrelated", true},
 		{"gateway route restriction", "not_applicable", "route", true},
+		{"compaction only", "not_applicable", "compaction", false},
+		{"accelerated only", "not_applicable", "accelerated", false},
 		{"upstream 404", "error", "upstream", true},
 		{"unsupported gateway", "error", "old", false},
 		{"unsupported model", "not_applicable", "unsupported", false},
@@ -89,6 +91,15 @@ func TestAstraQualityRequestAndTerminal(t *testing.T) {
 						rows[0]["model"] = checkModel
 					}
 					writeJSON(w, 200, map[string]any{"data": rows})
+				case "/v1/channel-settings":
+					effective := map[string]any{}
+					if tc.mode == "compaction" {
+						effective["only_request_types"] = []string{"compaction"}
+					}
+					if tc.mode == "accelerated" {
+						effective["preferences"] = map[string]bool{"ultrafast_only": true}
+					}
+					writeJSON(w, 200, map[string]any{"provider": r.URL.Query().Get("provider"), "effective": effective})
 				case "/v1/responses":
 					calls.Add(1)
 					body, _ := io.ReadAll(r.Body)
