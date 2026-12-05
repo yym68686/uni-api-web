@@ -47,6 +47,8 @@ type siteProbeTuning struct {
 	PreviousGoodput float64
 	Healthy         map[string]int64
 	Window          siteProbeWindow
+	LastOtherHTTP   time.Time         `json:",omitzero"`
+	Ambiguous429    *siteProbe429Wave `json:",omitempty"`
 }
 
 type siteProbeWindow struct {

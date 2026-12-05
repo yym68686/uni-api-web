@@ -331,7 +331,10 @@ func (s *Service) subTestCapability(ctx context.Context, id, base, job, kind str
 		}
 		result := subCompaction{Status: "unsupported", Attempts: []subProbe{}}
 		models := subCompactionModels(subSyncModelResults(ctx, t.models))
+		var skipped map[string]bool
+		var previousResults map[string]*subCapabilityResult
 		if scoped {
+			previousResults = toolUseModelResults(t.previous)
 			for _, previous := range managementToolModels(t.previous) {
 				if !subSyncIncludesModel(ctx, previous.Model) {
 					result.Models = append(result.Models, previous)
@@ -350,6 +353,16 @@ func (s *Service) subTestCapability(ctx context.Context, id, base, job, kind str
 			probeCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 			probe := probeFn(probeCtx, client, base, key, model)
 			cancel()
+			if probe.Status == "unclassified_429" && probe.pause == nil {
+				if skipped == nil {
+					skipped = make(map[string]bool)
+				}
+				skipped[model] = true
+				if scoped {
+					result.Models = append(result.Models, subToolUseModel{Model: model, State: "interrupted", Result: previousResults[model]})
+				}
+				continue
+			}
 			if isSiteBlockedProbe(probe) {
 				_, e := s.subProbeWrite(ctx, `UPDATE console_sub_targets SET `+column+`_state='interrupted' WHERE account_id=$1 AND group_id=$2 AND `+column+`_state='running' AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$3 AND state='running' AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()))`, id, t.group, job)
 				return e
@@ -379,6 +392,19 @@ func (s *Service) subTestCapability(ctx context.Context, id, base, job, kind str
 				result.Status = "error"
 			}
 		}
+		if len(skipped) > 0 && result.Status != "supported" {
+			switch {
+			case !scoped && t.previous != nil:
+				// The group-wide probe found no new support, but did not finish
+				// checking all candidates. Do not replace its previous verdict.
+				result = *t.previous
+			case t.previous != nil && skipped[t.previous.Model]:
+				result.Status, result.Model, result.Message, result.CheckedAt = t.previous.Status, t.previous.Model, t.previous.Message, t.previous.CheckedAt
+			default:
+				result.Status = "error"
+				result.Message = "部分模型遇到来源未确认的 HTTP 429，本轮未重试"
+			}
+		}
 		if result.Message == "" {
 			if result.Status == "unsupported" {
 				result.Message = "已尝试的可用模型均未返回有效压缩输出"
@@ -386,7 +412,9 @@ func (s *Service) subTestCapability(ctx context.Context, id, base, job, kind str
 				result.Message = "尚无成功压缩结果，部分请求失败，可重新检测"
 			}
 		}
-		result.CheckedAt = time.Now().Unix()
+		if result.CheckedAt == 0 {
+			result.CheckedAt = time.Now().Unix()
+		}
 		_, e = s.subProbeWrite(ctx, `UPDATE console_sub_targets SET `+column+`_state='done',`+column+`=$4,state=CASE WHEN state IN ('queued','running') THEN 'done' ELSE state END WHERE account_id=$1 AND group_id=$2 AND `+column+`_state='running' AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$3 AND state='running' AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()))`, id, t.group, job, mustJSON(result))
 		if e != nil {
 			return e

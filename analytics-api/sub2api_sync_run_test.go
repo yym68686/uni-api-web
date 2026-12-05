@@ -112,18 +112,6 @@ func TestSiteSyncBatchCooldownKeepsReadyGroupsMoving(t *testing.T) {
 }
 
 func TestSiteProbeRateRejectionPreservesStoredResult(t *testing.T) {
-	for _, tc := range []struct {
-		name, body string
-		wantRPM    int
-	}{
-		{"account", `{"error":{"code":"rate_limit_exceeded","message":"user requests-per-minute limit exceeded"}}`, 23},
-		{"unscoped", `{"error":{"code":"rate_limit_exceeded"}}`, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) { testSiteProbeRateRejection(t, tc.body, tc.wantRPM) })
-	}
-}
-
-func testSiteProbeRateRejection(t *testing.T, body string, wantRPM int) {
 	s, id, _ := newAPITestService(t)
 	ctx := context.Background()
 	db := s.control.db
@@ -142,7 +130,7 @@ func testSiteProbeRateRejection(t *testing.T, body string, wantRPM int) {
 		calls.Add(1)
 		w.Header().Set("Retry-After", "60")
 		w.WriteHeader(429)
-		fmt.Fprint(w, body)
+		fmt.Fprint(w, `{"error":{"code":"rate_limit_exceeded","message":"user requests-per-minute limit exceeded"}}`)
 	}))
 	ctx = context.WithValue(ctx, subSyncPlanKey{}, &subSyncPlan{run: "job"})
 	err := s.subTestTargets(ctx, id, "https://usage.example", "job", false)
@@ -161,7 +149,7 @@ func testSiteProbeRateRejection(t *testing.T, body string, wantRPM int) {
 	}
 	var rpm, concurrency int
 	err = db.QueryRow(`SELECT (model_tuning->>'RPM')::int,(model_tuning->>'Current')::int FROM console_site_detection_limits WHERE scope=$1`, siteModelScope(id)).Scan(&rpm, &concurrency)
-	if err != nil || rpm != wantRPM || concurrency != 2 {
+	if err != nil || rpm != 23 || concurrency != 2 {
 		t.Fatal(rpm, concurrency, err)
 	}
 }
@@ -218,15 +206,15 @@ func TestSiteProbeRejectionScopes(t *testing.T) {
 		kind                         siteProbeLimitKind
 	}{
 		{"insufficient_quota", "", "45", "quota_rejected", siteProbeCooldownOnly},
-		{"rate_limit_exceeded", "Too many requests", "5", "rate_limited", siteProbeCooldownOnly},
-		{"rate_limit_exceeded", "", "", "rate_limited", siteProbeCooldownOnly},
+		{"rate_limit_exceeded", "Too many requests", "5", "unclassified_429", siteProbeCooldownOnly},
+		{"rate_limit_exceeded", "", "", "unclassified_429", siteProbeCooldownOnly},
 		{"rate_limit_exceeded", "group requests-per-minute limit exceeded", "5", "group_rate_limited", siteProbeGroupLimit},
 		{"group_rpm_exceeded", "", "5", "group_rate_limited", siteProbeGroupLimit},
 		{"rate_limit_exceeded", "API key 5h rate limit exceeded", "5", "group_rate_limited", siteProbeGroupLimit},
 		{"rate_limit_exceeded", "user requests-per-minute limit exceeded", "5", "rate_limited", siteProbeRateLimit},
 		{"user_rpm_exceeded", "", "", "rate_limited", siteProbeRateLimit},
 		{"concurrency_limit_exceeded", "Concurrency limit exceeded for user", "", "rate_limited", siteProbeConcurrencyLimit},
-		{"concurrency_limit_exceeded", "Image generation concurrency limit exceeded", "5", "rate_limited", siteProbeCooldownOnly},
+		{"concurrency_limit_exceeded", "Image generation concurrency limit exceeded", "5", "unclassified_429", siteProbeCooldownOnly},
 		{"unknown", "", "", "unclassified_429", siteProbeCooldownOnly},
 	} {
 		w := httptest.NewRecorder()

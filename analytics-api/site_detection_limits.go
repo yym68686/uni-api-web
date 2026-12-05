@@ -78,6 +78,7 @@ func (s *Service) saveSiteDetectionCooldown(ctx context.Context, scope string, r
 
 type siteModelBudget struct {
 	scope, group               string
+	groupID                    int64
 	rpm, concurrency, groupRPM int
 	minGap                     time.Duration
 	profile                    siteProbeProfile
@@ -85,7 +86,7 @@ type siteModelBudget struct {
 }
 
 func (s *Service) readSiteModelBudget(ctx context.Context, id string, group int64) (siteModelBudget, error) {
-	b := siteModelBudget{scope: siteModelScope(id)}
+	b := siteModelBudget{scope: siteModelScope(id), groupID: group}
 	var raw []byte
 	var base string
 	var groupRPM sql.NullInt64
@@ -114,6 +115,8 @@ func (s *Service) readSiteModelBudget(ctx context.Context, id string, group int6
 }
 
 type siteProbeReservation struct {
+	id       string
+	at       time.Time
 	revision int64
 	level    int
 	peak     int
@@ -265,7 +268,8 @@ func (s *Service) trySiteProbe(ctx context.Context, b siteModelBudget, phase, sl
 			return 250 * time.Millisecond, tx.Commit()
 		}
 		reservation.peak = active + 1
-		if _, err := tx.ExecContext(ctx, `INSERT INTO console_site_detection_slots(scope,slot,until_at) VALUES($1,$2,now()+interval '5 minutes')`, b.scope, slot); err != nil {
+		reservation.id = slot
+		if err := tx.QueryRowContext(ctx, `INSERT INTO console_site_detection_slots(scope,slot,until_at) VALUES($1,$2,clock_timestamp()+interval '5 minutes') RETURNING clock_timestamp()`, b.scope, slot).Scan(&reservation.at); err != nil {
 			return 0, err
 		}
 	}
@@ -401,9 +405,6 @@ func probeHTTPRejection(response *http.Response) (string, siteProbeLimitKind) {
 	if has("user concurrency limit", "concurrency limit exceeded for user", "用户并发限制", "用户并发数超过", "账号并发限制") {
 		return "rate_limited", siteProbeConcurrencyLimit
 	}
-	if has("rate limit", "too many requests", "too many pending requests", "request limit", "concurrency limit", "限流", "每分钟", "请求次数") || newAPIRetryAfter(response.Header.Get("Retry-After"), time.Now()) > 0 {
-		return "rate_limited", siteProbeCooldownOnly
-	}
 	return "unclassified_429", siteProbeCooldownOnly
 }
 
@@ -445,10 +446,22 @@ func (t siteProbeTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if err != nil {
 		observation.capture(slot, started, ctx.Err() == nil)
 		cancel()
+		t.recordProbeHTTPOutcome(slot, false, time.Time{}, dispatch)
 		release()
 		return nil, err
 	}
-	switch kind, limitKind := probeHTTPRejection(response); kind {
+	kind, limitKind := probeHTTPRejection(response)
+	received := time.Now()
+	var delay time.Duration
+	var retryAt time.Time
+	if kind != "" {
+		delay = newAPIRetryAfter(response.Header.Get("Retry-After"), received)
+		if delay > 0 {
+			retryAt = received.Add(delay)
+		}
+	}
+	aggregatePause := t.recordProbeHTTPOutcome(slot, kind == "unclassified_429", retryAt, dispatch)
+	switch kind {
 	case "":
 		response.Body = &siteProbeBody{ReadCloser: response.Body, done: func() {
 			timedOut := errors.Is(req.Context().Err(), context.DeadlineExceeded) && ctx.Err() == nil
@@ -460,18 +473,19 @@ func (t siteProbeTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	default:
 		response.Body.Close()
 		cancel()
-		var pause *subSyncPause
-		delay := newAPIRetryAfter(response.Header.Get("Retry-After"), time.Now())
+		pause := aggregatePause
 		var saveErr error
 		switch {
-		case limitKind == siteProbeGroupLimit && t.budget.group != "":
-			if delay == 0 {
-				delay = 30 * time.Second
+		case limitKind == siteProbeGroupLimit:
+			if t.budget.group != "" {
+				if delay == 0 {
+					delay = 30 * time.Second
+				}
+				cooldownCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
+				saveErr = t.s.saveSiteDetectionCooldown(cooldownCtx, t.budget.group, received.Add(delay), false)
+				done()
 			}
-			cooldownCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
-			saveErr = t.s.saveSiteDetectionCooldown(cooldownCtx, t.budget.group, time.Now().Add(delay), false)
-			done()
-		case kind == "rate_limited" || limitKind == siteProbeGroupLimit && delay > 0:
+		case kind == "rate_limited":
 			if delay == 0 {
 				delay = 30 * time.Second
 			}
@@ -484,7 +498,7 @@ func (t siteProbeTransport) RoundTrip(req *http.Request) (*http.Response, error)
 			log.Printf("event=site_probe_tuning_failed stage=cooldown class=%s", databaseErrorClass(saveErr))
 		}
 		if response.StatusCode == http.StatusTooManyRequests {
-			log.Printf("event=site_probe_429 account_id=%s scope=%s outcome=%s retry_after_seconds=%d in_flight=%d", t.account, limitKind, kind, int(delay.Seconds()), slot.peak)
+			log.Printf("event=site_probe_429 account_id=%s scope=%s outcome=%s retry_after_seconds=%d in_flight=%d account_cooldown=%t", t.account, limitKind, kind, int(delay.Seconds()), slot.peak, pause != nil)
 		}
 		release()
 		return nil, &siteProbeRejection{kind: kind, httpStatus: response.StatusCode, pause: pause}
@@ -525,14 +539,9 @@ func (t siteProbeTransport) updateTuning(slot siteProbeReservation, pause *subSy
 	before, previousStable, reduced := tuning.Current, tuning.Stable, false
 	switch {
 	case pause != nil:
+		tuning.Ambiguous429 = nil
 		if match && (!retry.After(now) || limitKind == siteProbeConcurrencyLimit) {
-			if limitKind == siteProbeCooldownOnly {
-				// Do not carry a pre-throttle window into the next exploration.
-				tuning.Revision++
-				tuning.Window, tuning.PreviousGoodput = siteProbeWindow{}, 0
-			} else {
-				reduced = tuning.backoff(t.budget.profile, limitKind, now)
-			}
+			reduced = tuning.backoff(t.budget.profile, limitKind, now)
 		}
 		if retry.After(pause.until) {
 			pause.until = retry
@@ -585,6 +594,8 @@ func applySiteProbeRejection(out *subProbe, err error) bool {
 			} else {
 				out.Message = "HTTP 429：该分组或测试 Key 被限流，保留上次检测结论"
 			}
+		case "unclassified_429":
+			out.Message = "HTTP 429：限流来源未确认，保留上次检测结论，本轮不重试此项"
 		default:
 			out.Message = "HTTP 429：上游拒绝或限制本次请求，保留上次检测结论"
 		}
@@ -626,7 +637,7 @@ func (s *Service) recordSiteBlockedModel(ctx context.Context, id, job string, gr
 		evidence = mustJSON(map[string]any{
 			"model": model, "checked_at": result.CheckedAt, "availability": result.Availability,
 		})
-	} else if resumable && blocked.pause != nil {
+	} else if resumable && blocked.pause != nil && blocked.Status != "unclassified_429" {
 		// A confirmed throttle refused the request. A local cooldown never
 		// sent it in the first place. Keep ambiguous failures out of the queue.
 		state = "queued"

@@ -159,6 +159,10 @@ func (s *Service) subTestAllModelTools(ctx context.Context, id, base, job string
 			cancel()
 			if isSiteBlockedProbe(probe) {
 				models[i].State = "interrupted"
+				if probe.Status == "unclassified_429" && probe.pause == nil {
+					// Preserve this model's previous evidence and keep checking siblings.
+					continue
+				}
 				return save("interrupted")
 			}
 			usage := subResult{Model: models[i].Model, Availability: probe}
