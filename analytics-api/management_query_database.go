@@ -315,7 +315,7 @@ func readConfiguredChecksFrom(ctx context.Context, db controlQueryDB, sourceID, 
  LEFT JOIN console_quality_totals h ON h.source_id=c.source_id AND h.provider=c.provider WHERE s.enabled
  AND ($1='' OR c.source_id=$1) AND ($2='' OR c.provider=$2)
  AND ($3='' OR c.model=$3 OR c.model='' OR c.model='gpt-6-astra')
- AND (NOT $4::boolean OR c.kind IN ('fast','ultrafast'))`, sourceID, provider, model, len(tiersOnly) > 0 && tiersOnly[0])
+ AND c.kind<>$5 AND (NOT $4::boolean OR c.kind IN ('fast','ultrafast'))`, sourceID, provider, model, len(tiersOnly) > 0 && tiersOnly[0], astraQualityRule)
 	if err != nil {
 		return nil, err
 	}

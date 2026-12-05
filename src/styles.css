@@ -2303,8 +2303,14 @@ nav > button.active > svg {
 .check-table .check-answer { max-width: 360px; min-width: 150px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .check-table { min-width: 860px; }
 .latest-channel-check { min-width:120px; }
-.latest-channel-check > small { display:block;font-size:10px;margin-top:5px; }
-.latest-channel-check > .check-status { display:flex; }
+.channel-quality-feedback { display:block;min-height:1em;font-size:10px;color:var(--muted);white-space:nowrap; }
+.latest-channel-check .quality-status-stack { min-height:30px;justify-content:center; }
+.observation-detection-actions .quality-row-action { width:96px;justify-content:center;white-space:nowrap; }
+.quality-evidence { overflow-wrap:anywhere; }
+.quality-drawings { display:flex;gap:8px;max-width:100%;overflow-x:auto; }
+.quality-drawings > div { min-width:0;flex:1 0 140px; }
+.quality-drawings pre, .quality-history-drawing { max-width:100%;max-height:180px;overflow:auto;font-size:9px;margin:3px 0 0;white-space:pre; }
+.quality-batch-model { max-width:130px;font:inherit;color:var(--text);background:var(--input);border:1px solid var(--line);border-radius:6px;padding:3px; }
 
 .control-reset-action { position:relative;flex-shrink:0; }
 .control-reset-action > .tip-target { display:flex; }

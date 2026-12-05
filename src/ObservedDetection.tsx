@@ -26,6 +26,7 @@ import { Spinner } from "./ui";
 import { isServiceTier, serviceTierFilterLabels } from "./serviceTierStatus";
 import { observedTierTarget, refreshTierViews, submitTierChecks, tierRecord, tierResultStatus,
   useTierChecks, useTierMembers, type TierTarget } from "./serviceTierTable";
+import { astraQualityModel, isAstraQualityRow, legacyQualityModel, modelQualityBatchLimit } from "./modelQuality";
 
 type Target = { source_id: string; provider: string; model: string; scope?: string };
 type Fingerprints = Pick<
@@ -48,6 +49,7 @@ export function useObservedDetection(
     detectionProjects,
   );
   const [expanded, setExpanded] = useState(false);
+  const [qualityPreference, setQualityPreference] = useState<"astra" | "legacy">("legacy");
   const [notices, setNotices] = useState(new Map<string, { text: string; error?: boolean }>());
   const [submitting, setSubmitting] = useState<Set<string>>(new Set());
   const inFlight = useRef(new Set<string>());
@@ -82,9 +84,11 @@ export function useObservedDetection(
       ),
     [configured.data],
   );
-  const qualityRows = project === "quality"
-    ? checkTargets(rows).filter(row => row.source_id && !checks.pending.has(providerId(row)))
-    : [];
+  const hasAstra = !!checks.astra && rows.some(isAstraQualityRow);
+  const hasLegacy = rows.some(row => !isAstraQualityRow(row));
+  const astraBatch = hasAstra && (!hasLegacy || qualityPreference === "astra");
+  const qualityRows = project === "quality" ? checkTargets(rows.filter(row => isAstraQualityRow(row) === astraBatch))
+    .filter(row => row.source_id && (astraBatch ? !checks.astra?.pending(row) : !checks.pending.has(providerId(row)))) : [];
 
   function targetFor(row: Channel): Target | undefined {
     if (!row.source_id) return;
@@ -134,7 +138,12 @@ export function useObservedDetection(
     }
   }
   const total = project === "quality" ? qualityRows.length : batchTargets.size;
-  const batchIssue = !additional
+  const batchIssue = project === "quality" && astraBatch
+    ? checks.astra?.error ? "检测状态读取失败，请刷新后重试。"
+      : checks.astra?.loading ? "正在读取检测状态…"
+      : total > modelQualityBatchLimit ? `单次最多提交 ${modelQualityBatchLimit} 项检测，请缩小筛选范围。`
+      : !total ? "当前筛选没有可提交的检测对象。" : ""
+    : !additional
     ? ""
     : detection.isError
       ? "检测开关读取失败，无法批量检测。"
@@ -217,21 +226,26 @@ export function useObservedDetection(
     tierChecks,
     tierMembers,
     tierTargetFor,
-    notice: notices.get(batchKey),
+    hasQualityChoice: hasAstra && hasLegacy,
+    astraBatch,
+    setQualityPreference,
+    notice: project === "quality" ? checks.astra?.notice : notices.get(batchKey),
     active: activeBatches.has(batchKey),
     select(next: typeof project) {
       setNotice(undefined);
+      checks.astra?.clearNotice();
       selectProject(next);
     },
     open: () => setExpanded(true),
     close() {
       if (project === "quality") checks.stop();
+      checks.astra?.clearNotice();
       setNotice(undefined);
       setExpanded(false);
     },
     runAll: () =>
       project === "quality"
-        ? checks.runAll(qualityRows)
+        ? astraBatch ? !batchIssue && checks.astra?.submit(qualityRows) : checks.runAll(qualityRows)
         : !batchIssue && queue([...batchTargets.values()]),
     rowAction(row: Channel) {
       const target = targetFor(row);
@@ -276,13 +290,21 @@ export function ObservedDetectionActions({
   const quality = detection.project === "quality";
   const count = quality && checks.batch ? checks.batch.total : detection.total;
   const runLabel = `一键${quality ? "检测" : detectionProjectLabels[detection.project]} · ${count}`;
-  const busy = quality ? !!checks.batch : detection.active;
+  const busy = quality ? !!checks.batch || detection.astraBatch && !!checks.astra?.submitting : detection.active;
   return (
     <div className="check-toolbar-actions">
-      {detection.expanded && quality && checks.batch && (
+      {detection.expanded && quality && !detection.astraBatch && checks.batch && (
         <span className="muted" role="status">
           {checks.batch.done} / {checks.batch.total}
         </span>
+      )}
+      {detection.expanded && quality && detection.hasQualityChoice && (
+        <select className="quality-batch-model" aria-label="批量检测模型"
+          value={detection.astraBatch ? "astra" : "legacy"} disabled={busy}
+          onChange={event => detection.setQualityPreference(event.target.value === "astra" ? "astra" : "legacy")}>
+          <option value="legacy">{legacyQualityModel}</option>
+          <option value="astra">{astraQualityModel}</option>
+        </select>
       )}
       <DetectionAction
         projects={detectionProjects}
@@ -325,7 +347,7 @@ export function ObservedDetectionActions({
           onClick={detection.close}
         >
           <X size={14} />
-          {quality ? "取消检测" : "收起检测"}
+          {quality && (!detection.astraBatch || checks.batch) ? "取消检测" : "收起检测"}
         </button>
       )}
     </div>

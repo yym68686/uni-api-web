@@ -57,13 +57,15 @@ interface HistoryEntry {
     text?: string;
     message?: string;
     duration_ms?: number;
+    shape?: { score: number; threshold: number };
+    request_id?: string;
     quality?: { text?: string; message?: string; duration_ms?: number; response_model?: string; http_status?: number };
   };
 }
 interface HistoryPage { data: HistoryEntry[]; summary: QualitySummary; next: string }
 const labels: Record<string, string> = {
   pass: "不降智", fail: "降智", inconclusive: "无法判定", error: "检测失败",
-  running: "检测中", interrupted: "已中断", skipped: "未执行", cancelled: "已取消",
+  running: "检测中", interrupted: "已中断", skipped: "未执行", cancelled: "已取消", not_applicable: "不适用",
 };
 export function QualityHistory({ path, revision, title = "降智检测历史" }: { path: string; revision?: string | number; title?: string }) {
   const [expanded, setExpanded] = useState(false);
@@ -91,7 +93,16 @@ export function QualityHistory({ path, revision, title = "降智检测历史" }:
                 return <tr key={entry.id}>
                   <td><time>{new Date(entry.checked_at * 1000).toLocaleString("zh-CN", { hour12: false })}</time>{entry.rule === "legacy" && <small className="muted">更新前最后一次</small>}</td>
                   <td><span className={`check-status ${entry.verdict}`}>{labels[entry.verdict] || "检测失败"}</span><small className="muted">{ms(probe.duration_ms)}</small></td>
-                  <td>{probe.text || probe.message ? <details className="data-disclosure"><summary>查看内容</summary><dl><dt>检测模型</dt><dd>{entry.model}</dd>{entry.result.quality?.response_model && <><dt>响应模型</dt><dd>{entry.result.quality.response_model}</dd></>}<dt>回复 / 诊断</dt><dd className="sub-check-reply">{probe.text || probe.message}</dd></dl></details> : "—"}</td>
+                  <td>{probe.text || probe.message || entry.result.request_id ? <details className="data-disclosure"><summary>查看内容</summary><dl>
+                    <dt>检测模型</dt><dd>{entry.model}</dd>
+                    {entry.result.quality?.response_model && <><dt>响应模型</dt><dd>{entry.result.quality.response_model}</dd></>}
+                    {entry.result.shape && <><dt>相似度</dt><dd>{entry.result.shape.score.toFixed(3)}（阈值 {entry.result.shape.threshold.toFixed(2)}）</dd></>}
+                    {entry.result.request_id && <><dt>请求 ID</dt><dd>{entry.result.request_id}</dd></>}
+                    <dt>回复 / 诊断</dt><dd className="sub-check-reply">
+                      {probe.message && (entry.result.shape || !probe.text) && <div>{probe.message}</div>}
+                      {entry.result.shape && probe.text ? <pre className="quality-history-drawing">{probe.text}</pre> : probe.text}
+                    </dd>
+                  </dl></details> : "—"}</td>
                 </tr>;
               })}</tbody>
             </table>

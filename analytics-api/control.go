@@ -361,6 +361,8 @@ func (s *Service) controlHandler() http.Handler {
 	mux.HandleFunc("GET /v1/sources/{id}/channel-checks/history", s.qualityHistory)
 	mux.HandleFunc("GET /v1/sub2api/accounts/{id}/groups/{group}/quality-history", s.qualityHistory)
 	mux.HandleFunc("POST /v1/sources/{id}/channel-checks", s.checkChannel)
+	mux.HandleFunc("GET /v1/model-quality-checks", s.astraQuality)
+	mux.HandleFunc("POST /v1/model-quality-checks", s.queueAstraQuality)
 	mux.HandleFunc("GET /v1/channel-sites", s.channelSites)
 	mux.HandleFunc("GET /v1/channel-management", s.channelManagement)
 	mux.HandleFunc("GET /v1/channel-management/query", s.managementQuery)

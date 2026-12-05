@@ -12,14 +12,15 @@ import { importModelLabel } from "./sub2apiResults";
 import type { ToolUseResult } from "./toolUse";
 import { toolUseLabels } from "./toolUse";
 import { compactionLabels } from "./SubCompaction";
-import { Spinner } from "./ui";
-import { time } from "./format";
+import { Spinner, Tip } from "./ui";
+import { providerId, time } from "./format";
 import { WorkbenchNotice } from "./Workbench";
 import { detectionProjectLabels } from "./DetectionAction";
 import { isServiceTier, serviceTierFilterLabels, serviceTierFresh, serviceTierVerified, serviceTiers, type ServiceTier, type ServiceTierResult } from "./serviceTierStatus";
 import { refreshTierViews, submitTierChecks } from "./serviceTierTable";
-import type { ChannelCheck } from "./ChannelChecks";
-import { QualityProbability } from "./QualityHistory";
+import { QualityEvidence, qualityVerdictLabels, type ChannelCheck } from "./ChannelChecks";
+import { QualityHistory, QualityProbability } from "./QualityHistory";
+import { astraQualityModel, isAstraQualityRow, type AstraQuality } from "./modelQuality";
 
 type Kind = "availability" | "quality" | "tool-use" | "compaction" | ServiceTier;
 const items: { kind: Kind; label: string; description: string }[] = [
@@ -46,10 +47,13 @@ const items: { kind: Kind; label: string; description: string }[] = [
   ...serviceTiers.map(kind => ({ kind, label: detectionProjectLabels[kind], description: "当前渠道 · 当前模型" })),
 ];
 const pending = (state?: string) => state === "queued" || state === "running";
-const qualityLabels = { pass: "不降智", fail: "降智", error: "检测失败", inconclusive: "无法判定" };
-export function ChannelDetailChecks({ row, owner, quality }: { row: Channel; owner: string; quality?: ChannelCheck }) {
+const qualityLabels = qualityVerdictLabels;
+export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Channel; owner: string; quality?: ChannelCheck; astra?: AstraQuality }) {
   const client = useQueryClient(),
     query = useConfiguredChecks();
+  const modelQuality = isAstraQualityRow(row);
+  const modelPending = modelQuality ? astra?.pending(row) : "";
+  const modelEntry = modelQuality ? astra?.entries.get(providerId(row)) : undefined;
   const mayProbeTier = !!row.source_id;
   const target = useQuery({
     queryKey: ["detail-tier-target", owner, row.source_id, row.provider, row.model],
@@ -93,6 +97,7 @@ export function ChannelDetailChecks({ row, owner, quality }: { row: Channel; own
     if (tierCompleted) void refreshTierViews(client, owner);
   }, [client, owner, tierCompleted]);
   function entry(kind: Kind): ConfiguredCheck | undefined {
+    if (kind === "quality" && modelQuality) return;
     const model =
       kind === "quality"
         ? "gpt-6-astra"
@@ -134,6 +139,7 @@ export function ChannelDetailChecks({ row, owner, quality }: { row: Channel; own
     )
       return;
     if (isServiceTier(kind) && (!tierTarget || tierBlocked)) return;
+    if (kind === "quality" && modelQuality && (!astra || modelPending || astra.error || astra.loading)) return;
     active.current.add(kind);
     setSubmitting(new Set(active.current));
     setErrors((old) => ({ ...old, [kind]: undefined }));
@@ -141,6 +147,8 @@ export function ChannelDetailChecks({ row, owner, quality }: { row: Channel; own
     try {
       if (isServiceTier(kind) && tierTarget) {
         await submitTierChecks(kind, [tierTarget], true);
+      } else if (kind === "quality" && modelQuality) {
+        await astra?.submit([row], true, false);
       } else await controlRequest("/v1/channel-management/checks", {
         method: "POST",
         body: JSON.stringify({
@@ -159,7 +167,7 @@ export function ChannelDetailChecks({ row, owner, quality }: { row: Channel; own
         }),
       });
       setAccepted((old) => ({ ...old, [kind]: true }));
-      if (!isServiceTier(kind)) await Promise.all([
+      if (!isServiceTier(kind) && !(kind === "quality" && modelQuality)) await Promise.all([
         client.invalidateQueries({ queryKey: ["configured-checks"] }),
         client.invalidateQueries({ queryKey: ["channel-checks"] }),
         client.invalidateQueries({ queryKey: ["sub2api"] }),
@@ -194,6 +202,14 @@ export function ChannelDetailChecks({ row, owner, quality }: { row: Channel; own
       if (tierLoading) return "读取中…";
     }
     if (!applicable(kind)) return "不适用";
+    if (kind === "quality" && modelQuality) {
+      if (modelPending) return modelPending;
+      if (latestQuality) return qualityLabels[latestQuality.verdict];
+      if (modelEntry?.state === "interrupted") return "已中断";
+      if (astra?.error) return "读取失败";
+      if (astra?.loading) return "读取中…";
+      return "未检测";
+    }
     if (!c && !tier?.result && !latestQuality) return "未检测";
     if (c?.state === "queued") return "已排队";
     if (c?.state === "running") return "检测中";
@@ -237,8 +253,9 @@ export function ChannelDetailChecks({ row, owner, quality }: { row: Channel; own
       </div>
       <div className="detail-check-grid">
         {items.map(({ kind, label, description }) => {
+          const newQuality = kind === "quality" && modelQuality;
           const c = applicable(kind) ? entry(kind) : undefined,
-            busy = submitting.has(kind) || pending(c?.state);
+            busy = submitting.has(kind) || pending(c?.state) || newQuality && !!modelPending;
           const latestQuality = kind === "quality" && quality &&
             (!c || quality.checked_at > (c.result?.checked_at || 0)) ? quality : undefined;
           const message =
@@ -258,9 +275,9 @@ export function ChannelDetailChecks({ row, owner, quality }: { row: Channel; own
               <button
                 className="button small"
                 aria-label={label}
-                title={applicable(kind) || isServiceTier(kind) ? description : capabilityCheckScope}
+                title={newQuality ? astraQualityModel : applicable(kind) || isServiceTier(kind) ? description : capabilityCheckScope}
                 aria-busy={busy}
-                disabled={!applicable(kind) || busy || !row.source_id || isServiceTier(kind) && tierBlocked}
+                disabled={!applicable(kind) || busy || !row.source_id || isServiceTier(kind) && tierBlocked || newQuality && (!astra || astra.error || astra.loading)}
                 onClick={() => void run(kind)}
               >
                 {busy ? <Spinner small /> : <Play size={13} />} {label}
@@ -279,15 +296,18 @@ export function ChannelDetailChecks({ row, owner, quality }: { row: Channel; own
                 role="status"
                 title={[tier?.shared && "分组检测", observed && `实际档位：${observed}`, checkedAt && time(checkedAt)].filter(Boolean).join(" · ") || undefined}
               >
-                {submitting.has(kind) ? "正在提交…" : accepted[kind] && !c && !tierEvidence ? "已提交" : status}
+                {submitting.has(kind) ? "正在提交…" : !newQuality && accepted[kind] && !c && !tierEvidence ? "已提交"
+                  : newQuality && latestQuality && !busy ? <Tip text={<QualityEvidence result={latestQuality} reference={astra?.reference} />}><span>{status}</span></Tip> : status}
                 {kind === "quality" && quality && !busy && <QualityProbability history={quality.history} checkedAt={quality.checked_at} origin={quality.origin} />}
               </span>
-              <WorkbenchNotice urgent={!!errors[kind]} label={`${label}详情`} messages={[errors[kind], message]} />
+              <WorkbenchNotice urgent={!!errors[kind]} label={`${label}详情`} messages={[errors[kind], newQuality ? modelEntry?.message : message]} />
             </div>
           );
         })}
         {row.source_id && <FingerprintPanel inline targets={[{source_id:row.source_id,provider:row.provider,model:row.model}]}/>}
       </div>
+      {modelQuality && row.source_id && <QualityHistory path={`/v1/sources/${encodeURIComponent(row.source_id)}/channel-checks/history?` +
+        new URLSearchParams({ provider: row.provider, model: astraQualityModel })} revision={quality?.history?.total} />}
     </section>
   );
 }

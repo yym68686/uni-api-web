@@ -255,6 +255,7 @@ type subRemoteKey struct {
 
 type subProbe struct {
 	pause          *subSyncPause
+	toolCalls      bool
 	CurlToken      string    `json:"curl_token,omitempty"`
 	ID             string    `json:"id,omitempty"`
 	StartedAt      int64     `json:"started_at,omitempty"`
@@ -300,7 +301,19 @@ type subResult struct {
 // Only output_text deltas are first text. Clean EOF with usable text but no
 // completion event is selectable availability evidence with a terminal warning.
 // Explicit failure events and transport/parser errors remain failures.
-func subProbeStream(ctx context.Context, client *http.Client, base, key, prompt string, models ...string) (out subProbe) {
+func subProbeStream(ctx context.Context, client *http.Client, base, key, prompt string, models ...string) subProbe {
+	model := checkModel
+	if len(models) > 0 {
+		model = models[0]
+	}
+	return subProbeResponses(ctx, client, key, model, false, func(id string) (*http.Request, error) {
+		return newProbeRequest(ctx, base, key, model, "responses", prompt, id)
+	})
+}
+
+// Strict quality probes use final assistant text only. They never capture the
+// fixture, arbitrary upstream text or headers in the curl diagnostic archive.
+func subProbeResponses(ctx context.Context, client *http.Client, key, model string, strict bool, request func(string) (*http.Request, error)) (out subProbe) {
 	start := time.Now()
 	out.ID = "subcheck-" + randomID()
 	out.StartedAt = start.Unix()
@@ -308,18 +321,16 @@ func subProbeStream(ctx context.Context, client *http.Client, base, key, prompt 
 	out.Status = "error"
 	out.Protocol = "responses"
 	defer func() { out.Duration = time.Since(start).Milliseconds() }()
-	model := checkModel
-	if len(models) > 0 {
-		model = models[0]
-	}
 	out.RequestedModel = model
 	out.ModelMatch = "unavailable"
-	req, err := newProbeRequest(ctx, base, key, model, "responses", prompt, out.ID)
+	req, err := request(out.ID)
 	if err != nil {
 		out.Message = "站点地址无效"
 		return
 	}
-	out.CurlToken = captureProbeCurl(ctx, client, req)
+	if !strict {
+		out.CurlToken = captureProbeCurl(ctx, client, req)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		if applySiteProbeRejection(&out, err) {
@@ -342,6 +353,13 @@ func subProbeStream(ctx context.Context, client *http.Client, base, key, prompt 
 	}
 	if resp.StatusCode != 200 {
 		out.Message = fmt.Sprintf("检测请求返回 HTTP %d", resp.StatusCode)
+		if strict && resp.StatusCode == 404 && astraGatewayRouteMiss(resp.Body) {
+			out.Status, out.Message = "not_applicable", "渠道不接受本次请求的模型或请求条件"
+		}
+		return
+	}
+	if strict && resp.Header.Get("X-Request-ID") != out.ID {
+		out.Status, out.Message = "inconclusive", "无法关联到本次定向请求"
 		return
 	}
 	if !strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
@@ -354,7 +372,10 @@ func subProbeStream(ctx context.Context, client *http.Client, base, key, prompt 
 	var data strings.Builder
 	var eventName string
 	completedItems := map[int]string{}
+	type partIndex struct{ output, content int }
+	completedParts := map[partIndex]string{}
 	completedBytes := 0
+	partBytes := 0
 	finalItems := func() string {
 		indices := make([]int, 0, len(completedItems))
 		for index := range completedItems {
@@ -364,6 +385,30 @@ func subProbeStream(ctx context.Context, client *http.Client, base, key, prompt 
 		var text strings.Builder
 		for _, index := range indices {
 			text.WriteString(completedItems[index])
+		}
+		if strict && len(completedParts) > 0 {
+			keys := make([]partIndex, 0, len(completedParts))
+			for key := range completedParts {
+				if completedItems[key.output] == "" {
+					keys = append(keys, key)
+				}
+			}
+			// Merge both sources in output order; item.done wins over its
+			// constituent text.done events.
+			text.Reset()
+			sort.Slice(keys, func(i, j int) bool {
+				return keys[i].output < keys[j].output || keys[i].output == keys[j].output && keys[i].content < keys[j].content
+			})
+			for _, key := range keys {
+				for len(indices) > 0 && indices[0] < key.output {
+					text.WriteString(completedItems[indices[0]])
+					indices = indices[1:]
+				}
+				text.WriteString(completedParts[key])
+			}
+			for _, index := range indices {
+				text.WriteString(completedItems[index])
+			}
 		}
 		return text.String()
 	}
@@ -376,10 +421,12 @@ func subProbeStream(ctx context.Context, client *http.Client, base, key, prompt 
 			return false
 		}
 		var event struct {
-			Type        string `json:"type"`
-			Delta       string `json:"delta"`
-			OutputIndex int    `json:"output_index"`
-			Item        struct {
+			Type         string `json:"type"`
+			Delta        string `json:"delta"`
+			Text         string `json:"text"`
+			OutputIndex  int    `json:"output_index"`
+			ContentIndex int    `json:"content_index"`
+			Item         struct {
 				Type    string `json:"type"`
 				Role    string `json:"role"`
 				Status  string `json:"status"`
@@ -410,6 +457,9 @@ func subProbeStream(ctx context.Context, client *http.Client, base, key, prompt 
 		if event.Type == "" {
 			event.Type = eventName
 		}
+		if strict && (event.Type == "response.output_item.added" || event.Type == "response.output_item.done") && strings.HasSuffix(event.Item.Type, "_call") {
+			out.toolCalls = true
+		}
 		eventName = ""
 		if value := subSafeRequestID(event.Response.ID, key); value != "" && (event.Type == "response.created" || event.Type == "response.completed") {
 			out.addRequestIDs(value)
@@ -420,7 +470,7 @@ func subProbeStream(ctx context.Context, client *http.Client, base, key, prompt 
 			}
 		}
 		switch event.Type {
-		case "error", "response.failed", "response.incomplete":
+		case "error", "response.error", "response.failed", "response.incomplete", "response.cancelled":
 			out.Message = "模型响应失败或未完成"
 			return true
 		case "response.created":
@@ -439,6 +489,16 @@ func subProbeStream(ctx context.Context, client *http.Client, base, key, prompt 
 					out.Message = "检测回复超出长度限制"
 					return true
 				}
+			}
+		case "response.output_text.done":
+			if strict && event.Text != "" {
+				key := partIndex{event.OutputIndex, event.ContentIndex}
+				partBytes += len(event.Text) - len(completedParts[key])
+				if partBytes > 8192 {
+					out.Message = "检测回复超出长度限制"
+					return true
+				}
+				completedParts[key] = event.Text
 			}
 		case "response.output_item.done":
 			if event.Item.Type == "message" && event.Item.Role == "assistant" && event.Item.Status == "completed" {
@@ -465,6 +525,9 @@ func subProbeStream(ctx context.Context, client *http.Client, base, key, prompt 
 			}
 			var final strings.Builder
 			for _, item := range event.Response.Output {
+				if strict && strings.HasSuffix(item.Type, "_call") {
+					out.toolCalls = true
+				}
 				if item.Type == "message" && item.Role == "assistant" {
 					for _, c := range item.Content {
 						if c.Type == "output_text" {
@@ -474,6 +537,18 @@ func subProbeStream(ctx context.Context, client *http.Client, base, key, prompt 
 				}
 			}
 			text := strings.TrimSpace(final.String())
+			if strict {
+				// Preserve leading spaces in an unfenced drawing.
+				text = strings.Trim(final.String(), "\r\n")
+				if text == "" && len(event.Response.Output) == 0 {
+					text = strings.Trim(finalItems(), "\r\n")
+				}
+				if strings.TrimSpace(text) == "" || len(text) > 8192 {
+					out.Text = ""
+					out.Message = "模型未返回有效最终文本"
+					return true
+				}
+			}
 			// Some Responses-compatible gateways put the completed assistant
 			// message in response.output_item.done and leave response.completed
 			// output empty. A text delta is the final fallback when that happens.
@@ -540,7 +615,7 @@ func subProbeStream(ctx context.Context, client *http.Client, base, key, prompt 
 	if completedBytes > 0 {
 		out.Text = finalItems()
 	}
-	if strings.TrimSpace(out.Text) != "" {
+	if !strict && strings.TrimSpace(out.Text) != "" {
 		out.Status = "success"
 		out.TerminalStatus = "missing"
 		out.Message = "成功，但缺少结束事件"

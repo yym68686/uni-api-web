@@ -10,6 +10,7 @@ import { boundGroups } from "./sub2apiImports";
 import { Spinner, Tip } from "./ui";
 import { QualityProbability, qualityTooltip } from "./QualityHistory";
 import type { QualitySummary } from "./QualityHistory";
+import { isAstraQualityRow, type AstraQuality } from "./modelQuality";
 
 export interface ChannelCheck {
   curl_token?: string;
@@ -19,11 +20,13 @@ export interface ChannelCheck {
   source_id: string;
   provider: string;
   model: string;
-  verdict: "pass" | "fail" | "inconclusive" | "error";
+  verdict: "pass" | "fail" | "inconclusive" | "error" | "not_applicable" | "interrupted";
   text: string;
   message?: string;
   checked_at: number;
   duration_ms: number;
+  request_id?: string;
+  shape?: { score: number; left: number; right: number; only_hash: boolean; threshold: number };
 }
 export function checkTargets(rows: Channel[]) {
   return [...new Map(rows.map((row) => [providerId(row), row])).values()];
@@ -175,7 +178,10 @@ export function useChannelChecks(session: string, enabled: boolean) {
     refetch: query.refetch,
   };
 }
-export type Checks = ReturnType<typeof useChannelChecks>;
+export type Checks = ReturnType<typeof useChannelChecks> & { astra?: AstraQuality };
+export function qualityForRow(row: Channel, checks: Checks) {
+  return (isAstraQualityRow(row) ? checks.astra?.results : checks.results)?.get(providerId(row));
+}
 // A sub2api group may be installed into several caller keys. Its checks are
 // counted once per channel view, alongside checks sent through this gateway.
 interface SubQuality { account_id: string; group_id: number; check: ChannelCheck; history: QualitySummary }
@@ -219,6 +225,9 @@ export function withSubQuality(checks: Checks, installed: InstalledChannel[], su
   }
   return { ...checks, results };
 }
+export const qualityVerdictLabels = {
+  pass: "不降智", fail: "降智", inconclusive: "无法判定", error: "检测失败", not_applicable: "不适用", interrupted: "已中断",
+};
 export function CheckVerdict({ result }: { result: ChannelCheck }) {
   return (
     <span className={`check-status ${result.verdict}`}>
@@ -229,16 +238,24 @@ export function CheckVerdict({ result }: { result: ChannelCheck }) {
       ) : (
         <CircleHelp size={17} />
       )}
-      {
-        {
-          pass: "不降智",
-          fail: "降智",
-          inconclusive: "无法判定",
-          error: "检测失败",
-        }[result.verdict]
-      }
+      {qualityVerdictLabels[result.verdict]}
     </span>
   );
+}
+export function QualityEvidence({ result, reference }: { result: ChannelCheck; reference?: string }) {
+  return <div className="quality-evidence">
+    {result.checked_at > 0 && <div>最近检测：{new Date(result.checked_at * 1000).toLocaleString("zh-CN", { hour12: false })}</div>}
+    <div>检测模型：{result.model}{result.origin ? ` · ${result.origin}` : ""}</div>
+    {result.shape && <div>相似度：{result.shape.score.toFixed(3)}（阈值 {result.shape.threshold.toFixed(2)}）<br />
+      第一字 {result.shape.left.toFixed(3)} · 第二字 {result.shape.right.toFixed(3)}{!result.shape.only_hash && " · 笔画含其他字符"}</div>}
+    {result.request_id && <div>请求 ID：{result.request_id}</div>}
+    {result.duration_ms > 0 && <div>耗时：{(result.duration_ms / 1000).toFixed(1)} 秒</div>}
+    {result.history && result.history.total > 0 && <div>{qualityTooltip(result.history, result.checked_at, result.origin)}</div>}
+    {result.message && <div>{result.message}</div>}
+    {result.text ? result.shape ?
+      <div className="quality-drawings">{reference && <div>参考<pre>{reference}</pre></div>}<div>回复<pre>{result.text}</pre></div></div> : <div>{result.text}</div>
+      : !result.message && <div>未返回有效回复</div>}
+  </div>;
 }
 export function LatestChannelCheck({
   row,
@@ -247,50 +264,25 @@ export function LatestChannelCheck({
   row: Channel;
   checks: Checks;
 }) {
-  const id = providerId(row),
-    result = checks.results.get(id),
-    pending = checks.pending.has(id);
+  const id = providerId(row), astra = isAstraQualityRow(row),
+    result = qualityForRow(row, checks),
+    pending = astra ? checks.astra?.pending(row) : checks.pending.has(id) ? "检测中" : "",
+    error = astra ? checks.astra?.error : checks.error,
+    loading = astra ? checks.astra?.loading : checks.loading;
   return (
     <td className="latest-channel-check column-quality">
-      {result ? (
-        <>
-          <div className="quality-status-stack">
-            <Tip
-              keyboard={false}
-              text={
-                <>
-                <div>
-                  最近检测：
-                  {new Date(result.checked_at * 1000).toLocaleString("zh-CN", {
-                    hour12: false,
-                  })}
-                </div>
-                <div>检测模型：{result.model}{result.origin ? ` · ${result.origin}` : ""}</div>
-                {result.history && result.history.total > 0 && <div>{qualityTooltip(result.history, result.checked_at, result.origin)}</div>}
-                <div>{result.text || result.message || "未返回有效回复"}</div>
-                </>
-              }
-            >
-              <CheckVerdict result={result} />
-            </Tip>
-            <QualityProbability history={result.history} checkedAt={result.checked_at} origin={result.origin} />
-          </div>
-        </>
-      ) : (
-        !pending && (
-          checks.loading ? <LoadingIndicator size="inline" label="读取检测结果" />
-            : <span className="muted">{checks.error ? "读取失败" : "未检测"}</span>
-        )
-      )}
-      {pending && (
-        <small className="check-status muted">
-          <Spinner small />
-          检测中{result ? " · 上次结果" : ""}
-        </small>
-      )}
-      {result && checks.error && (
-        <small className="negative">更新失败 · 上次结果</small>
-      )}
+      <div className="quality-status-stack">
+        {result ? <>
+          <Tip text={<QualityEvidence result={result} reference={astra ? checks.astra?.reference : undefined} />}>
+            <CheckVerdict result={result} />
+          </Tip>
+          <QualityProbability history={result.history} checkedAt={result.checked_at} origin={result.origin} />
+        </> : loading && !error ? <LoadingIndicator size="inline" label="读取检测结果" />
+          : <span className="muted">{error ? "读取失败" : "未检测"}</span>}
+      </div>
+      <small className="channel-quality-feedback" aria-live="polite">
+        {pending ? `${pending}${result ? " · 上次结果" : ""}` : result && error ? "更新失败 · 上次结果" : ""}
+      </small>
     </td>
   );
 }
@@ -301,17 +293,18 @@ export function ChannelCheckAction({
   row: Channel;
   checks: Checks;
 }) {
-  const pending = checks.pending.has(providerId(row));
+  const astra = isAstraQualityRow(row), modelQuality = checks.astra;
+  const pending = astra ? modelQuality?.pending(row) : checks.pending.has(providerId(row)) ? "检测中" : "";
   return (
     <td className="observation-detection-actions">
       <button
-        className="button small"
-        disabled={!row.source_id || pending}
-        onClick={() => void checks.run(row)}
+        className="button small quality-row-action"
+        disabled={!row.source_id || !!pending || astra && (!modelQuality || modelQuality.error || modelQuality.loading)}
+        onClick={() => { void (astra ? modelQuality?.submit([row], true) : checks.run(row)); }}
         aria-label={`重新检测 ${row.source_name || row.source_id || ""} ${channelName(row)} ${row.model}`}
       >
         {pending ? <Spinner small /> : <Play size={13} />}
-        {pending ? "检测中…" : "重新检测"}
+        {pending || "重新检测"}
       </button>
     </td>
   );

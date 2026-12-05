@@ -2,6 +2,7 @@ import { channelLatency } from "./channelLatency";
 import type { Channel } from "./types";
 import type { ChannelCheck } from "./ChannelChecks";
 import { providerId, rowId } from "./format";
+import { isAstraQualityRow } from "./modelQuality";
 
 export const channelSortFields = [
   { value: "quality", label: "最近检测是否降智", direction: "asc" },
@@ -59,6 +60,7 @@ export function activeChannelSortRules(
 
 export interface ChannelSortContext {
   checks: Map<string, ChannelCheck>;
+  astraChecks?: Map<string, ChannelCheck>;
   multipliers?: Record<string, Record<string, number | null>>;
 }
 
@@ -67,7 +69,7 @@ function sortValue(
   field: ChannelSortField,
   context: ChannelSortContext,
 ): number | null {
-  const check = context.checks.get(providerId(row));
+  const check = (isAstraQualityRow(row) ? context.astraChecks : context.checks)?.get(providerId(row));
   switch (field) {
     case "status":
       // Cooldown is transient; group it with available channels rather than

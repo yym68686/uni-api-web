@@ -172,6 +172,9 @@ var businessBillingRatesSQL string
 //go:embed migrations/0044_site_probe_tuning.sql
 var siteProbeTuningSQL string
 
+//go:embed migrations/0045_model_quality_history.sql
+var modelQualityHistorySQL string
+
 var managementRevisionTables = []string{"console_sub_models", "console_management_model_signal", "console_sub_usage", "console_management_receipt_signal", "console_management_revision_state"}
 
 type controlMigration struct {
@@ -227,6 +230,7 @@ func controlMigrations() []controlMigration {
 		{"0042_site_tier_group_evidence", siteTierGroupEvidenceSQL, []string{"console_sub_targets"}},
 		{"0043_business_billing_rates", businessBillingRatesSQL, []string{"console_sub_accounts", "console_sub_business_rates"}},
 		{"0044_site_probe_tuning", siteProbeTuningSQL, []string{"console_site_detection_limits"}},
+		{"0045_model_quality_history", modelQualityHistorySQL, []string{"console_sources", "console_model_quality_history"}},
 	}
 }
 
@@ -235,6 +239,9 @@ func (m controlMigration) checksum() string {
 }
 
 func (m controlMigration) lockMode(table string) string {
+	if m.Version == "0045_model_quality_history" && table == "console_sources" {
+		return "SHARE ROW EXCLUSIVE"
+	}
 	if m.Version == "0043_business_billing_rates" && table == "console_sub_accounts" {
 		return "SHARE ROW EXCLUSIVE" // The new table's foreign key; live reads can continue.
 	}

@@ -59,10 +59,12 @@ import { isServiceTier, serviceTierName } from "./serviceTierStatus";
 import {
   ChannelCheckAction,
   LatestChannelCheck,
+  qualityForRow,
   useChannelChecks,
   withSubQuality,
   useSubQualitySummary,
 } from "./ChannelChecks";
+import { isAstraQualityRow, useAstraQuality, type AstraQuality } from "./modelQuality";
 import {
   useChannelControls,
   ChannelControlReset,
@@ -541,6 +543,7 @@ function Detail({
   catalog,
   site,
   check,
+  astra,
   trend,
   session,
   upstreamGroup,
@@ -548,6 +551,7 @@ function Detail({
   session: string;
   site?: string;
   check?: ChannelCheck;
+  astra: AstraQuality;
   trend: Omit<ChannelTimeseriesProps, "row">;
   row: Channel | null;
   onClose: () => void;
@@ -625,7 +629,7 @@ function Detail({
         </> },
         ...(imports ? [{ id: "models", label: "模型", content: <ChannelModels key={`models:${providerId(row)}`} row={row} imports={imports} catalog={catalog} keyId={trend.keyId} session={session} /> }] : []),
         ...(hasControls ? [{ id: "checks", label: "检测", content:
-          <ChannelDetailChecks key={`${providerId(row)}:${row.model}:checks`} row={row} owner={session} quality={check} />
+          <ChannelDetailChecks key={`${providerId(row)}:${row.model}:checks`} row={row} owner={session} quality={check} astra={astra} />
         }, { id: "settings", label: "设置", content: <section className="detail-section" aria-label="渠道设置与访问">
                 <div className="detail-channel-actions"><h3>设置与访问</h3><ChannelSettings row={row}/></div>
                 <ChannelAccess key={`access:${providerId(row)}`} row={row} imports={imports} onRemoved={onClose} />
@@ -755,7 +759,7 @@ export default function Dashboard({
     !!baseConnection.account && needsChannelData,
   );
   const subQuality = useSubQualitySummary(!!baseConnection.account && needsChannelData);
-  const checks = withSubQuality(rawChecks, imported.data?.data || [], subQuality.data?.data || []);
+  const legacyChecks = withSubQuality(rawChecks, imported.data?.data || [], subQuality.data?.data || []);
   const { siteFor } = useChannelSites(baseConnection, imported.data?.data || [], needsChannelData);
   const selectedSourceId = filters.sourceId;
   const observingAccountChannels = view === "channels" && !!baseConnection.account;
@@ -1088,6 +1092,8 @@ export default function Dashboard({
           .map(row => channelBilling(row, imported.data)),
     [catalog.data, metrics.data, model, error, imported.data, keyRemoved, modelRemoved, sourceRemoved, observationGroup, selectedGroup],
   );
+  const astra = useAstraQuality(baseConnection.session, !!baseConnection.account && channelView && rows.some(isAstraQualityRow));
+  const checks = { ...legacyChecks, astra };
   const controls = useChannelControls({
     connection: baseConnection,
     rows,
@@ -1446,7 +1452,11 @@ export default function Dashboard({
       void queryClient.invalidateQueries({ queryKey: ["control-catalog"] });
     }
     if (view === "channels" && baseConnection.account) void queryClient.invalidateQueries({queryKey:["route-groups"]});
-    if (baseConnection.account && channelView) { void checks.refetch(); void subQuality.refetch(); }
+    if (baseConnection.account && channelView) {
+      void checks.refetch();
+      void subQuality.refetch();
+      if (rows.some(isAstraQualityRow)) void astra.refetch();
+    }
     if (baseConnection.account && balanceEnabled) void imported.refetch({ cancelRefetch: false });
     void keys.refetch();
     if (!invalidGroupScope) void keyRequestStats.refetch();
@@ -1736,7 +1746,7 @@ export default function Dashboard({
     <th className="channel-identity">渠道</th>
     {checkingChannels && <th className="observation-detection-actions">检测操作</th>}
     <ChannelMetricHeaders keySelected={!!keyId} channels={filtered} columns={visibleColumns} renderDetection={id => id === "quality"
-      ? <th className="column-quality"><Tip text="显示此来源、此渠道最近一次 gpt-6-astra 检测结果，与当前指标时间范围无关；不代表表中每个模型都已单独检测。">是否降智 <CircleHelp size={12} /></Tip></th>
+      ? <th className="column-quality"><Tip text="按来源和渠道显示最近结果。gpt-6.2-astra 使用自身结果，其他行沿用 gpt-6-astra 的渠道结果。检测与指标时间范围无关。">是否降智 <CircleHelp size={12} /></Tip></th>
       : id === "fingerprint" ? <th className="column-quality column-fingerprint"><FingerprintColumnHeader help={`显示此来源、此渠道、当前模型的最新指纹结果，与渠道管理和详情共享数据，与指标时间范围无关。${fingerprintNote}`}/></th>
       : <th className="column-quality">{serviceTierName[id]}</th>} />
   </>;
@@ -1936,7 +1946,7 @@ export default function Dashboard({
                 <div className="data-title">
                   <h2>{routeView ? "路由顺序" : channelView ? "渠道观测" : "余额管理"}</h2>
                   <span className="observation-notice-slot">
-                    <WorkbenchNotice urgent={!!routeIssues || !!error && rows.length > 0 || balanceBindingUnavailable} messages={[...observationMessages, routeIssues]} />
+                    <WorkbenchNotice urgent={!!routeIssues || !!error && rows.length > 0 || balanceBindingUnavailable || !!observedDetection.notice?.error} messages={[...observationMessages, routeIssues]} />
                   </span>
                   {channelView && <span className="sr-only" aria-label="排序">{previewingSort ? "排序预览 · 未应用到路由" : selectedGroup ? "按所选分组的渠道顺序" : keyId ? "按当前 API key 的请求顺序" : sortRules.length ? "按自定义规则" : "按渠道配置顺序"}</span>}
                 </div>
@@ -2141,7 +2151,7 @@ export default function Dashboard({
                     </div>
                     <div className="channel-filter-field"><span>排序</span>
                   {channelView && <ChannelSortDialog key={channelScope} rules={sortRules}
-                    previewRows={rules=>{const visible=new Set(filtered.map(rowId));return sortChannels(rows.filter(row=>visible.has(rowId(row))),rules,{checks:checks.results,multipliers:imported.data?.multipliers});}}
+                    previewRows={rules=>{const visible=new Set(filtered.map(rowId));return sortChannels(rows.filter(row=>visible.has(rowId(row))),rules,{checks:checks.results,astraChecks:astra.results,multipliers:imported.data?.multipliers});}}
                     onPreview={preview=>{setSortPreview(preview?{scope:channelScope,rows:preview}:null);setPage(0);}}
                     previewActionsTarget={canApplySort ? sortPreviewActions : undefined}
                     labelRows={rows}
@@ -2567,7 +2577,8 @@ export default function Dashboard({
         row={detail}
         upstreamGroup={channelView ? fingerprints.groupRejections.get(providerId(detail)) : undefined}
         site={siteFor(detail) || dashboardURL(sourceList.find((source) => source.id === detail?.source_id)?.base)}
-        check={detail ? checks.results.get(providerId(detail)) : undefined}
+        check={detail ? qualityForRow(detail, checks) : undefined}
+        astra={astra}
         trend={{ connection, keyId, window, endpoint, stream, refresh }}
         catalog={catalog.data?.data || []}
         imports={baseConnection.account ? imported : undefined}

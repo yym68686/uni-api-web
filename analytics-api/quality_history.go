@@ -101,33 +101,46 @@ func (s *Service) qualityHistory(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	owner, _ := s.controlUser(r)
-	shared, err := s.sharedQuality(r.Context(), owner)
-	if err != nil {
-		http.Error(w, "检测历史暂不可用", 503)
-		return
-	}
+	model := r.URL.Query().Get("model")
 	table := "console_quality_history"
-	if q.Account != "" {
-		table = "console_quality_group_history"
+	if model == astraQualityModel && q.Source != "" {
+		table = "console_model_quality_history"
+	} else if model != "" && model != checkModel {
+		http.Error(w, "无效检测模型", 400)
+		return
 	} else {
-		for _, binding := range shared.Bindings {
-			if binding.Source == q.Source && binding.Provider == q.Provider {
-				q = qualityScope{Account: binding.Account, Group: binding.Group}
-				table = "console_quality_group_history"
-				break
+		owner, _ := s.controlUser(r)
+		shared, err := s.sharedQuality(r.Context(), owner)
+		if err != nil {
+			http.Error(w, "检测历史暂不可用", 503)
+			return
+		}
+		if q.Account != "" {
+			table = "console_quality_group_history"
+		} else {
+			for _, binding := range shared.Bindings {
+				if binding.Source == q.Source && binding.Provider == q.Provider {
+					q = qualityScope{Account: binding.Account, Group: binding.Group}
+					table = "console_quality_group_history"
+					break
+				}
 			}
 		}
 	}
 	where, args := q.where()
+	if model == astraQualityModel {
+		where += " AND model=$3 AND rule=$4"
+		args = append(args, model, astraQualityRule)
+	}
 	var summary qualitySummary
-	err = s.control.db.QueryRowContext(r.Context(), `SELECT count(*),count(*) FILTER(WHERE successful),count(*) FILTER(WHERE successful AND verdict='pass') FROM `+table+` WHERE `+where, args...).Scan(&summary.Total, &summary.Successful, &summary.Passed)
+	err := s.control.db.QueryRowContext(r.Context(), `SELECT count(*),count(*) FILTER(WHERE successful),count(*) FILTER(WHERE successful AND verdict='pass') FROM `+table+` WHERE `+where, args...).Scan(&summary.Total, &summary.Successful, &summary.Passed)
 	if err != nil {
 		http.Error(w, "检测历史暂不可用", 503)
 		return
 	}
 	args = append(args, before)
-	rows, err := s.control.db.QueryContext(r.Context(), `SELECT id,model,rule,checked_at,CASE WHEN verdict='running' AND deadline<now() THEN 'interrupted' ELSE verdict END,successful,result FROM `+table+` WHERE `+where+` AND ($3::BIGINT=0 OR id<$3) ORDER BY id DESC LIMIT 31`, args...)
+	cursor := fmt.Sprintf("$%d", len(args))
+	rows, err := s.control.db.QueryContext(r.Context(), `SELECT id,model,rule,checked_at,CASE WHEN verdict='running' AND deadline<now() THEN 'interrupted' ELSE verdict END,successful,result FROM `+table+` WHERE `+where+` AND (`+cursor+`::BIGINT=0 OR id<`+cursor+`) ORDER BY id DESC LIMIT 31`, args...)
 	if err != nil {
 		http.Error(w, "检测历史暂不可用", 503)
 		return

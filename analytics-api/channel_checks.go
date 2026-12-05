@@ -20,6 +20,7 @@ const checkPrompt = `在一个黑色的袋子里放有三种口味的糖果，�
 五角星形 7 6 4`
 
 type ChannelCheck struct {
+	Shape        *shapeEvidence  `json:"shape,omitempty"`
 	CurlToken    string          `json:"curl_token,omitempty"`
 	QualityProbe *subProbe       `json:"quality_probe,omitempty"`
 	HistoryScope string          `json:"history_scope,omitempty"`

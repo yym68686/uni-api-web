@@ -1,0 +1,291 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	astraQueueState = "quality_queued"
+	astraBatchLimit = 500
+)
+
+type astraQualityTarget struct {
+	Source   string `json:"source_id"`
+	Provider string `json:"provider"`
+}
+
+type astraQualityRow struct {
+	astraQualityTarget
+	State   string         `json:"state"`
+	Message string         `json:"message,omitempty"`
+	Result  *ChannelCheck  `json:"result,omitempty"`
+	History qualitySummary `json:"history"`
+}
+
+// This endpoint is deliberately distinct from the synchronous legacy probe:
+// a previous analytics replica must not interpret an ASTRA 6.2 click as a
+// request to run the legacy test during a rolling release.
+func (s *Service) queueAstraQuality(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Manual  bool                 `json:"manual"`
+		Targets []astraQualityTarget `json:"targets"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 512<<10)
+	if !decodeConfiguration(w, r, &in) {
+		return
+	}
+	if len(in.Targets) == 0 || len(in.Targets) > astraBatchLimit || in.Manual && len(in.Targets) != 1 {
+		http.Error(w, "请选择 1–500 个渠道；手动复检仅接受一个渠道", 400)
+		return
+	}
+	owner, err := s.controlUser(r)
+	if err != nil {
+		http.Error(w, "login required", 401)
+		return
+	}
+	disabled, _, err := readDisabledDetection(r.Context(), s.control.db, owner)
+	if err != nil {
+		http.Error(w, "检测开关读取失败", 503)
+		return
+	}
+	sources := map[string]string{}
+	targets := map[astraQualityTarget]bool{}
+	for _, t := range in.Targets {
+		if t.Source == "" || len(t.Source) > 256 || !validProbeModel(t.Provider) || strings.Contains(t.Provider, "/") {
+			http.Error(w, "无效来源或渠道", 400)
+			return
+		}
+		if !in.Manual && disabled[(detectionTarget{Source: t.Source, Provider: t.Provider}).scope()] {
+			continue
+		}
+		if _, exists := sources[t.Source]; !exists {
+			src, err := s.control.source(r.Context(), t.Source)
+			if err != nil {
+				http.Error(w, "来源不存在或暂不可用", 404)
+				return
+			}
+			sources[t.Source] = astraSourceTarget(src)
+		}
+		targets[t] = true
+	}
+	ordered := make([]astraQualityTarget, 0, len(targets))
+	for t := range targets {
+		ordered = append(ordered, t)
+	}
+	// Concurrent batches lock rows in the same order.
+	slices.SortFunc(ordered, func(a, b astraQualityTarget) int {
+		if order := strings.Compare(a.Source, b.Source); order != 0 {
+			return order
+		}
+		return strings.Compare(a.Provider, b.Provider)
+	})
+	tx, err := s.control.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "检测队列暂不可用", 503)
+		return
+	}
+	defer tx.Rollback()
+	var queued int64
+	for _, t := range ordered {
+		result, err := tx.ExecContext(r.Context(), `INSERT INTO console_configured_checks(source_id,provider,kind,model,source_target,owner,state)
+ VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(source_id,provider,kind,model) DO UPDATE SET
+ source_target=excluded.source_target,owner=excluded.owner,state=excluded.state,message='',deadline=NULL,updated_at=now()
+ WHERE console_configured_checks.state NOT IN ($7,'running') OR console_configured_checks.deadline<now()`,
+			t.Source, t.Provider, astraQualityRule, astraQualityModel, sources[t.Source], owner, astraQueueState)
+		if err != nil {
+			http.Error(w, "检测入队失败，请刷新核对状态", 503)
+			return
+		}
+		count, _ := result.RowsAffected()
+		queued += count
+	}
+	if tx.Commit() != nil {
+		http.Error(w, "检测提交状态未确认，请刷新核对", 503)
+		return
+	}
+	writeJSON(w, 202, map[string]any{"queued": queued, "skipped": len(in.Targets) - int(queued)})
+}
+
+func astraSourceTarget(src controlSource) string {
+	return tokenHash(controlTarget(src) + "\x00" + src.ConfigKey)
+}
+
+func (s *Service) astraQuality(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.control.db.QueryContext(r.Context(), `WITH history AS MATERIALIZED (
+ SELECT id,source_id,provider,checked_at,verdict,successful,deadline FROM console_model_quality_history WHERE model=$1 AND rule=$2
+ ), totals AS (
+ SELECT source_id,provider,count(*) total,count(*) FILTER(WHERE successful) successful,
+ count(*) FILTER(WHERE successful AND verdict='pass') passed FROM history GROUP BY source_id,provider
+ ), latest AS (
+ SELECT DISTINCT ON(source_id,provider) source_id,provider,id,checked_at,verdict FROM history
+ WHERE verdict<>'running' OR deadline<now() ORDER BY source_id,provider,id DESC
+ )
+ SELECT c.source_id,c.provider,CASE WHEN c.state=$3 THEN 'queued' WHEN c.state='running' AND c.deadline<now() THEN 'interrupted' ELSE c.state END,c.message,
+ COALESCE(t.total,0),COALESCE(t.successful,0),COALESCE(t.passed,0),
+ h.result,l.checked_at,l.verdict
+ FROM console_configured_checks c JOIN console_sources s ON s.id=c.source_id AND s.enabled
+ LEFT JOIN totals t ON t.source_id=c.source_id AND t.provider=c.provider
+ LEFT JOIN latest l ON l.source_id=c.source_id AND l.provider=c.provider
+ LEFT JOIN console_model_quality_history h ON h.id=l.id
+ WHERE c.kind=$2 AND c.model=$1 ORDER BY c.source_id,c.provider`, astraQualityModel, astraQualityRule, astraQueueState)
+	if err != nil {
+		http.Error(w, "检测记录暂不可用", 503)
+		return
+	}
+	defer rows.Close()
+	data := []astraQualityRow{}
+	for rows.Next() {
+		var item astraQualityRow
+		var raw []byte
+		var checkedAt sql.NullInt64
+		var verdict sql.NullString
+		if err = rows.Scan(&item.Source, &item.Provider, &item.State, &item.Message, &item.History.Total, &item.History.Successful, &item.History.Passed, &raw, &checkedAt, &verdict); err != nil {
+			break
+		}
+		if verdict.Valid {
+			check := ChannelCheck{SourceID: item.Source, Provider: item.Provider, Model: astraQualityModel, CheckedAt: checkedAt.Int64, Verdict: "interrupted", Message: "检测中断，请重新检测"}
+			if verdict.String != "running" {
+				if err = json.Unmarshal(raw, &check); err != nil {
+					break
+				}
+			}
+			check.History = &item.History
+			item.Result = &check
+		}
+		data = append(data, item)
+	}
+	if err != nil || rows.Err() != nil {
+		http.Error(w, "检测记录暂不可用", 503)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"data": data, "reference": astraShapeReference})
+}
+
+func (s *Service) runAstraQualityJob(ctx, worker context.Context, job configuredCheck, target, run string) (string, string) {
+	_, err := s.control.db.ExecContext(ctx, `INSERT INTO console_model_quality_history
+ (check_id,source_id,provider,model,rule,checked_at,deadline)
+ VALUES($1,$2,$3,$4,$5,$6,now()+interval '210 seconds')`,
+		run, job.Source, job.Provider, astraQualityModel, astraQualityRule, time.Now().Unix())
+	if err != nil {
+		return "error", "检测历史保存失败，未发起请求"
+	}
+	out := ChannelCheck{SourceID: job.Source, Provider: job.Provider, Model: astraQualityModel, Verdict: "error"}
+	start := time.Now()
+	src, err := s.control.source(ctx, job.Source)
+	if err != nil || astraSourceTarget(src) != target {
+		out.Message = "来源已变更或暂不可用，请刷新后重新检测"
+	} else {
+		out = runAstraQuality(ctx, src, job.Provider)
+	}
+	out.CheckedAt = time.Now().Unix()
+	out.DurationMS = time.Since(start).Milliseconds()
+	if worker.Err() != nil && out.Verdict == "error" {
+		out.Verdict, out.Message = "interrupted", "检测中断，请重新检测"
+	}
+	save, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := s.control.db.ExecContext(save, `UPDATE console_model_quality_history
+ SET verdict=$2,successful=$3,checked_at=$4,result=$5 WHERE check_id=$1 AND verdict='running'`,
+		run, out.Verdict, out.Verdict == "pass" || out.Verdict == "fail", out.CheckedAt, mustJSON(out)); err != nil {
+		log.Printf("quality history save failed class=%s", databaseErrorClass(err))
+		return "error", "检测结果保存未确认，请刷新核对"
+	}
+	return "done", ""
+}
+
+func astraGatewayRouteMiss(reader io.Reader) bool {
+	var response struct {
+		Error struct{ Message string } `json:"error"`
+	}
+	return json.NewDecoder(io.LimitReader(reader, 4096)).Decode(&response) == nil &&
+		response.Error.Message == "No available providers at the moment: "+astraQualityModel
+}
+
+var astraQualityHTTP = &http.Client{Timeout: 120 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+func runAstraQuality(ctx context.Context, src controlSource, provider string) ChannelCheck {
+	out := ChannelCheck{SourceID: src.ID, Provider: provider, Model: astraQualityModel, Verdict: "error"}
+	preflight, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if src.configKeyError != nil {
+		out.Message = "无法读取来源管理凭据，未发起请求"
+		return out
+	}
+	if src.ConfigKey != "" {
+		src.Key = src.ConfigKey
+	}
+	runtime, _, err := subGateway(preflight, src, "GET", "/v1/observability/runtime", nil)
+	var caps struct {
+		Targeted bool `json:"targeted_responses"`
+	}
+	if err != nil || decodeMap(runtime["capabilities"], &caps) != nil || !caps.Targeted {
+		out.Message = "无法确认来源支持渠道定向检测，未发起请求"
+		return out
+	}
+	catalog, _, err := fetchSource(preflight, src, "/v1/model-channels", url.Values{"endpoint": {"/v1/responses"}, "stream": {"true"}, "model": {astraQualityModel}, "scope": {"internal"}})
+	var channels []struct{ Provider, Model string }
+	if err != nil || decodeMap(catalog["data"], &channels) != nil {
+		out.Message = "渠道模型列表暂不可用，未发起请求"
+		return out
+	}
+	var supported bool
+	for _, c := range channels {
+		if c.Provider == provider && c.Model == astraQualityModel {
+			supported = true
+			break
+		}
+	}
+	if !supported {
+		out.Verdict, out.Message = "not_applicable", "渠道未配置此模型，未发起请求"
+		return out
+	}
+	probe := subProbeResponses(ctx, astraQualityHTTP, src.Key, astraQualityModel, true, func(id string) (*http.Request, error) {
+		out.RequestID = id
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, src.Base+"/v1/responses", bytes.NewReader(astraQualityBody))
+		if err != nil {
+			return nil, err
+		}
+		// Don't let the transport replay a paid POST on a stale connection.
+		req.GetBody = nil
+		req.Header.Set("Authorization", "Bearer "+src.Key)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("X-Uni-API-Provider", provider)
+		req.Header.Set("X-Request-ID", id)
+		return req, nil
+	})
+	out.Message = probe.Message
+	switch probe.Status {
+	case "not_applicable":
+		out.Verdict = "not_applicable"
+	case "inconclusive":
+		out.Verdict = "inconclusive"
+	case "success":
+		evidence := scoreAstraShape(probe.Text)
+		out.Text, out.Shape = evidence.Art, &evidence
+		out.Verdict = "fail"
+		switch {
+		case probe.toolCalls:
+			out.Message = "回复包含工具调用"
+		case evidence.OnlyHash && evidence.Score >= astraShapeCutoff:
+			out.Verdict = "pass"
+		default:
+			out.Message = "回复未达到判定阈值"
+		}
+	}
+	if out.Message == "" && out.Verdict != "pass" {
+		out.Message = fmt.Sprintf("无法判定检测结果（HTTP %d）", probe.HTTPStatus)
+	}
+	return out
+}
