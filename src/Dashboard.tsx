@@ -17,6 +17,7 @@ import {
   useDeferredValue,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1392,14 +1393,25 @@ export default function Dashboard({
     ? groupOrder.move(from.provider, to.provider, after, pageRows.map(row => row.provider))
     : controls.moveRelative(from, to, after, pageRows);
   const routeDrag = useChannelRouteDrag(JSON.stringify([adjustingChannels, groupOrder.locked, previewingSort, auditScope, currentPage]), routePage, moveRouteRelative);
-  function pinGroupChannel(row: Channel) {
+  const observationTable = useRef<HTMLTableElement>(null);
+  const pinFocus = useRef<{id: string; index: number} | null>(null);
+  function pinGroupChannel(row: Channel, index: number) {
     if (!groupOrder.moveToTop(row.provider)) return;
-    if (currentPage > 0) setPage(0);
-    requestAnimationFrame(() => {
-      const handles = mainRef.current?.querySelectorAll<HTMLButtonElement>(".observation-table .route-grip:not(:disabled)");
-      [...(handles || [])].find(handle => handle.closest("tr")?.dataset.routeRow === rowId(row))?.focus({preventScroll:currentPage === 0});
-    });
+    pinFocus.current = {id: rowId(row), index};
   }
+  useLayoutEffect(() => {
+    const pending = pinFocus.current;
+    pinFocus.current = null;
+    const body = observationTable.current?.tBodies[0];
+    if (!pending || !body) return;
+    const frame = requestAnimationFrame(() => {
+      if (body !== observationTable.current?.tBodies[0]) return;
+      // If the channel moved off-page, continue keyboard editing at the same row slot.
+      const target = Array.from(body.rows).find(row => row.dataset.routeRow === pending.id) ?? body.rows[pending.index];
+      target?.querySelector<HTMLButtonElement>(".route-grip:not(:disabled)")?.focus({preventScroll:true});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [groupOrder.channels, currentPage]);
   function setFilter(name: keyof Filters, value: string) {
     setPage(0);
     setPageFilters((current) => ({
@@ -2263,7 +2275,7 @@ export default function Dashboard({
                 </details>
               </div>}
               {adjustingChannels && <span id={routeHelpId} className="sr-only">{groupOrder.active
-                ? "拖动或按上下方向键可调整当前页可见渠道的相对顺序。点置顶或按 Home 移到整个分组的第一位。"
+                ? "拖动或按上下方向键可调整当前页可见渠道的相对顺序。点置顶或按 Home 移到整个分组的第一位，当前页保持不变。"
                 : "在当前页的同一来源内拖动渠道。键盘可用上下方向键移动，Home 置顶。同一渠道的所有模型一起移动。"}</span>}
               {view === "balances" && <WorkbenchTabs label="余额视图" value={balanceView} onChange={setBalanceView} tabs={[["wallets","站点钱包"],["channels","关联渠道"]]} />}
               {view === "balances" && balanceView === "wallets" ? <section className="wallet-summary" aria-label="站点钱包">
@@ -2314,8 +2326,8 @@ export default function Dashboard({
                       : "尝试调整模型、优先级或余额条件，或清除搜索条件。"}
                   </Empty>
               ) : channelView ? (
-                <div className="table-scroll" tabIndex={0} role="region" aria-label="渠道观测表">
-                  <table className="channel-table observation-table" data-columns={observationLayout} data-compact={compactObservation || undefined}
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="渠道观测表" data-group-order-editing={!!groupOrder.active || undefined}>
+                  <table ref={observationTable} className="channel-table observation-table" data-columns={observationLayout} data-compact={compactObservation || undefined}
                     data-ranked={routeView || previewingSort || undefined} data-preview={previewingSort || undefined} data-editing={adjustingChannels || undefined}
                     style={observationLayout === "custom" ? {minWidth: `max(100%, ${170 + 110 * visibleColumns.length}px)`} : undefined}>
                     <thead>
@@ -2352,7 +2364,7 @@ export default function Dashboard({
                                   const handle = event.currentTarget;
                                   if (groupOrder.active) {
                                     if (!direction) {
-                                      pinGroupChannel(row);
+                                      pinGroupChannel(row, index);
                                       return;
                                     }
                                     const target = pageRows[index + direction];
@@ -2374,7 +2386,7 @@ export default function Dashboard({
                               {control && <ChannelRowActions row={row} controls={controls} state={control} disabled={routeDisabled} />}
                               {groupOrder.active && <div className="route-row-actions">
                                 <RoutePinButton label={routeLabel} title="置顶到当前分组的第一位"
-                                  disabled={routeDisabled || groupOrder.channels?.[0] === row.provider} onClick={() => pinGroupChannel(row)} />
+                                  disabled={routeDisabled || groupOrder.channels?.[0] === row.provider} onClick={() => pinGroupChannel(row, index)} />
                                 <label className="route-disable" title="仅在当前分组停用">
                                   <input type="checkbox" aria-label={`组内停用 ${routeLabel}`} checked={groupOrder.disabled?.includes(row.provider) ?? false}
                                     disabled={routeDisabled} onChange={event => groupOrder.toggle(row.provider, event.target.checked)} />

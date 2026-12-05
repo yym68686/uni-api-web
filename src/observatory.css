@@ -401,6 +401,8 @@
 .workspace .channel-browser .table-scroll {background:var(--surface);border-top:1px solid var(--line)}
 .workspace .channel-browser .channel-table {color:var(--ink)}
 .workspace .channel-browser .table-scroll {overscroll-behavior-inline:contain}
+/* Rows move between pages during group edits; do not scroll to follow them. */
+.workspace .channel-browser .table-scroll[data-group-order-editing] {overflow-anchor:none}
 .workspace .observation-table[data-columns="run"] {min-width:100%;table-layout:fixed}
 .workspace .observation-table .channel-identity {width:clamp(9rem,21vw,17rem);min-width:8.5rem;max-width:17rem}
 .workspace .observation-table .observation-multiplier {width:112px}

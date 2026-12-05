@@ -15,7 +15,7 @@ const channels = Array.from({length:30},(_,i)=>{
   const started=2460-i*9, share=i===0?0.98:i===1?0.56:0.94-i*.004, success=Math.round(started*share);
   return {source_id:s.id,source_name:s.name,label:provider,provider,model,upstream_model:i===0?model+'-very-long-upstream-model-identifier-2026':model,endpoint:'all',stream:null,eligible:i!==3&&i!==1,reason:i===3?'channel_cooldown':i===1?'temporarily_disabled':'eligible',engine:'gpt',stats:i===2?baseStats:{...baseStats,started,success,failed:started-success,success_rate_denominator:started,success_rate:success/started,inflight:i%6,input_tokens:1234567,output_tokens:199002,cache_read_tokens:763226,usage_samples:2432,estimated_cost_usd:10.65+i/17,last_success_at:Math.floor(at/1000)-i*32}};
 });
-const extraOrderChannels = Array.from({length:24},(_,i) => ({
+const extraOrderChannels = Array.from({length:55},(_,i) => ({
   ...channels[0],provider:`extra-order-${i+1}`,label:`extra-order-${i+1}`,upstream_model:models[0],
 }));
 const observationFixture = scope => scope.includes('-order-pages') ? [...channels,...extraOrderChannels] : channels;

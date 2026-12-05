@@ -147,7 +147,8 @@ try {
     }
   } else {
   const keyEditorOnly = process.argv.includes('--key-editor-only');
-  if (!keyEditorOnly) for (const width of [1280,375,320]) for (const mode of ['success','long','partial','uncertain']) {
+  const orderOnly = process.argv.includes('--order-only');
+  if (!keyEditorOnly && !orderOnly) for (const width of [1280,375,320]) for (const mode of ['success','long','partial','uncertain']) {
     await command('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false});
     await command('Network.setCookie',{name:'visual_audit_mode',value:mode,url:origin});
     await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-import-${width}-${mode}`,url:origin});
@@ -317,9 +318,9 @@ try {
       }
       console.log(`PASS ${width}px in-table group ordering (${mode})`);
     }
-    if (width===375) {
+    {
       await command('Network.setCookie',{name:'visual_audit_mode',value:'success',url:origin});
-      await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-order-pages`,url:origin});
+      await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-${width}-order-pages`,url:origin});
       const params = new URLSearchParams({view:'channels',scope:'1',routeGroup:JSON.stringify(['source-1','audit-default-0'])});
       await command('Page.navigate',{url:origin+'/?order-pages#'+params});
       const firstChannel = () => run(`document.querySelector('.observation-table tbody .channel-link')?.getAttribute('aria-label')`);
@@ -328,17 +329,35 @@ try {
         [...document.querySelectorAll('.channel-filter-disclosure .workbench-tabs button')].find(button=>button.textContent.trim()==='工具').click()`);
       await click('.route-edit-trigger','调整顺序');
       await click('.pagination button','下一页');
-      const target = await until(async()=>{const name=await firstChannel();return name?.includes('extra-order-23') && name;},'first channel on page 2');
-      await run(`document.querySelector('.observation-table .route-pin:not(:disabled)').click()`);
-      await until(()=>run(`document.querySelector('.pagination [aria-label="上一页"]').disabled
-        && document.querySelector('.observation-table tbody .channel-link').getAttribute('aria-label') === ${JSON.stringify(target)}
-        && document.activeElement === document.querySelector('.observation-table .route-grip')`),'pinning from page 2 returns to the moved channel');
+      const slot = 10;
+      const row = `.observation-table tbody tr:nth-child(${slot + 1})`;
+      const target = await until(()=>run(`document.querySelector('${row} .channel-link')?.getAttribute('aria-label')`),'channel on page 2');
+      const position = () => run(`(() => {
+        const region = document.querySelector('[aria-label="渠道观测表"]');
+        return {scroll: window.scrollY, top: region.scrollTop, left: region.scrollLeft, page: document.querySelector('.pagination > span').textContent.trim()};
+      })()`);
+      await run(`document.querySelector('${row} .route-pin').scrollIntoView({block:'center'})`);
+      const before = await position();
+      assert.ok(before.scroll > 0, 'must test while scrolled');
+      const point = await run(`(() => {
+        const r = document.querySelector('${row} .route-pin').getBoundingClientRect();
+        return {x:r.x + r.width/2, y:r.y + r.height/2};
+      })()`);
+      for (const [type,buttons] of [['mousePressed',1],['mouseReleased',0]]) {
+        await command('Input.dispatchMouseEvent',{type,...point,button:'left',buttons,clickCount:1});
+      }
+      await until(()=>run(`document.activeElement === document.querySelector('${row} .route-grip')
+        && ![...document.querySelectorAll('.observation-table .channel-link')].some(el=>el.getAttribute('aria-label') === ${JSON.stringify(target)})`),'pinning keeps focus on the same row slot');
+      assert.deepEqual(await position(),before,'pinning must keep page and scroll position');
+      await click('.pagination button','上一页');
+      assert.equal(await firstChannel(),target,'pinned channel becomes first on page 1');
+      assert.notEqual(target,initialFirst);
       await click('.route-editor-actions button','取消调整');
       assert.equal(await firstChannel(),initialFirst);
-      console.log('PASS pinning from page 2 on a narrow screen');
+      console.log(`PASS ${width}px pinning keeps page 2 and scroll position`);
     }
     }
-    for (const mode of ['success','long','partial','uncertain']) {
+    if (!orderOnly) for (const mode of ['success','long','partial','uncertain']) {
       await command('Network.setCookie',{name:'visual_audit_mode',value:mode,url:origin});
       await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-${width}-${mode}`,url:origin});
       await command('Page.navigate',{url:origin+'/?key-layout='+width+'-'+mode+(mode==='success'?'#view=sources':'#view=api-keys&source=source-1')});

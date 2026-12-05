@@ -9,6 +9,7 @@ import { emptyStats } from "./analytics";
 import { inheritedDisabled, moveVisibleProvider, RESET_SCOPE_LABEL } from "./ChannelControls";
 import type { ControlState } from "./ChannelControls";
 import type { ChannelCheck } from "./ChannelChecks";
+import type { RouteGroups } from "./RouteGroupSettings";
 
 afterEach(() => vi.unstubAllGlobals());
 interface CheckFixture {
@@ -49,7 +50,7 @@ function setup(
     body: any,
   ) => Promise<Response | undefined> | Response | undefined,
   checkFixture: CheckFixture = { data: [] },
-  catalogFixture: { providers?: string[]; models?: string[]; detection?: boolean; rejections?: boolean; sorting?: boolean } = {},
+  catalogFixture: { providers?: string[]; models?: string[]; detection?: boolean; rejections?: boolean; sorting?: boolean; routeGroups?: RouteGroups } = {},
 ) {
   const states: Record<string, ControlState> = {
     one: { revision: "one:0", instance_id: "one", rules: [] },
@@ -60,6 +61,8 @@ function setup(
   const detectionWrites: { path: string; body: any }[] = [];
   const reads: string[] = [];
   const sortCalls: { action: string; models?: { model: string; providers: string[] }[] }[] = [];
+  const groupWrites: { action: string; channels: string[]; operation_id: string }[] = [];
+  let routeGroups = catalogFixture.routeGroups;
   let sortedOrder: string[] = [];
   vi.stubGlobal(
     "fetch",
@@ -72,7 +75,7 @@ function setup(
       if (!init?.method || init.method === "GET") reads.push(u.pathname);
       const keySource = u.searchParams.get("api_key_id")?.split("::")[0];
       const ids =
-        source !== "all" ? [source] : keySource ? [keySource] : ["one", "two"];
+        source !== "all" ? [source] : keySource ? [keySource] : catalogFixture.routeGroups ? ["one"] : ["one", "two"];
       const rows = ids.flatMap((id) =>
         (
           catalogFixture.providers || [
@@ -133,7 +136,17 @@ function setup(
             },
           ],
         };
-      else if (catalogFixture.detection && u.pathname.endsWith("/channel-management")) {
+      else if (routeGroups && u.pathname.endsWith("/route-groups")) {
+        if (init?.method === "POST") {
+          const write = JSON.parse(String(init.body));
+          groupWrites.push(write);
+          routeGroups = {
+            ...routeGroups, revision: "saved", last_operation: write.operation_id,
+            groups: routeGroups.groups.map(group => group.id === write.id ? {...group, channels:write.channels, disabled:write.disabled} : group),
+          };
+        }
+        body = routeGroups;
+      } else if (catalogFixture.detection && u.pathname.endsWith("/channel-management")) {
         body = { data: ids.flatMap(source_id => catalogFixture.providers!.map(provider => ({
           source_id, provider, models: catalogFixture.models, probe_fingerprint: "revision",
           credential_count: provider === "multi-key" ? 2 : 1,
@@ -267,7 +280,7 @@ function setup(
       </MotionConfig>
     </QueryClientProvider>,
   );
-  return { ...app, user, writes, states, client, checkWrites, detectionWrites, reads, sortCalls };
+  return { ...app, user, writes, states, client, checkWrites, detectionWrites, reads, sortCalls, groupWrites };
 }
 
 it("preloads routing data and lets observation preview and apply sorting while editing", async () => {
@@ -1370,4 +1383,45 @@ it("moves a channel to the true source-first position while retaining hidden cha
  expect(app.writes[0].source).toBe("one");
  expect(app.writes[0].body.order).toEqual(["visible-second","visible-first","hidden"]);
  app.unmount();app.client.clear();
+});
+
+it("pins group channels from later pages by button or Home without leaving the page", async () => {
+  const providers = Array.from({length: 56}, (_, i) => `route-${String(i).padStart(2, "0")}`);
+  history.replaceState(null, "", "#" + new URLSearchParams({view:"channels", scope:"1", routeGroup: JSON.stringify(["one","g"])}));
+  const app = setup(false, undefined, {data:[]}, {
+    providers,
+    routeGroups: {
+      revision:"r1", writable:true, keys:[],
+      groups:[{id:"g", name:"固定分组", model:"m", channels:providers, disabled:[]}],
+      providers:Object.fromEntries(providers.map(provider => [provider,["m"]])),
+    },
+  });
+  const previous = () => screen.getByRole("button", {name:"上一页"});
+  const next = () => screen.getByRole("button", {name:"下一页"});
+  const member = (prefix: string, provider: string) => screen.getByRole("button", {name:`${prefix} One ${provider} m`});
+  await screen.findByRole("button", {name:"查看 route-00 m 详情"}, {timeout:5000});
+  await app.user.click(tool("调整顺序"));
+  expect(screen.getByRole("checkbox", {name:"组内停用 One route-00 m"})).toBeInTheDocument();
+  await app.user.click(next());
+  await app.user.click(member("置顶", "route-30"));
+  expect(previous().parentElement).toHaveTextContent("2 / 3");
+  expect(screen.queryByRole("button", {name:"查看 route-30 m 详情"})).not.toBeInTheDocument();
+  await waitFor(() => expect(member("移动", "route-29")).toHaveFocus());
+  await app.user.click(next());
+  const home = member("移动", "route-55");
+  home.focus();
+  await app.user.keyboard("{Home}");
+  expect(previous().parentElement).toHaveTextContent("3 / 3");
+  await waitFor(() => expect(member("移动", "route-54")).toHaveFocus());
+  expect(app.groupWrites).toHaveLength(0);
+  await app.user.click(screen.getByRole("button", {name:"应用分组顺序"}));
+  await screen.findByText("分组顺序已保存");
+  expect(previous().parentElement).toHaveTextContent("3 / 3");
+  expect(app.groupWrites).toHaveLength(1);
+  expect(app.groupWrites[0].channels).toEqual(["route-55","route-30",...providers.filter(p => p !== "route-55" && p !== "route-30")]);
+  await app.user.click(previous());
+  await app.user.click(previous());
+  expect(within(screen.getByRole("table")).getAllByRole("row")[1]).toHaveTextContent("route-55");
+  app.unmount();
+  app.client.clear();
 });
