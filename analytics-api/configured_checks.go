@@ -260,20 +260,18 @@ func (s *Service) configuredCheckLoop(ctx context.Context) {
 func (s *Service) configuredCheckOne(parent context.Context) bool {
 	// A crashed request is never replayed automatically: it may already have
 	// incurred a charge. New clicks can explicitly retry interrupted jobs.
-	_, _ = s.control.db.ExecContext(parent, `UPDATE console_configured_checks SET state='interrupted',message='检测中断，请重新检测' WHERE state='running' AND deadline<now()`)
+	_, _ = s.control.db.ExecContext(parent, `UPDATE console_configured_checks SET state='interrupted',message='检测中断，请重新检测' WHERE kind<>$1 AND state='running' AND deadline<now()`, astraQualityRule)
 	var c configuredCheck
 	var target, run string
 	var qualityOnly bool
 	run = randomID()
-	// The separate queued state fences old workers, which otherwise claim
-	// every state='queued' kind and may route unknown kinds as another probe.
 	err := s.control.db.QueryRowContext(parent, `WITH job AS (
- SELECT source_id,provider,kind,model FROM console_configured_checks c WHERE (state='queued' OR (state=$4 AND kind=$2 AND model=$3))
-	AND (kind IN ('model','availability','fast','ultrafast') OR kind=$2 OR NOT EXISTS(SELECT 1 FROM console_configured_checks m WHERE m.source_id=c.source_id AND m.provider=c.provider AND m.kind IN ('model','availability') AND m.state IN ('queued','running')))
- ORDER BY CASE WHEN state=$4 THEN 1 ELSE 0 END,updated_at,source_id,provider,model FOR UPDATE SKIP LOCKED LIMIT 1)
+ SELECT source_id,provider,kind,model FROM console_configured_checks c WHERE state='queued' AND kind<>$2
+ AND (kind IN ('model','availability','fast','ultrafast') OR NOT EXISTS(SELECT 1 FROM console_configured_checks m WHERE m.source_id=c.source_id AND m.provider=c.provider AND m.kind IN ('model','availability') AND m.state IN ('queued','running')))
+ ORDER BY updated_at,source_id,provider,model FOR UPDATE SKIP LOCKED LIMIT 1)
  UPDATE console_configured_checks c SET state='running',run_id=$1,deadline=now()+interval '210 seconds'
  FROM job j WHERE c.source_id=j.source_id AND c.provider=j.provider AND c.kind=j.kind AND c.model=j.model
- RETURNING c.source_id,c.provider,c.kind,c.model,c.source_target,c.quality_only,c.owner,c.requested_scope,c.full_model_check`, run, astraQualityRule, astraQualityModel, astraQueueState).Scan(&c.Source, &c.Provider, &c.Kind, &c.Model, &target, &qualityOnly, &c.owner, &c.requestedScope, &c.fullModelCheck)
+ RETURNING c.source_id,c.provider,c.kind,c.model,c.source_target,c.quality_only,c.owner,c.requested_scope,c.full_model_check`, run, astraQualityRule).Scan(&c.Source, &c.Provider, &c.Kind, &c.Model, &target, &qualityOnly, &c.owner, &c.requestedScope, &c.fullModelCheck)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) && parent.Err() == nil {
 			log.Printf("configured_checks claim: %v", err)
@@ -284,14 +282,14 @@ func (s *Service) configuredCheckOne(parent context.Context) bool {
 	defer cancel()
 	var result any
 	state, message := "done", ""
-	if c.Kind == astraQualityRule {
-		state, message = s.runAstraQualityJob(ctx, parent, c, target, run)
-	} else {
-		err = s.runConfiguredCheck(ctx, &c, target, run, qualityOnly, &result)
-		if err != nil {
-			state, message = "error", err.Error()
-		}
+	if err = s.runConfiguredCheck(ctx, &c, target, run, qualityOnly, &result); err != nil {
+		state, message = "error", err.Error()
 	}
+	s.finishConfiguredCheck(parent, c, run, state, message, result)
+	return true
+}
+
+func (s *Service) finishConfiguredCheck(parent context.Context, c configuredCheck, run, state, message string, result any) {
 	if parent.Err() != nil {
 		state, message = "interrupted", "检测中断，请重新检测"
 	}
@@ -303,7 +301,7 @@ func (s *Service) configuredCheckOne(parent context.Context) bool {
 	}
 	if isServiceTier(c.Kind) {
 		s.saveServiceTierResult(finish, c, run, state, message, raw)
-		return true
+		return
 	}
 	_, saveErr := s.control.db.ExecContext(finish, `UPDATE console_configured_checks SET state=$6,message=$7,result=$8,fingerprint=$9,updated_at=now(),deadline=NULL
  WHERE source_id=$1 AND provider=$2 AND kind=$3 AND model=$4 AND run_id=$5 AND state='running'`, c.Source, c.Provider, c.Kind, c.Model, run, state, message, raw, c.Fingerprint)
@@ -311,7 +309,6 @@ func (s *Service) configuredCheckOne(parent context.Context) bool {
 		log.Printf("configured_checks save: %v", saveErr)
 	}
 	log.Printf("configured_check source=%q provider=%q kind=%s model=%q state=%s saved=%t", c.Source, c.Provider, c.Kind, c.Model, state, saveErr == nil)
-	return true
 }
 
 func (s *Service) runConfiguredCheck(ctx context.Context, c *configuredCheck, target, run string, qualityOnly bool, result *any) error {

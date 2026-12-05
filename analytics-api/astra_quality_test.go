@@ -11,8 +11,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestAstraQualityRequestAndTerminal(t *testing.T) {
@@ -163,7 +165,10 @@ func TestAstraQualityRequestAndTerminal(t *testing.T) {
 				}
 			}))
 			defer gateway.Close()
-			out := runAstraQuality(context.Background(), controlSource{sourceView: sourceView{ID: "one", Base: gateway.URL}, Key: "observer", ConfigKey: "admin-test-secret"}, "selected")
+			ctx := context.Background()
+			out := runAstraQuality(ctx, astraQualityTarget{"one", "selected"}, func() (astraQualityRoutes, string) {
+				return loadAstraQualityRoutes(ctx, controlSource{sourceView: sourceView{ID: "one", Base: gateway.URL}, Key: "observer", ConfigKey: "admin-test-secret"})
+			})
 			if out.Verdict != tc.verdict || (calls.Load() == 1) != tc.send {
 				t.Fatalf("got verdict=%s message=%s calls=%d", out.Verdict, out.Message, calls.Load())
 			}
@@ -223,12 +228,8 @@ func TestAstraQualityReplayCorpus(t *testing.T) {
 }
 
 func TestAstraQualityDurableQueueAndHistoryIsolation(t *testing.T) {
-	dsn := os.Getenv("TEST_CONTROL_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("local PostgreSQL required")
-	}
 	ctx := context.Background()
-	store, err := newControlStore(dsn, strings.Repeat("m", 32))
+	store, err := newControlStore(isolatedControlTestDSN(t), strings.Repeat("m", 32))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,9 +306,21 @@ func TestAstraQualityDurableQueueAndHistoryIsolation(t *testing.T) {
 	if state := read(); state.State != "queued" || state.Result != nil {
 		t.Fatalf("unexpected queued state: %+v", state)
 	}
-	if !service.configuredCheckOne(ctx) {
-		t.Fatal("worker did not claim job")
+	runOne := func() {
+		t.Helper()
+		jobs, err := service.claimAstraQuality(ctx)
+		if err != nil || len(jobs) != 1 || jobs[0].Source != src {
+			t.Fatalf("expected one claimed job: %v, %v", jobs, err)
+		}
+		service.executeAstraQuality(ctx, jobs[0], func() (astraQualityRoutes, string) {
+			source, err := store.source(ctx, src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return loadAstraQualityRoutes(ctx, source)
+		})
 	}
+	runOne()
 	if state := read(); state.State != "done" || state.Result == nil || state.Result.Verdict != "pass" ||
 		state.History != (qualitySummary{Total: 1, Successful: 1, Passed: 1}) {
 		t.Fatalf("unexpected result: %+v", state)
@@ -318,7 +331,8 @@ func TestAstraQualityDurableQueueAndHistoryIsolation(t *testing.T) {
 	if state := read(); state.State != "queued" || state.Result == nil || state.Result.Verdict != "pass" {
 		t.Fatalf("rerun did not retain last result: %+v", state)
 	}
-	if !service.configuredCheckOne(ctx) || calls.Load() != 2 {
+	runOne()
+	if calls.Load() != 2 {
 		t.Fatalf("expected one request per run, got %d", calls.Load())
 	}
 	if state := read(); state.Result == nil || state.Result.Verdict != "error" ||
@@ -336,5 +350,178 @@ func TestAstraQualityDurableQueueAndHistoryIsolation(t *testing.T) {
 	}
 	if w := request("GET", history, "", true); w.Code != 200 || !strings.Contains(w.Body.String(), `"total":0`) {
 		t.Fatalf("legacy history contaminated: status=%d body=%s", w.Code, w.Body.String())
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE console_configured_checks
+ SET state='running',deadline=now()-interval '1 second' WHERE source_id=$1`, src); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, err := service.claimAstraQuality(ctx); err != nil || len(jobs) != 0 {
+		t.Fatalf("expired running job was eligible for replay: %v, %v", jobs, err)
+	}
+	var state string
+	if err := store.db.QueryRowContext(ctx, `SELECT state FROM console_configured_checks WHERE source_id=$1`, src).Scan(&state); err != nil || state != "interrupted" {
+		t.Fatalf("expired job was not marked interrupted: state=%q err=%v", state, err)
+	}
+}
+
+func TestAstraQualityDispatchesAllChannelsWithoutWaitingForReplies(t *testing.T) {
+	store, err := newControlStore(isolatedControlTestDSN(t), strings.Repeat("m", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	const n = 80
+	started := make(chan string, n*2)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	releaseCatalog := make(chan struct{})
+	unblockCatalog := sync.OnceFunc(func() { close(releaseCatalog) })
+	var preflights [2]atomic.Int32
+	reply := mustJSON(map[string]any{"type": "response.completed", "response": map[string]any{
+		"status": "completed", "output": []any{map[string]any{"type": "message", "role": "assistant",
+			"content": []any{map[string]string{"type": "output_text", "text": astraShapeReference}}}}}})
+	for site := range 2 {
+		src := fmt.Sprintf("site-%d", site)
+		var channels []map[string]string
+		for i := range n/2 + 1 {
+			channels = append(channels, map[string]string{"provider": fmt.Sprintf("channel-%02d", i), "model": astraQualityModel})
+		}
+		gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/observability/runtime":
+				writeJSON(w, 200, map[string]any{"capabilities": map[string]bool{"targeted_responses": true}})
+			case "/v1/model-channels":
+				preflights[site].Add(1)
+				if site == 0 {
+					select {
+					case <-releaseCatalog:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				writeJSON(w, 200, map[string]any{"data": channels})
+			case "/v1/channel-settings":
+				writeJSON(w, 200, map[string]any{"provider": r.URL.Query().Get("provider"), "effective": map[string]any{}})
+			case "/v1/responses":
+				select {
+				case started <- src + "/" + r.Header.Get("X-Uni-API-Provider"):
+				case <-r.Context().Done():
+					return
+				}
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("X-Request-ID", r.Header.Get("X-Request-ID"))
+				fmt.Fprintf(w, "data: %s\n\n", reply)
+			default:
+				t.Errorf("unexpected gateway path %s", r.URL.Path)
+				http.NotFound(w, r)
+			}
+		}))
+		defer gateway.Close()
+		if _, err := store.saveSource(ctx, controlSource{sourceView: sourceView{ID: src, Name: src, Base: gateway.URL}, Key: "test-key"}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := &Service{control: store}
+	token, err := store.newSession(ctx, "astra-parallel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := func(targets []astraQualityTarget, want int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/v1/model-quality-checks", strings.NewReader(mustJSON(map[string]any{"targets": targets}))).WithContext(ctx)
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(&http.Cookie{Name: "uni_console_session", Value: token})
+		w := httptest.NewRecorder()
+		service.queueAstraQuality(w, r)
+		var receipt struct{ Queued int }
+		if err := json.Unmarshal(w.Body.Bytes(), &receipt); err != nil || w.Code != 202 || receipt.Queued != want {
+			t.Fatalf("queue response: code=%d body=%s", w.Code, w.Body.String())
+		}
+	}
+	targets := make([]astraQualityTarget, 0, n)
+	for i := range n {
+		targets = append(targets, astraQualityTarget{fmt.Sprintf("site-%d", i%2), fmt.Sprintf("channel-%02d", i/2)})
+	}
+	queue(targets, n)
+	if service.configuredCheckOne(ctx) {
+		t.Fatal("ordinary worker consumed a model-quality job")
+	}
+	worker := func() <-chan struct{} {
+		done := make(chan struct{})
+		go func() { defer close(done); service.astraQualityLoop(ctx) }()
+		return done
+	}
+	stop := func(done <-chan struct{}) {
+		unblockCatalog()
+		unblock()
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(6 * time.Second):
+			t.Error("Astra dispatcher did not stop")
+		}
+	}
+	one := worker()
+	defer stop(one)
+	seen := make(map[string]bool, n+1)
+	awaitStarts := func(count int) {
+		t.Helper()
+		for len(seen) < count {
+			select {
+			case id := <-started:
+				if seen[id] {
+					t.Fatalf("duplicate upstream request for %s", id)
+				}
+				seen[id] = true
+			case <-ctx.Done():
+				t.Fatalf("only %d of %d channels started while upstream replies were blocked", len(seen), count)
+			}
+		}
+	}
+	awaitStarts(n / 2)
+	for id := range seen {
+		if !strings.HasPrefix(id, "site-1/") {
+			t.Fatalf("site-0 sent a request before its independent catalog returned: %s", id)
+		}
+	}
+	unblockCatalog()
+	awaitStarts(n)
+	if preflights[0].Load() != 1 || preflights[1].Load() != 1 {
+		t.Fatalf("expected one shared catalog read per source, got %d and %d", preflights[0].Load(), preflights[1].Load())
+	}
+	// An extra batch must start while all prior probes are still in flight,
+	// even if another dispatcher polls the same database.
+	two := worker()
+	defer stop(two)
+	queue(targets, 0)
+	queue([]astraQualityTarget{{"site-0", fmt.Sprintf("channel-%02d", n/2)}}, 1)
+	awaitStarts(n + 1)
+	unblock()
+	for {
+		var finished, history int
+		err := store.db.QueryRowContext(ctx, `SELECT
+ (SELECT count(*) FROM console_configured_checks WHERE kind=$1 AND state='done'),
+ (SELECT count(*) FROM console_model_quality_history WHERE rule=$1 AND verdict='pass')`, astraQualityRule).Scan(&finished, &history)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if finished == n+1 && history == n+1 {
+			break
+		}
+		if !waitStartup(ctx, 20*time.Millisecond) {
+			t.Fatalf("only %d completed jobs and %d passing results", finished, history)
+		}
+	}
+	select {
+	case extra := <-started:
+		t.Fatalf("unexpected extra upstream request: %s", extra)
+	default:
 	}
 }
