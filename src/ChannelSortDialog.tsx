@@ -41,6 +41,7 @@ export function ChannelSortDialog({
   labelRows,
   routing,
   keyId = "",
+  groupID,
   routeApplyDisabled,
   onPreview,
   previewActionsTarget,
@@ -58,6 +59,7 @@ export function ChannelSortDialog({
   labelRows?: Channel[];
   routing?: RouteSorting;
   keyId?: string;
+  groupID?: string;
   routeApplyDisabled?: boolean;
   onPreview?: (rows: Channel[] | null) => void;
   previewActionsTarget?: HTMLElement | null;
@@ -139,6 +141,7 @@ export function ChannelSortDialog({
         keyId,
         abort.signal,
         labelRows,
+        groupID,
       );
       if (!abort.signal.aborted) setPreview({ ...next, plan });
     } finally {

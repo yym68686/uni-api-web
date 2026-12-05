@@ -13,8 +13,7 @@ import (
 // Read the same effective groups that power channel observation. Keep the
 // internal catalog's membership (including models the Key does not expose),
 // but use effective group membership and order when displaying serving ranks.
-// The legacy aggregate sorter only needs to identify persisted assignments it
-// cannot edit; inherited groups still use the rules that sorter updates.
+// The directory also lets legacy receipts detect a later group assignment.
 func routingOrderDirectory(ctx context.Context, src controlSource, state map[string]any, includeInherited bool) (map[string]map[string][]string, error) {
 	if digest, supported := state["routing_digest"].(string); !supported || (!includeInherited && digest == "") {
 		return nil, nil
@@ -126,6 +125,34 @@ func (orders *assignedRouteOrders) exclusive(id, key, model string) bool {
 		}
 	}
 	return true
+}
+
+// Bulk and automated changes may reorder the selected Key's existing members,
+// but must never change its binding, affect another Key or drop hidden members.
+func (orders *assignedRouteOrders) replace(key, model, id string, before, after []string) error {
+	currentID, group, err := orders.group(key, model)
+	if err != nil {
+		return err
+	}
+	if id == "" || currentID != id || !orders.exclusive(id, key, model) {
+		return errors.New("分组绑定已变化或由多个 Key 使用，请在分组中统一调整")
+	}
+	if !slices.Equal(group.Channels, before) || len(before) != len(after) {
+		return errors.New("分组顺序或成员已变化，请重新读取")
+	}
+	members := make(map[string]bool, len(before))
+	for _, p := range before {
+		members[p] = true
+	}
+	for _, p := range after {
+		if !members[p] {
+			return errors.New("调序不能修改分组成员")
+		}
+		delete(members, p)
+	}
+	orders.groups[id]["channels"], _ = json.Marshal(after)
+	orders.dirty = true
+	return nil
 }
 
 // Positions are absolute in the assigned group. A channel added for a model

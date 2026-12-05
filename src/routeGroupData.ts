@@ -23,6 +23,30 @@ export const isDefaultRouteGroup = (group: RoutingGroup) => group.name === `${gr
 export const routeGroupDisplayName = (group: RoutingGroup) => isDefaultRouteGroup(group) ? group.model : group.name;
 export const routeGroupModelLabel = (group: RoutingGroup) => isDefaultRouteGroup(group) ? group.model : `${group.name} · ${group.model}`;
 
+export function observationGroupLabels(groups: RoutingGroup[], keys: CallingKey[]) {
+  const keyNames = new Map(keys.map(key => [key.id, key.name]));
+  const consumers = new Map<string, Set<string>>();
+  for (const key of keys) for (const id of Object.values(key.models)) if (id) {
+    if (!consumers.has(id)) consumers.set(id, new Set());
+    consumers.get(id)!.add(key.name);
+  }
+  const labels = groups.map(group => {
+    const base = routeGroupModelLabel(group);
+    const origin = keyNames.get(group.source_key_id || group.legacy_key_id || "");
+    const users = [...(consumers.get(group.id) ?? [])].sort().join("、");
+    return `${base} · ${origin ? `来源 Key：${origin}` : users ? `使用 Key：${users}` : "未绑定 Key"}`;
+  });
+  const duplicates = new Map<string, string[]>();
+  groups.forEach((group, index) => {
+    const label = labels[index];
+    if (!duplicates.has(label)) duplicates.set(label, []);
+    duplicates.get(label)!.push(group.id);
+  });
+  const numbered = new Map<string, number>();
+  for (const ids of duplicates.values()) if (ids.length > 1) ids.sort().forEach((id, i) => numbered.set(id, i + 1));
+  return labels.map((label, index) => numbered.has(groups[index].id) ? `${label}（分组 #${numbered.get(groups[index].id)}）` : label);
+}
+
 export const routeGroupsPath = (source: string) => `/v1/sources/${encodeURIComponent(source)}/route-groups`;
 export const routeGroupsOptions = (source: string) => ({
   queryKey: ["route-groups", source],

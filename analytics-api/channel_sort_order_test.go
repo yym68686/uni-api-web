@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -169,6 +170,93 @@ func TestChannelSortRealGatewayApplyAndUndo(t *testing.T) {
 	if err != nil || sortSnapshotDigest(before) != sortSnapshotDigest(after) {
 		t.Fatal("temporary definition or settings changed", err)
 	}
+	// Use the same persisted group as manual ordering. The internal catalog
+	// still follows legacy rules and contains extra channels; neither may win.
+	dirRaw, _, err := subGateway(context.Background(), src, "GET", routeGroupsPath, nil)
+	var groups []targetRouteGroup
+	if err != nil || decodeMap(dirRaw["groups"], &groups) != nil {
+		t.Fatal("missing directory", err)
+	}
+	var groupID string
+	for _, group := range groups {
+		if group.Legacy == key && group.Model == "gpt-6-sol" {
+			groupID = group.ID
+		}
+	}
+	if groupID == "" {
+		t.Fatal("missing inherited group")
+	}
+	groupBefore := []string{"a", "hidden", "b"}
+	_, _, err = subGateway(context.Background(), src, "POST", routeGroupsPath, map[string]any{
+		"action": "save_group", "operation_id": "manual-fixture", "revision": dirRaw["revision"], "id": groupID,
+		"name": "gpt-6-sol", "model": "gpt-6-sol", "channels": groupBefore, "disabled": []string{"hidden"},
+	})
+	if err != nil {
+		t.Fatal("manual group save failed", err)
+	}
+	prepared = call(map[string]any{"action": "prepare", "api_key_id": key, "models": []channelSortSelection{{Model: "gpt-6-sol", Providers: []string{"b", "a"}}}})
+	changes = nil
+	decodeMap(prepared["changes"], &changes)
+	if len(changes) != 1 || changes[0].GroupID != groupID || !reflect.DeepEqual(changes[0].Before, groupBefore) {
+		t.Fatal("batch sorted a different order or inventory", changes)
+	}
+	verifyGroup := func(want []string) retainedLive {
+		t.Helper()
+		raw, _, _ := subGateway(context.Background(), src, "GET", "/v1/channel-controls", nil)
+		live, err := decodeRetained(raw)
+		if err != nil || !slices.EqualFunc(live.Rules, before.Rules, func(a, b retainedRule) bool { return reflect.DeepEqual(a, b) }) {
+			t.Fatal("group reorder wrote legacy rules", err)
+		}
+		target, err := s.automationOrder(context.Background(), src, AutomationTask{KeyID: key, Model: "gpt-6-sol"}, raw)
+		if err != nil || target.GroupID != groupID || !reflect.DeepEqual(target.Previous.Order, want) || !reflect.DeepEqual(target.Previous.Disabled, []string{"hidden"}) {
+			t.Fatal("wrong effective group order or disabled state", target.Previous, err)
+		}
+		return live
+	}
+	call(map[string]any{"action": "apply", "receipt": prepared["receipt"]})
+	verifyGroup([]string{"b", "hidden", "a"})
+	status = call(map[string]any{"action": "status", "receipt": prepared["receipt"]})
+	if status["status"] != "applied" {
+		t.Fatal(status)
+	}
+	call(map[string]any{"action": "undo", "receipt": prepared["receipt"]})
+	verifyGroup(groupBefore)
+	task := AutomationTask{ID: src.ID, SourceID: src.ID, Owner: "sort-real-fixture", Name: "fixture", Kind: "order",
+		KeyID: key, Model: "gpt-6-sol", Enabled: true, Range: "1h", IntervalSeconds: 60, Policy: defaultAutomationPolicy(), Revision: 1}
+	_, err = store.db.Exec(`INSERT INTO console_automation_tasks(id,owner,name,kind,source_id,key_id,model,enabled,interval_seconds,range_name,policy,revision)
+		VALUES($1,$2,$3,$4,$5,$6,$7,true,60,'1h',$8,1)`, task.ID, task.Owner, task.Name, task.Kind, task.SourceID, task.KeyID, task.Model, mustJSON(task.Policy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.db.Exec(`DELETE FROM console_automation_tasks WHERE id=$1`, task.ID)
+	defer store.db.Exec(`DELETE FROM console_automation_audit WHERE task_id=$1`, task.ID)
+	task.LeaseToken = "fixture-lease"
+	_, err = store.db.Exec(`UPDATE console_automation_tasks SET lease_token=$1,lease_until=now()+interval '1 minute' WHERE id=$2`, task.LeaseToken, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	catalog, err := s.automationCatalog(ctx, src, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := verifyGroup(groupBefore)
+	if err := s.applyAutomation(ctx, task, src, live, catalog, []string{"b", "hidden", "a"}, nil, map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	verifyGroup([]string{"b", "hidden", "a"})
+	var auditID int64
+	if err := store.db.QueryRow(`SELECT id FROM console_automation_audit WHERE task_id=$1 AND status='applied'`, task.ID).Scan(&auditID); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", fmt.Sprintf("/v1/automations/audit/%d/rollback", auditID), nil)
+	r.AddCookie(&http.Cookie{Name: "uni_console_session", Value: token})
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("automation rollback: %d %s", w.Code, w.Body.String())
+	}
+	verifyGroup(groupBefore)
 }
 
 func TestChannelSortReceiptsAuthenticateOwnerSourceAndTarget(t *testing.T) {

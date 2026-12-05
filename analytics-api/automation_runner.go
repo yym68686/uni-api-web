@@ -78,7 +78,67 @@ func exactRule(l retainedLive, t AutomationTask) retainedRule {
 	}
 	return retainedRule{KeyID: t.KeyID, Model: t.Model, Order: []string{}, Disabled: []string{}}
 }
-func (s *Service) automationFixedPriority(ctx context.Context, src controlSource, t AutomationTask) error {
+
+type automationOrderTarget struct {
+	GroupID  string
+	Previous retainedRule
+	Snapshot retainedSnapshot
+}
+
+func (s *Service) automationOrder(ctx context.Context, src controlSource, t AutomationTask, raw map[string]any) (automationOrderTarget, error) {
+	live, err := decodeRetained(raw)
+	if err != nil {
+		return automationOrderTarget{}, err
+	}
+	target := automationOrderTarget{Previous: exactRule(live, t)}
+	if live.RoutingDigest == "" {
+		return target, nil
+	}
+	snapshot, _, err := s.readImportSnapshot(ctx, src, raw, live.Revision, true)
+	if err != nil {
+		return target, err
+	}
+	orders, err := readAssignedRouteOrders(snapshot)
+	if err != nil {
+		return target, err
+	}
+	id, group, err := orders.group(t.KeyID, t.Model)
+	if err != nil || id == "" {
+		return target, err
+	}
+	if !orders.exclusive(id, t.KeyID, t.Model) {
+		return target, errors.New("分组由多个 Key 使用，不能通过单 Key 任务自动调序")
+	}
+	target.GroupID, target.Snapshot = id, snapshot
+	target.Previous = retainedRule{KeyID: t.KeyID, Model: t.Model, Order: group.Channels, Disabled: group.Disabled}
+	return target, nil
+}
+
+func (target automationOrderTarget) submit(ctx context.Context, src controlSource, revision string, after []string) (map[string]any, error) {
+	previous := target.Previous
+	if target.GroupID == "" {
+		next, _, err := subGateway(ctx, src, "POST", "/v1/channel-controls", map[string]any{"revision": revision, "action": "set", "api_key_id": previous.KeyID, "model": previous.Model, "order": after, "disabled": append([]string{}, previous.Disabled...)})
+		return next, err
+	}
+	orders, err := readAssignedRouteOrders(target.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+	if err = orders.replace(previous.KeyID, previous.Model, target.GroupID, previous.Order, after); err != nil {
+		return nil, err
+	}
+	orders.save(&target.Snapshot)
+	if src.ConfigKey != "" {
+		src.Key = src.ConfigKey
+	}
+	next, _, err := subGateway(ctx, src, "POST", "/v1/channel-controls/restore", map[string]any{"revision": revision, "snapshot": target.Snapshot})
+	return next, err
+}
+
+func (s *Service) automationFixedPriority(ctx context.Context, src controlSource, t AutomationTask, groupID string) error {
+	if groupID != "" {
+		return nil // Assigned groups always use their fixed channel order.
+	}
 	if src.configKeyError != nil {
 		return errors.New("配置读取密钥不可用")
 	}
@@ -299,10 +359,6 @@ func (s *Service) runAutomation(parent context.Context, t AutomationTask) {
 		audit("skipped", "历史采集尚未追平或扫描已过期，本次不调序", nil, nil, nil, nil)
 		return
 	}
-	if e = s.automationFixedPriority(ctx, src, t); e != nil {
-		audit("skipped", e.Error(), nil, nil, nil, nil)
-		return
-	}
 	p := t.Policy
 	if t.Model != checkModel {
 		p.Metrics = slices.DeleteFunc(slices.Clone(p.Metrics), func(m string) bool { return m == "quality" })
@@ -315,6 +371,14 @@ func (s *Service) runAutomation(parent context.Context, t AutomationTask) {
 	live, e := decodeRetained(raw)
 	if e != nil {
 		audit("error", e.Error(), nil, nil, nil, nil)
+		return
+	}
+	target, e := s.automationOrder(ctx, src, t, raw)
+	if e == nil {
+		e = s.automationFixedPriority(ctx, src, t, target.GroupID)
+	}
+	if e != nil {
+		audit("skipped", e.Error(), nil, nil, nil, nil)
 		return
 	}
 	// Read the catalog between two control reads: a concurrent UI change makes
@@ -340,7 +404,7 @@ func (s *Service) runAutomation(parent context.Context, t AutomationTask) {
 	for _, m := range metrics {
 		watermark = max(watermark, m.Latest, m.QualityLatest*1000)
 	}
-	detail := map[string]any{"channels": metrics, "comparisons": reasons, "task_revision": t.Revision, "watermark": watermark, "control_revision": live.Revision, "previous_rule": exactRule(live, t), "key_id": t.KeyID}
+	detail := map[string]any{"channels": metrics, "comparisons": reasons, "task_revision": t.Revision, "watermark": watermark, "control_revision": live.Revision, "previous_rule": target.Previous, "group_id": target.GroupID, "key_id": t.KeyID}
 	if len(changes) == 0 {
 		audit("unchanged", "没有满足支配条件的上移；详情包含样本和区间判定原因", before, after, changes, detail)
 		return
@@ -404,9 +468,6 @@ func (s *Service) applyAutomation(ctx context.Context, t AutomationTask, src con
 		return errors.New("来源连接已修改，本次不应用")
 	}
 	src = currentSource
-	if err = s.automationFixedPriority(ctx, src, t); err != nil {
-		return err
-	}
 	raw, e := s.reconcileControls(ctx, src)
 	if e != nil {
 		return e
@@ -414,12 +475,22 @@ func (s *Service) applyAutomation(ctx context.Context, t AutomationTask, src con
 	if raw["revision"] != observed.Revision {
 		return errors.New("临时控制版本已变化，本次建议已失效")
 	}
+	target, e := s.automationOrder(ctx, src, t, raw)
+	if e != nil {
+		return e
+	}
+	if err = s.automationFixedPriority(ctx, src, t, target.GroupID); err != nil {
+		return err
+	}
 	current, e := s.automationCatalog(ctx, src, t)
 	if e != nil {
 		return e
 	}
 	if mustJSON(current) != mustJSON(catalog) {
 		return errors.New("渠道可用性或目录已变化，本次建议已失效")
+	}
+	if target.GroupID != "" && !slices.Equal(channelOrder(current), target.Previous.Order) {
+		return errors.New("分组成员与实际渠道目录不一致，本次不应用")
 	}
 	// Hold the task row until the network mutation has settled so pause/edit and
 	// a reclaimed lease cannot race the final configuration write.
@@ -445,14 +516,19 @@ func (s *Service) applyAutomation(ctx context.Context, t AutomationTask, src con
 	if time.Since(last) < time.Duration(t.Policy.CooldownSeconds)*time.Second {
 		return errors.New("仍在冷却时间内，请稍后应用")
 	}
-	previous := exactRule(observed, t)
-	disabled := append([]string{}, previous.Disabled...)
+	detail["previous_rule"] = target.Previous
+	detail["group_id"] = target.GroupID
+	configRevision, _ := raw["config_revision"].(string)
+	detail["config_revision"] = configRevision
 	id, e := s.insertAutomationAudit(ctx, t, "prepared", "apply", channelOrder(catalog), after, changes, detail, "准备提交：审计已持久化")
 	if e != nil {
 		return errors.New("无法保存提交审计，未修改渠道")
 	}
-	next, _, sendErr := subGateway(ctx, src, "POST", "/v1/channel-controls", map[string]any{"revision": observed.Revision, "action": "set", "api_key_id": t.KeyID, "model": t.Model, "order": after, "disabled": disabled})
+	next, sendErr := target.submit(ctx, src, observed.Revision, after)
 	status, reason := "applied", "已应用临时顺序，停用规则保持原样"
+	if target.GroupID != "" {
+		reason = "已应用到绑定分组，停用状态保持原样"
+	}
 	if sendErr != nil {
 		next, _, e = subGateway(ctx, src, "GET", "/v1/channel-controls", nil)
 		if e != nil {
@@ -461,8 +537,9 @@ func (s *Service) applyAutomation(ctx context.Context, t AutomationTask, src con
 	}
 	if status != "uncertain" {
 		actual, decodeErr := decodeRetained(next)
-		r := exactRule(actual, t)
-		if decodeErr != nil || actual.Instance != observed.Instance || !slices.Equal(r.Order, after) || !slices.Equal(r.Disabled, disabled) {
+		current, readErr := s.automationOrder(ctx, src, t, next)
+		if decodeErr != nil || readErr != nil || actual.Instance != observed.Instance || next["config_revision"] != raw["config_revision"] ||
+			current.GroupID != target.GroupID || !slices.Equal(current.Previous.Order, after) || !slices.Equal(current.Previous.Disabled, target.Previous.Disabled) {
 			status, reason = "uncertain", "来源返回状态与预期不一致；保留审计并停止自动重试"
 		} else {
 			detail["applied_revision"] = actual.Revision
@@ -639,6 +716,8 @@ func (s *Service) rollbackAutomation(w http.ResponseWriter, r *http.Request) {
 	}
 	var detail struct {
 		AppliedRevision string       `json:"applied_revision"`
+		ConfigRevision  string       `json:"config_revision"`
+		GroupID         string       `json:"group_id"`
 		Previous        retainedRule `json:"previous_rule"`
 	}
 	if json.Unmarshal(raw, &detail) != nil || detail.AppliedRevision == "" {
@@ -662,11 +741,16 @@ func (s *Service) rollbackAutomation(w http.ResponseWriter, r *http.Request) {
 	}
 	defer unlock()
 	state, e := s.reconcileControls(r.Context(), src)
-	if e != nil || state["revision"] != detail.AppliedRevision {
+	if e != nil || state["revision"] != detail.AppliedRevision || (detail.ConfigRevision != "" && state["config_revision"] != detail.ConfigRevision) {
 		http.Error(w, "应用后配置已有其他修改，不能自动恢复", 409)
 		return
 	}
 	task := AutomationTask{ID: record.TaskID, Name: record.TaskName, SourceID: record.SourceID, KeyID: key, Model: record.Model}
+	target, e := s.automationOrder(ctx, src, task, state)
+	if e != nil || target.GroupID != detail.GroupID || !slices.Equal(target.Previous.Order, newOrder) || !slices.Equal(target.Previous.Disabled, detail.Previous.Disabled) {
+		http.Error(w, "分组绑定、顺序或停用状态已变化，不能自动恢复", 409)
+		return
+	}
 	tx, e := s.control.db.BeginTx(r.Context(), nil)
 	if e != nil {
 		http.Error(w, "配置存储不可用", 503)
@@ -679,21 +763,21 @@ func (s *Service) rollbackAutomation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "任务不可用", 503)
 		return
 	}
-	auditID, e := s.insertAutomationAudit(r.Context(), task, "prepared", "rollback", newOrder, detail.Previous.Order, nil, map[string]any{"original_audit": r.PathValue("audit")}, "准备恢复此前的临时规则")
+	auditID, e := s.insertAutomationAudit(r.Context(), task, "prepared", "rollback", newOrder, detail.Previous.Order, nil, map[string]any{"original_audit": r.PathValue("audit"), "previous_rule": target.Previous, "group_id": target.GroupID, "config_revision": state["config_revision"]}, "准备恢复此前顺序")
 	if e != nil {
 		http.Error(w, "无法持久化恢复审计，未修改渠道", 503)
 		return
 	}
 	disabled := append([]string{}, detail.Previous.Disabled...)
 	order := append([]string{}, detail.Previous.Order...)
-	next, _, sendErr := subGateway(r.Context(), src, "POST", "/v1/channel-controls", map[string]any{"revision": detail.AppliedRevision, "action": "set", "api_key_id": key, "model": task.Model, "order": order, "disabled": disabled})
+	next, sendErr := target.submit(ctx, src, detail.AppliedRevision, order)
 	status, reason := "rolled_back", "已恢复此前顺序，任务已暂停"
 	if sendErr != nil {
 		next, _, e = subGateway(r.Context(), src, "GET", "/v1/channel-controls", nil)
 	}
-	live, de := decodeRetained(next)
-	rule := exactRule(live, task)
-	if e != nil || de != nil || !slices.Equal(rule.Order, order) || !slices.Equal(rule.Disabled, disabled) {
+	current, readErr := s.automationOrder(ctx, src, task, next)
+	if e != nil || readErr != nil || current.GroupID != detail.GroupID || next["instance_id"] != state["instance_id"] || next["config_revision"] != state["config_revision"] ||
+		!slices.Equal(current.Previous.Order, order) || !slices.Equal(current.Previous.Disabled, disabled) {
 		status, reason = "uncertain", "恢复提交无法确认，请核对来源规则"
 	} else if e = s.saveLiveControls(r.Context(), src, next); e != nil {
 		status, reason = "uncertain", "恢复已生效，但恢复配置保存失败"
@@ -773,10 +857,6 @@ func (s *Service) applyAutomationSuggestion(w http.ResponseWriter, r *http.Reque
 	src, e := s.control.source(ctx, t.SourceID)
 	if e != nil {
 		http.Error(w, "来源不可用", 503)
-		return
-	}
-	if e = s.automationFixedPriority(ctx, src, t); e != nil {
-		http.Error(w, e.Error(), 409)
 		return
 	}
 	state, _, e := subGateway(ctx, src, "GET", "/v1/channel-controls", nil)
@@ -871,13 +951,21 @@ func (s *Service) reviewAutomationSubmission(w http.ResponseWriter, r *http.Requ
 		http.Error(w, e.Error(), 503)
 		return
 	}
-	rule := exactRule(live, task)
+	current, e := s.automationOrder(ctx, src, task, liveMap)
+	if e != nil {
+		http.Error(w, e.Error(), 409)
+		return
+	}
+	rule := current.Previous
 	var after []string
 	_ = json.Unmarshal(afterRaw, &after)
 	detail["reviewed_revision"] = live.Revision
 	detail["reviewed_rule"] = rule
 	final, reason := "reviewed", "已读取当前配置并暂停任务；未重新提交修改"
-	if task.KeyID != "" && slices.Equal(rule.Order, after) && slices.Equal(rule.Disabled, prior.Disabled) {
+	groupID, _ := detail["group_id"].(string)
+	configRevision, _ := detail["config_revision"].(string)
+	if task.KeyID != "" && current.GroupID == groupID && (configRevision == "" || liveMap["config_revision"] == configRevision) &&
+		slices.Equal(rule.Order, after) && slices.Equal(rule.Disabled, prior.Disabled) {
 		if e = s.saveLiveControls(r.Context(), src, liveMap); e != nil {
 			http.Error(w, "当前规则符合预期，但保存恢复配置仍失败", 503)
 			return

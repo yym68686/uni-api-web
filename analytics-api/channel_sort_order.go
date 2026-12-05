@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"time"
 )
@@ -15,6 +17,7 @@ type channelSortSelection struct {
 	Providers []string `json:"providers"`
 }
 type channelSortChange struct {
+	GroupID     string            `json:"group_id,omitempty"`
 	Key         string            `json:"api_key_id"`
 	KeyPosition int               `json:"key_position"`
 	Model       string            `json:"model"`
@@ -51,6 +54,9 @@ func sortSnapshotDigest(snapshot retainedSnapshot) string {
 		snapshot.Rules[i].Order = append([]string{}, snapshot.Rules[i].Order...)
 	}
 	snapshot.Channels = append([]retainedChannel{}, snapshot.Channels...)
+	if len(snapshot.Routing) > 0 {
+		snapshot.Routing = json.RawMessage(canonicalSettings(snapshot.Routing))
+	}
 	sort.Slice(snapshot.Channels, func(i, j int) bool { return snapshot.Channels[i].Provider < snapshot.Channels[j].Provider })
 	for i := range snapshot.Channels {
 		c := &snapshot.Channels[i]
@@ -63,6 +69,30 @@ func sortSnapshotDigest(snapshot retainedSnapshot) string {
 	}
 	raw, _ := json.Marshal(snapshot)
 	return tokenHash(string(raw))
+}
+
+func rewriteChannelSort(snapshot *retainedSnapshot, receipt channelSortReceipt, undo bool) error {
+	orders, err := readAssignedRouteOrders(*snapshot)
+	if err != nil {
+		return err
+	}
+	for _, change := range receipt.Changes {
+		if change.GroupID == "" {
+			if orders.keys[change.Key].Models[change.Model] != "" {
+				return errors.New("模型已绑定分组，旧排序记录不能覆盖该分组")
+			}
+			continue
+		}
+		before, after := change.Before, change.After
+		if undo {
+			before, after = after, before
+		}
+		if err := orders.replace(change.Key, change.Model, change.GroupID, before, after); err != nil {
+			return err
+		}
+	}
+	orders.save(snapshot)
+	return nil
 }
 func channelSortOrders(rows []batchCatalogRow, selections []channelSortSelection, key string, keyPosition int) ([]channelSortChange, error) {
 	orders := map[string][]string{}
@@ -118,6 +148,9 @@ func channelSortOrders(rows []batchCatalogRow, selections []channelSortSelection
 
 func setChannelSortRules(snapshot *retainedSnapshot, changes []channelSortChange) {
 	for _, change := range changes {
+		if change.GroupID != "" {
+			continue
+		}
 		found := false
 		for i := range snapshot.Rules {
 			if snapshot.Rules[i].KeyID == change.Key && snapshot.Rules[i].Model == change.Model {
@@ -141,7 +174,7 @@ func (s *controlStore) sealChannelSort(receipt channelSortReceipt) (string, erro
 func (s *controlStore) openChannelSort(token, owner string, src controlSource) (channelSortReceipt, error) {
 	var receipt channelSortReceipt
 	raw, err := s.decrypt(token)
-	if err != nil || json.Unmarshal([]byte(raw), &receipt) != nil || receipt.Version != 1 || receipt.Owner != owner || receipt.Source != src.ID || receipt.Target != controlTarget(src) {
+	if err != nil || json.Unmarshal([]byte(raw), &receipt) != nil || (receipt.Version != 1 && receipt.Version != 2) || receipt.Owner != owner || receipt.Source != src.ID || receipt.Target != controlTarget(src) {
 		return receipt, errors.New("排序记录无效或来源身份已变化，请重新预览")
 	}
 	return receipt, nil
@@ -160,6 +193,57 @@ func (s *Service) sortCatalog(ctx context.Context, src controlSource, state map[
 		}
 	}
 	return visible, nil
+}
+
+func (s *Service) liveSortCatalog(ctx context.Context, src controlSource, key string) ([]batchCatalogRow, error) {
+	raw, _, err := fetchSource(ctx, src, "/v1/model-channels", url.Values{"api_key_id": {key}, "endpoint": {"all"}, "stream": {"all"}})
+	var rows []batchCatalogRow
+	if err != nil || raw["api_key_id"] != key || decodeMap(raw["data"], &rows) != nil {
+		return nil, errors.New("实际分组渠道目录读取失败")
+	}
+	return rows, nil
+}
+
+// The inventory can contain unexposed imports and excludes some providers
+// shown in serving groups. Use the serving catalogue only for assigned models.
+func (s *Service) sortTargetCatalog(ctx context.Context, src controlSource, state map[string]any, key string, orders *assignedRouteOrders, models []string) ([]batchCatalogRow, error) {
+	bound := map[string]bool{}
+	legacy := false
+	for _, model := range models {
+		id, _, err := orders.group(key, model)
+		if err != nil {
+			return nil, err
+		}
+		if id != "" {
+			bound[model] = true
+		} else {
+			legacy = true
+		}
+	}
+	rows := []batchCatalogRow{}
+	if legacy {
+		internal, err := s.sortCatalog(ctx, src, state, key)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range internal {
+			if !bound[row.Model] {
+				rows = append(rows, row)
+			}
+		}
+	}
+	if len(bound) > 0 {
+		serving, err := s.liveSortCatalog(ctx, src, key)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range serving {
+			if bound[row.Model] {
+				rows = append(rows, row)
+			}
+		}
+	}
+	return rows, nil
 }
 func verifySortCatalog(rows []batchCatalogRow, change channelSortChange, after bool) bool {
 	order := []string{}
@@ -188,6 +272,7 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Action  string                 `json:"action"`
 		Key     string                 `json:"api_key_id"`
+		GroupID string                 `json:"group_id"`
 		Models  []channelSortSelection `json:"models"`
 		Receipt string                 `json:"receipt"`
 	}
@@ -226,7 +311,15 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	revision, _ := state["revision"].(string)
 	configRevision, _ := state["config_revision"].(string)
-	snapshot, code, err := s.importSnapshot(ctx, src, state, revision)
+	var receipt channelSortReceipt
+	if in.Action != "prepare" {
+		receipt, err = s.control.openChannelSort(in.Receipt, owner, src)
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+	}
+	snapshot, code, err := s.readImportSnapshot(ctx, src, state, revision, receipt.Version != 1)
 	if err != nil {
 		http.Error(w, err.Error(), code)
 		return
@@ -236,9 +329,7 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "当前筛选没有可排序渠道", 400)
 			return
 		}
-		// Aggregate sorting only owns the inherited rules. An assigned
-		// model must be edited in its group, not via a second legacy order.
-		assigned, err := routingOrderDirectory(ctx, src, state, false)
+		assigned, err := readAssignedRouteOrders(snapshot)
 		if err != nil {
 			http.Error(w, err.Error(), 409)
 			return
@@ -250,6 +341,17 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			http.Error(w, err.Error(), 400)
 			return
+		}
+		if in.GroupID != "" {
+			if key == "" || len(in.Models) != 1 {
+				http.Error(w, "请明确选择使用该分组的 Key 和模型", 400)
+				return
+			}
+			id, _, err := assigned.group(key, in.Models[0].Model)
+			if err != nil || id != in.GroupID || !assigned.exclusive(id, key, in.Models[0].Model) {
+				http.Error(w, "Key 当前未独立使用所选分组，请刷新后重新预览", 409)
+				return
+			}
 		}
 		raw, _, err := fetchSource(ctx, src, "/v1/api-keys", nil)
 		var keys []struct {
@@ -265,33 +367,49 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "来源未提供基础配置版本，请更新 uni-api 后重试", 409)
 			return
 		}
-		receipt := channelSortReceipt{Version: 1, Owner: owner, Source: src.ID, Target: controlTarget(src), Revision: revision, ConfigRevision: configRevision, BeforeDigest: sortSnapshotDigest(snapshot), BeforeRules: append([]retainedRule(nil), snapshot.Rules...), Changes: []channelSortChange{}}
+		receipt := channelSortReceipt{Version: 2, Owner: owner, Source: src.ID, Target: controlTarget(src), Revision: revision, ConfigRevision: configRevision, BeforeDigest: sortSnapshotDigest(snapshot), BeforeRules: append([]retainedRule(nil), snapshot.Rules...), Changes: []channelSortChange{}}
 		matched := false
+		models := make([]string, 0, len(in.Models))
+		for _, selection := range in.Models {
+			models = append(models, selection.Model)
+		}
 		for _, k := range keys {
 			if key != "" && k.ID != key {
 				continue
 			}
 			matched = true
-			rows, err := s.sortCatalog(ctx, src, state, k.ID)
+			rows, err := s.sortTargetCatalog(ctx, src, state, k.ID, assigned, models)
 			if err != nil {
 				http.Error(w, err.Error(), 503)
 				return
 			}
-			selections := make([]channelSortSelection, 0, len(in.Models))
-			for _, model := range in.Models {
-				if _, grouped := assigned[k.ID][model.Model]; !grouped {
-					selections = append(selections, model)
-				}
-			}
-			changes, err := channelSortOrders(rows, selections, k.ID, k.Position)
+			changes, err := channelSortOrders(rows, in.Models, k.ID, k.Position)
 			if err != nil {
 				http.Error(w, err.Error(), 400)
 				return
 			}
-			receipt.Changes = append(receipt.Changes, changes...)
+			for _, change := range changes {
+				id, group, err := assigned.group(change.Key, change.Model)
+				if err != nil {
+					http.Error(w, err.Error(), 409)
+					return
+				}
+				if id != "" {
+					if !slices.Equal(group.Channels, change.Before) {
+						http.Error(w, "实际渠道目录与分组成员不一致；请在该分组内检查顺序", 409)
+						return
+					}
+					change.GroupID = id
+				}
+				receipt.Changes = append(receipt.Changes, change)
+			}
 		}
 		if !matched {
 			http.Error(w, "所选 API key 已不存在", 409)
+			return
+		}
+		if err = rewriteChannelSort(&snapshot, receipt, false); err != nil {
+			http.Error(w, err.Error(), 409)
 			return
 		}
 		setChannelSortRules(&snapshot, receipt.Changes)
@@ -303,11 +421,6 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"receipt": token, "changes": receipt.Changes, "revision": revision})
-		return
-	}
-	receipt, err := s.control.openChannelSort(in.Receipt, owner, src)
-	if err != nil {
-		http.Error(w, err.Error(), 400)
 		return
 	}
 	digest := sortSnapshotDigest(snapshot)
@@ -332,8 +445,24 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	catalogs := map[string][]batchCatalogRow{}
-	assigned, err := routingOrderDirectory(ctx, src, state, false)
+	var assigned map[string]map[string][]string
+	if receipt.Version == 1 {
+		assigned, err = routingOrderDirectory(ctx, src, state, false)
+		if err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+	}
+	targets, err := readAssignedRouteOrders(snapshot)
 	if err != nil {
+		http.Error(w, err.Error(), 409)
+		return
+	}
+	models := make(map[string][]string)
+	for _, change := range receipt.Changes {
+		models[change.Key] = append(models[change.Key], change.Model)
+	}
+	if err = rewriteChannelSort(&snapshot, receipt, in.Action == "undo"); err != nil {
 		http.Error(w, err.Error(), 409)
 		return
 	}
@@ -344,7 +473,7 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 		}
 		rows, ok := catalogs[change.Key]
 		if !ok {
-			rows, err = s.sortCatalog(ctx, src, state, change.Key)
+			rows, err = s.sortTargetCatalog(ctx, src, state, change.Key, targets, models[change.Key])
 			if err != nil {
 				http.Error(w, err.Error(), 503)
 				return
@@ -374,6 +503,10 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	if err = s.saveLiveControls(ctx, src, applied); err != nil {
 		retentionFailure(w, err)
+		return
+	}
+	if len(snapshot.Routing) != 0 && applied["routing_digest"] != tokenHash(canonicalSettings(snapshot.Routing)) {
+		http.Error(w, "已提交，但来源分组顺序核对失败；请核对原操作，勿重复提交", 503)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"status": status, "revision": applied["revision"]})

@@ -5,6 +5,7 @@ import type { Channel } from "./types";
 import { channelName } from "./format";
 
 export interface RouteSortChange {
+  group_id?: string;
   api_key_id: string;
   key_position: number;
   model: string;
@@ -63,6 +64,7 @@ export async function prepareRouteSorting(
   key: string,
   signal?: AbortSignal,
   labelRows: Channel[] = rows,
+  groupID?: string,
 ): Promise<RouteSortPlan> {
   const sources: RouteSortSource[] = [],
     errors: string[] = [];
@@ -73,7 +75,7 @@ export async function prepareRouteSorting(
       try {
         const response = await post<Omit<RouteSortSource, "source" | "name">>(
           source,
-          { action: "prepare", api_key_id: key, models },
+          { action: "prepare", api_key_id: key, models, group_id: groupID },
           signal,
         );
         if (

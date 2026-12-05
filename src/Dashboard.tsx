@@ -149,7 +149,7 @@ import { PageBoundary } from "./PageBoundary";
 import type { PriceDrafts } from "./PriceSettings";
 import { hasChannelScope, isRoutingWorkspace, readWorkspace, requestLocation, routingWorkspaceLocation, validLogWindow, workspaceHash } from "./workspaceLocation";
 import { useTheme } from "./theme";
-import { observationGroupID, routeGroupModelLabel, routeGroupsOptions, scopedGroupChannels } from "./routeGroupData";
+import { observationGroupID, observationGroupLabels, routeGroupsOptions, scopedGroupChannels } from "./routeGroupData";
 import { loadManagementModule } from "./workspaceModules";
 import "./dashboard.css";
 const SourceSettings = lazy(() => import("./SourceSettings").then(m => ({default:m.SourceSettings})));
@@ -768,17 +768,8 @@ export default function Dashboard({
     return directory ? [{source,directory,groups:[...directory.groups].sort((a,b) => a.model.localeCompare(b.model) || a.name.localeCompare(b.name))}] : [];
   });
   const groupChoices = groupedSources.map(({source,directory,groups}) => {
-    const keyLabels = new Map(directory.keys.map(key => [key.id, key.name]));
-    const names = new Map<string, number>();
-    for (const group of groups) {
-      const name = routeGroupModelLabel(group);
-      names.set(name,(names.get(name) || 0) + 1);
-    }
-    const options = groups.map(group => {
-      const name = routeGroupModelLabel(group);
-      const owner = group.legacy_key_id && keyLabels.get(group.legacy_key_id);
-      return {source,directory,group,id:observationGroupID(source.id,group.id), label:(names.get(name) || 0) > 1 ? `${name} · ${owner || group.id.slice(-8)}` : name};
-    });
+    const labels = observationGroupLabels(groups, directory.keys);
+    const options = groups.map((group,index) => ({source,directory,group,id:observationGroupID(source.id,group.id),label:labels[index]}));
     return {source,directory,options};
   });
   const observationOptionsForKey = (keyId: string) => !keyId ? groupChoices : groupChoices.map(({source,directory,options}) => {
@@ -832,6 +823,11 @@ export default function Dashboard({
   const adjustingLegacy = channelView && editingRoutes === view && !observationGroup;
   const adjustingChannels = adjustingLegacy || !!groupOrder.active;
   const canEditRoutes = channelView && !!baseConnection.account && !observationGroup;
+  const boundSortOwners = selectedGroup?.directory.keys.filter(key => key.models[selectedGroup.group.model] === selectedGroup.group.id) ?? [];
+  const boundSortKey = groupWritable && selectedGroup && !selectedGroup.group.legacy_key_id &&
+    boundSortOwners.length === 1 && boundSortOwners[0].enabled && !boundSortOwners[0].disabled_models?.includes(selectedGroup.group.model)
+    ? `${selectedGroup.source.id}::${boundSortOwners[0].id}` : "";
+  const canApplySort = canEditRoutes || !!boundSortKey;
   const previewingSort = channelView && sortPreview?.scope === channelScope;
   const routeHelpId = useId();
   useEffect(() => setSortPreview(null), [channelScope, view]);
@@ -2146,11 +2142,12 @@ export default function Dashboard({
                   {channelView && <ChannelSortDialog key={channelScope} rules={sortRules}
                     previewRows={rules=>{const visible=new Set(filtered.map(rowId));return sortChannels(rows.filter(row=>visible.has(rowId(row))),rules,{checks:checks.results,multipliers:imported.data?.multipliers});}}
                     onPreview={preview=>{setSortPreview(preview?{scope:channelScope,rows:preview}:null);setPage(0);}}
-                    previewActionsTarget={canEditRoutes ? sortPreviewActions : undefined}
+                    previewActionsTarget={canApplySort ? sortPreviewActions : undefined}
                     labelRows={rows}
-                    routing={canEditRoutes ? routingSort : undefined}
-                    keyId={keyId}
-                    routeApplyDisabled={loadingScope||!!error||controls.pending||controls.drafts.size>0||!!(balanceFilter&&pendingBalances)||search!==deferredSearch}
+                    routing={canApplySort ? routingSort : undefined}
+                    keyId={boundSortKey || keyId}
+                    groupID={boundSortKey ? selectedGroup?.group.id : undefined}
+                    routeApplyDisabled={loadingScope||!!error||controls.pending||controls.drafts.size>0||!!groupOrder.active||!!(balanceFilter&&pendingBalances)||search!==deferredSearch}
                     scopeLabel={[
                       model || "全部模型",
                       ...(exactProvider ? [`渠道：${providerLabel}`] : []),
@@ -2187,8 +2184,8 @@ export default function Dashboard({
                 </section>
                 <section hidden={filterTab !== "tools"} aria-label="渠道工具">
                   <div className="channel-filter-toolbox">
-                  {canEditRoutes && routingSort.pending && <button className="button small" title="恢复上一次应用前的路由顺序" disabled={routingSort.busy || hasRouteDrafts || controls.pending} onClick={()=>void routingSort.undo()}>撤回排序</button>}
-                  {canEditRoutes && routingSort.error && <WorkbenchNotice label="排序操作失败" messages={[routingSort.error]} />}
+                  {canApplySort && routingSort.pending && <button className="button small" title="恢复上一次应用前的路由顺序" disabled={routingSort.busy || hasRouteDrafts || controls.pending || !!groupOrder.active} onClick={()=>void routingSort.undo()}>撤回排序</button>}
+                  {canApplySort && routingSort.error && <WorkbenchNotice label="排序操作失败" messages={[routingSort.error]} />}
                   {(canEditRoutes || selectedGroup) && !inlineRoute && !adjustingChannels && activeRouteButton}
                   {selectedGroup && <p className="routing-muted">{keyId ? "分组决定显示的渠道及顺序；统计仅计入所选 API Key 的流量。"
                     : "分组决定显示的渠道及顺序；统计仍汇总该来源和模型下这些渠道的流量。"}</p>}
@@ -2247,7 +2244,7 @@ export default function Dashboard({
                   <span>{`渠道：${[providerLabel, model].filter(Boolean).join(" · ")}`}</span><X size={12} aria-hidden="true" />
                 </button>
               </div>}
-              {canEditRoutes && <div className="channel-sort-preview-actions" ref={setSortPreviewActions} />}
+              {canApplySort && <div className="channel-sort-preview-actions" ref={setSortPreviewActions} />}
               {adjustingLegacy && pendingRouteScopes.length > 0 && <div className="route-edit-scope">
                 <details>
                   <summary>草稿范围 · {pendingRouteScopes.length} 项</summary>

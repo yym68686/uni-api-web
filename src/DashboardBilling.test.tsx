@@ -53,8 +53,8 @@ it("narrows routing groups and statistics by API Key without conflating sources"
   await user.click(document.querySelector<HTMLElement>(".channel-filter-disclosure > summary")!);
   const selector = await screen.findByRole("combobox",{name:"分组筛选"});
   const east = within(within(selector).getByRole("group",{name:"east"}));
-  expect(east.getByRole("option",{name:model})).toHaveValue(observationGroupID("east","same"));
-  expect(east.getByRole("option",{name:`backup-default · ${model}`})).toHaveValue(observationGroupID("east","other"));
+  expect(east.getByRole("option",{name:`${model} · 使用 Key：共享 Key、批处理`})).toHaveValue(observationGroupID("east","same"));
+  expect(east.getByRole("option",{name:`backup-default · ${model} · 未绑定 Key`})).toHaveValue(observationGroupID("east","other"));
   const keySelector = screen.getByRole("combobox",{name:"API key 筛选"});
   expect(screen.queryByLabelText("模型筛选")).toBeNull();
   const labels = () => within(screen.getByRole("region",{name:"渠道观测表"})).getAllByRole("button",{name:/^查看 .* 详情$/}).map(node => node.getAttribute("aria-label"));
