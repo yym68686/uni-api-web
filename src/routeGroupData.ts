@@ -23,28 +23,36 @@ export const isDefaultRouteGroup = (group: RoutingGroup) => group.name === `${gr
 export const routeGroupDisplayName = (group: RoutingGroup) => isDefaultRouteGroup(group) ? group.model : group.name;
 export const routeGroupModelLabel = (group: RoutingGroup) => isDefaultRouteGroup(group) ? group.model : `${group.name} · ${group.model}`;
 
-export function observationGroupLabels(groups: RoutingGroup[], keys: CallingKey[]) {
-  const keyNames = new Map(keys.map(key => [key.id, key.name]));
-  const consumers = new Map<string, Set<string>>();
-  for (const key of keys) for (const id of Object.values(key.models)) if (id) {
-    if (!consumers.has(id)) consumers.set(id, new Set());
-    consumers.get(id)!.add(key.name);
+export function observationGroupLabels(sections: {source: string; groups: RoutingGroup[]; keys: CallingKey[]}[]) {
+  const entries = sections.filter(({groups}) => groups.length > 0).map(({source,groups,keys}) => {
+    const byID = new Map(keys.map(key => [key.id, key]));
+    const consumers = new Map<string, Set<CallingKey>>();
+    for (const key of keys) for (const id of Object.values(key.models)) if (id) {
+      if (!consumers.has(id)) consumers.set(id, new Set());
+      consumers.get(id)!.add(key);
+    }
+    return {source, options:groups.map(group => {
+      const origin = byID.get(group.source_key_id || group.legacy_key_id || "");
+      return {group, keys:origin ? [origin] : [...(consumers.get(group.id) ?? [])]};
+    })};
+  });
+  const commonKey = entries.length === 1 ? entries[0].options[0].keys[0] : undefined;
+  const hideKeyNames = !!commonKey && entries[0].options.every(({keys}) => keys.length === 1 && keys[0].id === commonKey.id);
+  const labels = new Map<string, string>();
+  for (const {source,options} of entries) {
+    const byLabel = new Map<string, string[]>();
+    for (const {group,keys} of options) {
+      const base = routeGroupModelLabel(group);
+      const keyLabel = hideKeyNames ? "" : [...new Set(keys.map(key => key.name).filter(Boolean))].sort().join("、");
+      const label = keyLabel ? `${base} · ${keyLabel}` : base;
+      if (!byLabel.has(label)) byLabel.set(label, []);
+      byLabel.get(label)!.push(group.id);
+    }
+    for (const [label,ids] of byLabel) ids.sort().forEach((id, i) => {
+      labels.set(observationGroupID(source,id), ids.length > 1 ? `${label}（分组 #${i + 1}）` : label);
+    });
   }
-  const labels = groups.map(group => {
-    const base = routeGroupModelLabel(group);
-    const origin = keyNames.get(group.source_key_id || group.legacy_key_id || "");
-    const keyLabel = origin || [...(consumers.get(group.id) ?? [])].sort().join("、");
-    return keyLabel ? `${base} · ${keyLabel}` : base;
-  });
-  const duplicates = new Map<string, string[]>();
-  groups.forEach((group, index) => {
-    const label = labels[index];
-    if (!duplicates.has(label)) duplicates.set(label, []);
-    duplicates.get(label)!.push(group.id);
-  });
-  const numbered = new Map<string, number>();
-  for (const ids of duplicates.values()) if (ids.length > 1) ids.sort().forEach((id, i) => numbered.set(id, i + 1));
-  return labels.map((label, index) => numbered.has(groups[index].id) ? `${label}（分组 #${numbered.get(groups[index].id)}）` : label);
+  return labels;
 }
 
 export const routeGroupsPath = (source: string) => `/v1/sources/${encodeURIComponent(source)}/route-groups`;

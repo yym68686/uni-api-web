@@ -53,8 +53,10 @@ it("narrows routing groups and statistics by API Key without conflating sources"
   await user.click(document.querySelector<HTMLElement>(".channel-filter-disclosure > summary")!);
   const selector = await screen.findByRole("combobox",{name:"分组筛选"});
   const east = within(within(selector).getByRole("group",{name:"east"}));
+  const west = within(within(selector).getByRole("group",{name:"west"}));
   expect(east.getByRole("option",{name:`${model} · 共享 Key、批处理`})).toHaveValue(observationGroupID("east","same"));
   expect(east.getByRole("option",{name:`backup-default · ${model}`})).toHaveValue(observationGroupID("east","other"));
+  expect(west.getByRole("option",{name:`backup-default · ${model} · 批处理`})).toHaveValue(observationGroupID("west","other"));
   const keySelector = screen.getByRole("combobox",{name:"API key 筛选"});
   expect(screen.queryByLabelText("模型筛选")).toBeNull();
   const labels = () => within(screen.getByRole("region",{name:"渠道观测表"})).getAllByRole("button",{name:/^查看 .* 详情$/}).map(node => node.getAttribute("aria-label"));
@@ -79,6 +81,7 @@ it("narrows routing groups and statistics by API Key without conflating sources"
   await user.selectOptions(keySelector,"west::same-key");
   expect(selector).toHaveValue("");
   expect(groupValues()).toEqual(["",observationGroupID("west","other")]);
+  expect(within(selector).getByRole("option",{name:`backup-default · ${model}`})).toHaveValue(observationGroupID("west","other"));
   await user.selectOptions(keySelector,"east::empty");
   expect(keySelector).toHaveValue("east::empty");
   expect(within(keySelector).getByRole("option",{name:/空 Key.*已停用/})).toBeInTheDocument();

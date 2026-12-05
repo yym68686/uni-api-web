@@ -767,11 +767,9 @@ export default function Dashboard({
     const directory = groupDirectories[index].data;
     return directory ? [{source,directory,groups:[...directory.groups].sort((a,b) => a.model.localeCompare(b.model) || a.name.localeCompare(b.name))}] : [];
   });
-  const groupChoices = groupedSources.map(({source,directory,groups}) => {
-    const labels = observationGroupLabels(groups, directory.keys);
-    const options = groups.map((group,index) => ({source,directory,group,id:observationGroupID(source.id,group.id),label:labels[index]}));
-    return {source,directory,options};
-  });
+  const groupChoices = groupedSources.map(({source,directory,groups}) => ({source,directory,
+    options:groups.map(group => ({source,directory,group,id:observationGroupID(source.id,group.id)})),
+  }));
   const observationOptionsForKey = (keyId: string) => !keyId ? groupChoices : groupChoices.map(({source,directory,options}) => {
     const key = directory.keys.find(key => `${source.id}::${key.id}` === keyId || (selectedSourceId === source.id && key.id === keyId));
     return {source,directory,options: key ? options.filter(({group}) => key.models[group.model] === group.id) : []};
@@ -1713,6 +1711,9 @@ export default function Dashboard({
   </label>;
   const retainedScope = !observationGroup && !!savedModel;
   const noKeyGroups = !!keyId && !visibleGroupChoices.some(({options}) => options.length > 0);
+  const visibleGroupLabels = observationGroupLabels(visibleGroupChoices.map(({source,directory,options}) => ({
+    source:source.id, keys:directory.keys, groups:options.map(({group}) => group),
+  })));
   const observationGroupFilter = <label className="select-field model-select observation-group-select">
     <Layers3 size={15} aria-hidden="true" />
     <select aria-label="分组筛选" value={observationGroup || (retainedScope ? "current" : "")} onChange={event => setObservationGroup(event.target.value)}>
@@ -1720,7 +1721,7 @@ export default function Dashboard({
       {retainedScope && <option value="current" disabled>当前范围 · {savedModel}</option>}
       {observationGroup && !selectedGroup && <option value={observationGroup} disabled>{groupScopePending ? "正在读取所选分组…" : "所选分组不可用"}</option>}
       {visibleGroupChoices.map(({source,options}) => options.length > 0 && <optgroup key={source.id} label={source.name}>
-        {options.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+        {options.map(item => <option key={item.id} value={item.id}>{visibleGroupLabels.get(item.id)}</option>)}
       </optgroup>)}
     </select><ChevronDown size={13} aria-hidden="true" />
   </label>;
