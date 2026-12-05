@@ -112,6 +112,18 @@ func TestSiteSyncBatchCooldownKeepsReadyGroupsMoving(t *testing.T) {
 }
 
 func TestSiteProbeRateRejectionPreservesStoredResult(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		wantRPM    int
+	}{
+		{"account", `{"error":{"code":"rate_limit_exceeded","message":"user requests-per-minute limit exceeded"}}`, 23},
+		{"unscoped", `{"error":{"code":"rate_limit_exceeded"}}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testSiteProbeRateRejection(t, tc.body, tc.wantRPM) })
+	}
+}
+
+func testSiteProbeRateRejection(t *testing.T, body string, wantRPM int) {
 	s, id, _ := newAPITestService(t)
 	ctx := context.Background()
 	db := s.control.db
@@ -130,7 +142,7 @@ func TestSiteProbeRateRejectionPreservesStoredResult(t *testing.T) {
 		calls.Add(1)
 		w.Header().Set("Retry-After", "60")
 		w.WriteHeader(429)
-		fmt.Fprint(w, `{"error":{"code":"rate_limit_exceeded"}}`)
+		fmt.Fprint(w, body)
 	}))
 	ctx = context.WithValue(ctx, subSyncPlanKey{}, &subSyncPlan{run: "job"})
 	err := s.subTestTargets(ctx, id, "https://usage.example", "job", false)
@@ -146,6 +158,11 @@ func TestSiteProbeRateRejectionPreservesStoredResult(t *testing.T) {
 	_ = s.subTestTargets(ctx, id, "https://usage.example", "job", false)
 	if calls.Load() != 1 {
 		t.Fatal("cooldown did not prevent second upstream call", calls.Load())
+	}
+	var rpm, concurrency int
+	err = db.QueryRow(`SELECT (model_tuning->>'RPM')::int,(model_tuning->>'Current')::int FROM console_site_detection_limits WHERE scope=$1`, siteModelScope(id)).Scan(&rpm, &concurrency)
+	if err != nil || rpm != wantRPM || concurrency != 2 {
+		t.Fatal(rpm, concurrency, err)
 	}
 }
 
@@ -195,14 +212,79 @@ func TestSiteSyncScopeProgressUsesPlannedCombinations(t *testing.T) {
 	}
 }
 
-func TestSiteProbeRejectionVersusQuota(t *testing.T) {
-	for code, want := range map[string]string{"insufficient_quota": "quota_rejected", "rate_limit_exceeded": "rate_limited", "unknown": "unclassified_429"} {
+func TestSiteProbeRejectionScopes(t *testing.T) {
+	for _, tc := range []struct {
+		code, message, retry, status string
+		kind                         siteProbeLimitKind
+	}{
+		{"insufficient_quota", "", "45", "quota_rejected", siteProbeCooldownOnly},
+		{"rate_limit_exceeded", "Too many requests", "5", "rate_limited", siteProbeCooldownOnly},
+		{"rate_limit_exceeded", "", "", "rate_limited", siteProbeCooldownOnly},
+		{"rate_limit_exceeded", "group requests-per-minute limit exceeded", "5", "group_rate_limited", siteProbeGroupLimit},
+		{"group_rpm_exceeded", "", "5", "group_rate_limited", siteProbeGroupLimit},
+		{"rate_limit_exceeded", "API key 5h rate limit exceeded", "5", "group_rate_limited", siteProbeGroupLimit},
+		{"rate_limit_exceeded", "user requests-per-minute limit exceeded", "5", "rate_limited", siteProbeRateLimit},
+		{"user_rpm_exceeded", "", "", "rate_limited", siteProbeRateLimit},
+		{"concurrency_limit_exceeded", "Concurrency limit exceeded for user", "", "rate_limited", siteProbeConcurrencyLimit},
+		{"concurrency_limit_exceeded", "Image generation concurrency limit exceeded", "5", "rate_limited", siteProbeCooldownOnly},
+		{"unknown", "", "", "unclassified_429", siteProbeCooldownOnly},
+	} {
 		w := httptest.NewRecorder()
+		w.Header().Set("Retry-After", tc.retry)
 		w.WriteHeader(429)
-		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code}})
-		if got, _ := probeHTTPRejection(w.Result()); got != want {
-			t.Fatal(code, got, want)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": tc.code, "message": tc.message}})
+		if status, kind := probeHTTPRejection(w.Result()); status != tc.status || kind != tc.kind {
+			t.Fatal(tc, status, kind)
 		}
+	}
+}
+
+func TestSiteProbeGroupRejectionLeavesOtherGroupsRunning(t *testing.T) {
+	s, id, _ := newAPITestService(t)
+	ctx := context.Background()
+	db := s.control.db
+	key, err := s.control.encrypt("limited-fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthyKey, err := s.control.encrypt("healthy-fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE console_sub_accounts SET state='running',job_id='job' WHERE id=$1`, id)
+	exec(`INSERT INTO console_sub_targets(account_id,group_id,name,platform,encrypted_key) VALUES($1,912,'limited','openai',$2),($1,913,'healthy','openai',$3)`, id, key, healthyKey)
+	exec(`INSERT INTO console_sub_models(account_id,group_id,model,state,result) VALUES
+ ($1,912,'one','queued','{"availability":{"status":"success","text":"prior"}}'),
+ ($1,912,'two','queued','{"availability":{"status":"success","text":"prior"}}'),($1,913,'one','queued','{}')`, id)
+	var calls atomic.Int32
+	withSpendUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") == "Bearer limited-fixture" {
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(429)
+			fmt.Fprint(w, `{"error":{"code":"rate_limit_exceeded","message":"group requests-per-minute limit exceeded"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n")
+	}))
+	if err := s.subTestTargets(ctx, id, "https://usage.example", "job", false); err != nil {
+		t.Fatal(err)
+	}
+	var limited, skipped, healthy int
+	err = db.QueryRow(`SELECT
+ count(*) FILTER(WHERE group_id=912 AND state='rejected' AND message LIKE 'HTTP 429%' AND result->'availability'->>'text'='prior'),
+ count(*) FILTER(WHERE group_id=912 AND state='interrupted' AND message LIKE '%未发出请求' AND result->'availability'->>'text'='prior'),
+ count(*) FILTER(WHERE group_id=913 AND state='done' AND result->'availability'->>'status'='success')
+ FROM console_sub_models WHERE account_id=$1`, id).Scan(&limited, &skipped, &healthy)
+	if err != nil || limited != 1 || skipped != 1 || healthy != 1 || calls.Load() != 2 {
+		t.Fatal(limited, skipped, healthy, calls.Load(), err)
 	}
 }
 

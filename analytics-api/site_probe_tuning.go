@@ -13,6 +13,7 @@ const (
 	siteProbeMaxConcurrency     = 100
 	siteProbeMaxConfiguredRPM   = 480
 	siteProbeTuningLifetime     = 24 * time.Hour
+	siteProbeScopedRPMEvidence  = 1
 )
 
 type siteProbeProfile struct {
@@ -40,6 +41,7 @@ type siteProbeTuning struct {
 	Verified        []int
 	RPM             int
 	RPMLimitedAt    time.Time
+	RPMEvidence     int `json:",omitempty"`
 	Upper           int
 	UpdatedAt       time.Time
 	PreviousGoodput float64
@@ -75,8 +77,19 @@ func (p siteProbeProfile) apply(t siteProbeTuning, batch string, now time.Time) 
 		t.PreviousGoodput, t.Window = 0, siteProbeWindow{}
 		changed = true
 	}
-	if t.RPM > 0 && t.RPMLimitedAt.Before(now.Add(-siteProbeTuningLifetime)) {
+	// Older releases learned a site-wide RPM from unscoped 429s. Keep
+	// verified concurrency and the separate persisted Retry-After, not
+	// the ambiguous RPM estimate.
+	legacyRPM := t.RPM > 0 && t.RPMEvidence < siteProbeScopedRPMEvidence
+	if legacyRPM || t.RPM > 0 && t.RPMLimitedAt.Before(now.Add(-siteProbeTuningLifetime)) {
 		t.RPM = 0
+		t.RPMLimitedAt = time.Time{}
+		t.RPMEvidence = 0
+		if legacyRPM {
+			// Resume conservatively, rather than jumping straight from a
+			// mislearned single-digit RPM to the previous exploration level.
+			t.Current = p.floor()
+		}
 		t.Revision++
 		t.Window, t.PreviousGoodput = siteProbeWindow{}, 0
 		return t, true
@@ -88,7 +101,7 @@ func (p siteProbeProfile) effectiveRPM(t siteProbeTuning) int {
 	rpm := p.rpm
 	if rpm == 0 {
 		rpm = 30 * t.Current
-		if t.Current == siteProbeInitialConcurrency && t.Stable == siteProbeInitialConcurrency {
+		if t.Current <= siteProbeInitialConcurrency {
 			rpm = 30
 		}
 	}
@@ -98,14 +111,19 @@ func (p siteProbeProfile) effectiveRPM(t siteProbeTuning) int {
 	return rpm
 }
 
-type siteProbeLimitKind int
+type siteProbeLimitKind string
 
 const (
-	siteProbeRateLimit siteProbeLimitKind = iota
-	siteProbeConcurrencyLimit
+	siteProbeCooldownOnly     siteProbeLimitKind = "unscoped"
+	siteProbeRateLimit        siteProbeLimitKind = "account_rpm"
+	siteProbeConcurrencyLimit siteProbeLimitKind = "account_concurrency"
+	siteProbeGroupLimit       siteProbeLimitKind = "group_or_key"
 )
 
 func (t *siteProbeTuning) backoff(p siteProbeProfile, kind siteProbeLimitKind, now time.Time) bool {
+	if kind != siteProbeRateLimit && kind != siteProbeConcurrencyLimit {
+		return false
+	}
 	t.UpdatedAt = now
 	t.Revision++
 	t.Window, t.PreviousGoodput = siteProbeWindow{}, 0
@@ -121,6 +139,7 @@ func (t *siteProbeTuning) backoff(p siteProbeProfile, kind siteProbeLimitKind, n
 	rpm := p.effectiveRPM(*t)
 	t.RPM = max(1, rpm-max(1, rpm/4))
 	t.RPMLimitedAt = now
+	t.RPMEvidence = siteProbeScopedRPMEvidence
 	return t.RPM < rpm
 }
 
@@ -200,7 +219,7 @@ func (t *siteProbeTuning) observe(p siteProbeProfile, sample siteProbeSample, no
 	// A paced window can justify exploring the next level, but only
 	// successful requests at a saturated level can make it durable.
 	if w.Peak >= t.Current {
-		t.Stable = t.Current
+		t.Stable = max(t.Stable, t.Current)
 		if !slices.Contains(t.Verified, t.Current) {
 			t.Verified = append(t.Verified, t.Current)
 		}

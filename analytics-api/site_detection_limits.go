@@ -101,9 +101,12 @@ func (s *Service) readSiteModelBudget(ctx context.Context, id string, group int6
 	}
 	b.profile = modelProbeProfile(base, limits)
 	b.rpm, b.concurrency = probeCeiling(limits.DeclaredRPM, limits.RPM, 30, siteProbeMaxConfiguredRPM), b.profile.concurrency
+	if group > 0 {
+		b.group = b.scope + ":" + strconv.FormatInt(group, 10)
+	}
 	if groupRPM.Valid && groupRPM.Int64 > 0 {
 		g := int(groupRPM.Int64)
-		b.group, b.groupRPM = b.scope+":"+strconv.FormatInt(group, 10), probeCeiling(&g, nil, 30, siteProbeMaxConfiguredRPM)
+		b.groupRPM = probeCeiling(&g, nil, 30, siteProbeMaxConfiguredRPM)
 		// Sub2API group RPM overrides the account fallback on the upstream,
 		// but the console deliberately retains an account-wide safety budget.
 	}
@@ -197,7 +200,7 @@ func (s *Service) trySiteProbe(ctx context.Context, b siteModelBudget, phase, sl
 	due := time.Time{}
 	rpm := b.rpm
 	concurrency := b.concurrency
-	lock := func(scope string, model bool) error {
+	lock := func(scope string, model, group bool) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO console_site_detection_limits(scope) VALUES($1) ON CONFLICT DO NOTHING`, scope)
 		if err != nil {
 			return err
@@ -213,6 +216,9 @@ func (s *Service) trySiteProbe(ctx context.Context, b siteModelBudget, phase, sl
 			return err
 		}
 		if cooling {
+			if group {
+				return &siteProbeRejection{kind: "group_rate_limited"}
+			}
 			return &subSyncPause{phase: phase, until: retry}
 		}
 		if model {
@@ -236,11 +242,11 @@ func (s *Service) trySiteProbe(ctx context.Context, b siteModelBudget, phase, sl
 		}
 		return nil
 	}
-	if err := lock(b.scope, b.profile.id != ""); err != nil {
+	if err := lock(b.scope, b.profile.id != "", false); err != nil {
 		return 0, err
 	}
 	if b.group != "" {
-		if err := lock(b.group, false); err != nil {
+		if err := lock(b.group, false, true); err != nil {
 			return 0, err
 		}
 	}
@@ -274,7 +280,7 @@ func (s *Service) trySiteProbe(ctx context.Context, b siteModelBudget, phase, sl
 	if err := setNext(b.scope, gap); err != nil {
 		return 0, err
 	}
-	if b.group != "" {
+	if b.group != "" && b.groupRPM > 0 {
 		if err := setNext(b.group, time.Minute/time.Duration(b.groupRPM)); err != nil {
 			return 0, err
 		}
@@ -354,12 +360,12 @@ func (e *siteProbeRejection) Unwrap() error {
 func probeHTTPRejection(response *http.Response) (string, siteProbeLimitKind) {
 	switch response.StatusCode {
 	case 401, 403:
-		return "auth_rejected", siteProbeRateLimit
+		return "auth_rejected", siteProbeCooldownOnly
 	case 402:
-		return "quota_rejected", siteProbeRateLimit
+		return "quota_rejected", siteProbeCooldownOnly
 	case 429:
 	default:
-		return "", siteProbeRateLimit
+		return "", siteProbeCooldownOnly
 	}
 	raw, _ := io.ReadAll(io.LimitReader(response.Body, 16<<10))
 	response.Body.Close()
@@ -372,25 +378,33 @@ func probeHTTPRejection(response *http.Response) (string, siteProbeLimitKind) {
 	}
 	_ = json.Unmarshal(raw, &envelope)
 	hint := strings.ToLower(strings.Join([]string{envelope.Code, envelope.Message, envelope.Error.Code, envelope.Error.Type, envelope.Error.Message}, " "))
+	hint = strings.NewReplacer("_", " ", "-", " ").Replace(hint)
+	has := func(phrases ...string) bool {
+		for _, phrase := range phrases {
+			if strings.Contains(hint, phrase) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, quota := range []string{"quota", "insufficient balance", "余额不足", "额度不足", "额度已用尽"} {
 		if strings.Contains(hint, quota) {
-			return "quota_rejected", siteProbeRateLimit
+			return "quota_rejected", siteProbeCooldownOnly
 		}
 	}
-	for _, concurrency := range []string{"concurrency", "concurrent", "並發", "并发"} {
-		if strings.Contains(hint, concurrency) {
-			return "rate_limited", siteProbeConcurrencyLimit
-		}
+	if has("group rpm exceeded", "group requests per minute limit", "api key rate limit", "api key 5h", "api key 1d", "api key 7d", "分组 rpm", "分组请求频率") {
+		return "group_rate_limited", siteProbeGroupLimit
 	}
-	for _, rate := range []string{"rate_limit", "rate limit", "request limit", "too many requests", "限流", "每分钟", "频率", "请求数限制", "請求數限制", "请求次数", "rpm"} {
-		if strings.Contains(hint, rate) {
-			return "rate_limited", siteProbeRateLimit
-		}
-	}
-	if newAPIRetryAfter(response.Header.Get("Retry-After"), time.Now()) > 0 {
+	if has("user rpm exceeded", "account rpm exceeded", "user requests per minute limit", "account requests per minute limit", "用户 rpm", "账号 rpm") {
 		return "rate_limited", siteProbeRateLimit
 	}
-	return "unclassified_429", siteProbeRateLimit
+	if has("user concurrency limit", "concurrency limit exceeded for user", "用户并发限制", "用户并发数超过", "账号并发限制") {
+		return "rate_limited", siteProbeConcurrencyLimit
+	}
+	if has("rate limit", "too many requests", "too many pending requests", "request limit", "concurrency limit", "限流", "每分钟", "请求次数") || newAPIRetryAfter(response.Header.Get("Retry-After"), time.Now()) > 0 {
+		return "rate_limited", siteProbeCooldownOnly
+	}
+	return "unclassified_429", siteProbeCooldownOnly
 }
 
 func (t siteProbeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -447,17 +461,30 @@ func (t siteProbeTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		response.Body.Close()
 		cancel()
 		var pause *subSyncPause
-		if kind == "rate_limited" {
-			delay := newAPIRetryAfter(response.Header.Get("Retry-After"), time.Now())
-			if delay <= 0 {
+		delay := newAPIRetryAfter(response.Header.Get("Retry-After"), time.Now())
+		var saveErr error
+		switch {
+		case limitKind == siteProbeGroupLimit && t.budget.group != "":
+			if delay == 0 {
+				delay = 30 * time.Second
+			}
+			cooldownCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
+			saveErr = t.s.saveSiteDetectionCooldown(cooldownCtx, t.budget.group, time.Now().Add(delay), false)
+			done()
+		case kind == "rate_limited" || limitKind == siteProbeGroupLimit && delay > 0:
+			if delay == 0 {
 				delay = 30 * time.Second
 			}
 			pause = &subSyncPause{phase: "waiting_models", until: time.Now().Add(delay)}
-			reduced, saveErr := t.updateTuning(slot, pause, limitKind, nil, dispatch)
+			var reduced bool
+			reduced, saveErr = t.updateTuning(slot, pause, limitKind, nil, dispatch)
 			pause.local = reduced
-			if saveErr != nil {
-				log.Printf("event=site_probe_tuning_failed stage=cooldown class=%s", databaseErrorClass(saveErr))
-			}
+		}
+		if saveErr != nil {
+			log.Printf("event=site_probe_tuning_failed stage=cooldown class=%s", databaseErrorClass(saveErr))
+		}
+		if response.StatusCode == http.StatusTooManyRequests {
+			log.Printf("event=site_probe_429 account_id=%s scope=%s outcome=%s retry_after_seconds=%d in_flight=%d", t.account, limitKind, kind, int(delay.Seconds()), slot.peak)
 		}
 		release()
 		return nil, &siteProbeRejection{kind: kind, httpStatus: response.StatusCode, pause: pause}
@@ -495,11 +522,17 @@ func (t siteProbeTransport) updateTuning(slot siteProbeReservation, pause *subSy
 	}
 	now := time.Now()
 	match := tuning.Profile == t.budget.profile.id && tuning.Revision == slot.revision
-	before, reduced := tuning.Current, false
+	before, previousStable, reduced := tuning.Current, tuning.Stable, false
 	switch {
 	case pause != nil:
 		if match && (!retry.After(now) || limitKind == siteProbeConcurrencyLimit) {
-			reduced = tuning.backoff(t.budget.profile, limitKind, now)
+			if limitKind == siteProbeCooldownOnly {
+				// Do not carry a pre-throttle window into the next exploration.
+				tuning.Revision++
+				tuning.Window, tuning.PreviousGoodput = siteProbeWindow{}, 0
+			} else {
+				reduced = tuning.backoff(t.budget.profile, limitKind, now)
+			}
 		}
 		if retry.After(pause.until) {
 			pause.until = retry
@@ -523,6 +556,9 @@ func (t siteProbeTransport) updateTuning(slot siteProbeReservation, pause *subSy
 	if tuning.Current != before || reduced {
 		log.Printf("event=site_probe_tuned account_id=%s concurrency=%d stable=%d rpm=%d", t.account, tuning.Current, tuning.Stable, t.budget.profile.effectiveRPM(tuning))
 	}
+	if sample != nil && sample.success && tuning.Stable > previousStable {
+		log.Printf("event=site_probe_verified account_id=%s stable=%d observed_in_flight=%d", t.account, tuning.Stable, tuning.Stable)
+	}
 	return reduced, nil
 }
 
@@ -543,6 +579,12 @@ func applySiteProbeRejection(out *subProbe, err error) bool {
 			}
 		case "quota_rejected":
 			out.Message = fmt.Sprintf("HTTP %d：上游余额或配额不足", rejection.httpStatus)
+		case "group_rate_limited":
+			if rejection.httpStatus == 0 {
+				out.Message = "该分组或测试 Key 正在限流冷却，未发出请求"
+			} else {
+				out.Message = "HTTP 429：该分组或测试 Key 被限流，保留上次检测结论"
+			}
 		default:
 			out.Message = "HTTP 429：上游拒绝或限制本次请求，保留上次检测结论"
 		}
@@ -555,7 +597,7 @@ func applySiteProbeRejection(out *subProbe, err error) bool {
 }
 
 func isSiteBlockedProbe(p subProbe) bool {
-	return p.Status == "rate_limited" || p.Status == "unclassified_429" || p.Status == "auth_rejected" || p.Status == "quota_rejected"
+	return p.Status == "rate_limited" || p.Status == "group_rate_limited" || p.Status == "unclassified_429" || p.Status == "auth_rejected" || p.Status == "quota_rejected"
 }
 
 func siteBlockedProbe(result subResult) *subProbe {

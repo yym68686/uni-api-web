@@ -9,6 +9,23 @@ import (
 	"time"
 )
 
+func TestSiteProbeDropsOnlyLegacyRPMLearning(t *testing.T) {
+	now := time.Now()
+	declared := 20
+	p := modelProbeProfile("https://fixture.example", subProbeLimits{DeclaredConcurrency: &declared})
+	legacy := siteProbeTuning{Profile: p.id, Batch: "batch", Revision: 5, Current: 8, Stable: 4, Upper: 16,
+		RPM: 1, RPMLimitedAt: now, UpdatedAt: now, Verified: []int{2, 4}}
+	clean, changed := p.apply(legacy, "batch", now)
+	if !changed || clean.Revision != 6 || clean.Current != 2 || clean.Stable != 4 || clean.Upper != 16 || p.effectiveRPM(clean) != 30 {
+		t.Fatalf("legacy RPM did not restart conservatively: %+v", clean)
+	}
+	clean.backoff(p, siteProbeRateLimit, now)
+	clean, changed = p.apply(clean, "batch", now)
+	if changed || p.effectiveRPM(clean) != 23 || clean.Current != 2 {
+		t.Fatalf("explicit account RPM feedback was not retained: %+v", clean)
+	}
+}
+
 func TestSiteProbeTuningFindsAndRemembersStableConcurrency(t *testing.T) {
 	p := modelProbeProfile("https://fixture.example", subProbeLimits{})
 	now := time.Now()
@@ -102,7 +119,7 @@ func TestSiteProbeDispatchLearnsAndResumesManualBatch(t *testing.T) {
 		if throttle.Load() && n >= 2 {
 			w.Header().Set("Retry-After", "5")
 			w.WriteHeader(http.StatusTooManyRequests)
-			fmt.Fprint(w, `{"error":{"code":"concurrency_limit_exceeded"}}`)
+			fmt.Fprint(w, `{"error":{"code":"concurrency_limit_exceeded","message":"Concurrency limit exceeded for user"}}`)
 			return
 		}
 		time.Sleep(550 * time.Millisecond)
