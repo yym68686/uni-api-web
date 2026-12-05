@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -261,23 +260,10 @@ func (s *Service) subCompactionCheck(w http.ResponseWriter, r *http.Request) {
 	s.subQueueChecksKind(w, r, "compaction")
 }
 
-// Account leases and the same two workers as ordinary checks bound concurrency.
 // A standalone compaction job never overwrites say-test/quality results.
-func (s *Service) subTestCompactions(ctx context.Context, id, base, job string) error {
-	return s.subTestCapability(ctx, id, base, job, "compaction")
-}
-
-func (s *Service) subTestCapability(ctx context.Context, id, base, job, kind string) error {
+func (s *Service) subTestCompactions(ctx context.Context, id, base, job string, pool *siteCapabilityPool) error {
 	ctx = withProbeCurl(ctx, s.control, probeCurlScope{Account: id})
-	if kind == "tool_use" {
-		return s.subTestAllModelTools(ctx, id, base, job)
-	}
-	// SQL identifiers come only from this allowlist, never request data.
-	column, label, probeFn := "compaction", "压缩", subProbeCompaction
-	if kind != "compaction" {
-		return errors.New("无效能力检测类型")
-	}
-	rows, err := s.control.db.QueryContext(ctx, `SELECT group_id,encrypted_key,remote_key_id,compaction,COALESCE((SELECT jsonb_agg(jsonb_build_object('model',m.model,'state',m.state,'result',m.result)) FROM console_sub_models m WHERE m.account_id=t.account_id AND m.group_id=t.group_id),'[]'::jsonb) FROM console_sub_targets t WHERE account_id=$1 AND active AND `+column+`_state='queued'`, id)
+	rows, err := s.control.db.QueryContext(ctx, `SELECT group_id,encrypted_key,remote_key_id,compaction,COALESCE((SELECT jsonb_agg(jsonb_build_object('model',m.model,'state',m.state,'result',m.result)) FROM console_sub_models m WHERE m.account_id=t.account_id AND m.group_id=t.group_id),'[]'::jsonb) FROM console_sub_targets t WHERE account_id=$1 AND active AND compaction_state='queued' ORDER BY group_id`, id)
 	if err != nil {
 		return err
 	}
@@ -311,14 +297,13 @@ func (s *Service) subTestCapability(ctx context.Context, id, base, job, kind str
 	if err != nil {
 		return err
 	}
-	// Each group tries candidates serially; at most two groups run per account.
 	run := func(t target) error {
 		_, scoped := siteModelCheckScope(ctx, t.group)
 		ctx := siteCapabilityScope(ctx, t.group)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		n, e := s.subProbeWrite(ctx, `UPDATE console_sub_targets SET `+column+`_state='running' WHERE account_id=$1 AND group_id=$2 AND `+column+`_state='queued' AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$3 AND state='running' AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()) FOR SHARE)`, id, t.group, job)
+		n, e := s.subProbeWrite(ctx, `UPDATE console_sub_targets SET compaction_state='running' WHERE account_id=$1 AND group_id=$2 AND compaction_state='queued' AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$3 AND state='running' AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()) FOR SHARE)`, id, t.group, job)
 		if e != nil {
 			return e
 		}
@@ -327,12 +312,13 @@ func (s *Service) subTestCapability(ctx context.Context, id, base, job, kind str
 		}
 		key, e := s.control.decrypt(t.key)
 		if e != nil {
-			return errors.New(label + " 检测 key 无法解密")
+			return errors.New("压缩检测 key 无法解密")
 		}
 		result := subCompaction{Status: "unsupported", Attempts: []subProbe{}}
 		models := subCompactionModels(subSyncModelResults(ctx, t.models))
 		var skipped map[string]bool
 		var previousResults map[string]*subCapabilityResult
+		blocked := false
 		if scoped {
 			previousResults = toolUseModelResults(t.previous)
 			for _, previous := range managementToolModels(t.previous) {
@@ -349,11 +335,42 @@ func (s *Service) subTestCapability(ctx context.Context, id, base, job, kind str
 		if err != nil {
 			return err
 		}
-		for _, model := range models {
+		probes := make([]subProbe, len(models))
+		pool.probe(ctx, len(models), scoped, func(i int) bool {
+			model := models[i]
 			probeCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
-			probe := probeFn(probeCtx, client, base, key, model)
+			probe := subProbeCompaction(probeCtx, client, base, key, model)
 			cancel()
+			if !isSiteBlockedProbe(probe) && ctx.Err() == nil {
+				usage := subResult{Model: model, Availability: probe}
+				if s.subQueueUsage(ctx, id, t.group, t.keyID, &usage) == nil {
+					probe = usage.Availability
+				}
+			}
+			probes[i] = probe
 			if probe.Status == "unclassified_429" && probe.pause == nil {
+				return true
+			}
+			return !isSiteBlockedProbe(probe) && (scoped || probe.Status != "supported")
+		})
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		for i, probe := range probes {
+			model := models[i]
+			if probe.Status == "" || isSiteBlockedProbe(probe) {
+				if probe.Status != "" && (probe.Status != "unclassified_429" || probe.pause != nil) {
+					blocked = true
+				}
+				if blocked && !scoped {
+					_, e := s.subProbeWrite(ctx, `UPDATE console_sub_targets SET compaction_state='interrupted' WHERE account_id=$1 AND group_id=$2 AND compaction_state='running' AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$3 AND state='running' AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()) FOR SHARE)`, id, t.group, job)
+					return e
+				}
+				// A group-wide search that already found support deliberately
+				// leaves later candidates unsent.
+				if probe.Status == "" && !scoped {
+					continue
+				}
 				if skipped == nil {
 					skipped = make(map[string]bool)
 				}
@@ -363,30 +380,16 @@ func (s *Service) subTestCapability(ctx context.Context, id, base, job, kind str
 				}
 				continue
 			}
-			if isSiteBlockedProbe(probe) {
-				_, e := s.subProbeWrite(ctx, `UPDATE console_sub_targets SET `+column+`_state='interrupted' WHERE account_id=$1 AND group_id=$2 AND `+column+`_state='running' AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$3 AND state='running' AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()))`, id, t.group, job)
-				return e
-			}
-			usageResult := subResult{Model: model, Availability: probe}
-			if s.subQueueUsage(ctx, id, t.group, t.keyID, &usageResult) == nil {
-				probe = usageResult.Availability
-			}
 			result.Attempts = append(result.Attempts, probe)
 			if scoped {
 				result.Models = append(result.Models, subToolUseModel{Model: model, State: "done", Result: &subCapabilityResult{
 					Status: probe.Status, Model: model, Message: probe.Message, CheckedAt: time.Now().Unix(), Attempts: []subProbe{probe},
 				}})
 			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
 			if probe.Status == "supported" {
 				result.Status = "supported"
 				result.Model = model
 				result.Message = probe.Message
-				if !scoped {
-					break
-				}
 			}
 			if probe.Status == "error" && result.Status != "supported" {
 				result.Status = "error"
@@ -402,7 +405,7 @@ func (s *Service) subTestCapability(ctx context.Context, id, base, job, kind str
 				result.Status, result.Model, result.Message, result.CheckedAt = t.previous.Status, t.previous.Model, t.previous.Message, t.previous.CheckedAt
 			default:
 				result.Status = "error"
-				result.Message = "部分模型遇到来源未确认的 HTTP 429，本轮未重试"
+				result.Message = "部分模型请求被拒绝或未执行，本轮未重试"
 			}
 		}
 		if result.Message == "" {
@@ -415,41 +418,12 @@ func (s *Service) subTestCapability(ctx context.Context, id, base, job, kind str
 		if result.CheckedAt == 0 {
 			result.CheckedAt = time.Now().Unix()
 		}
-		_, e = s.subProbeWrite(ctx, `UPDATE console_sub_targets SET `+column+`_state='done',`+column+`=$4,state=CASE WHEN state IN ('queued','running') THEN 'done' ELSE state END WHERE account_id=$1 AND group_id=$2 AND `+column+`_state='running' AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$3 AND state='running' AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()))`, id, t.group, job, mustJSON(result))
-		if e != nil {
-			return e
+		state := "done"
+		if blocked {
+			state = "interrupted"
 		}
-		return nil
+		_, e = s.subProbeWrite(ctx, `UPDATE console_sub_targets SET compaction_state=$5,compaction=$4,state=CASE WHEN $5='done' AND state IN ('queued','running') THEN 'done' ELSE state END WHERE account_id=$1 AND group_id=$2 AND compaction_state='running' AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$3 AND state='running' AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()) FOR SHARE)`, id, t.group, job, mustJSON(result), state)
+		return e
 	}
-	jobs := make(chan target)
-	errs := make(chan error, len(targets))
-	var workers sync.WaitGroup
-	for range 2 {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			for t := range jobs {
-				if e := run(t); e != nil {
-					errs <- e
-				}
-			}
-		}()
-	}
-send:
-	for _, t := range targets {
-		select {
-		case jobs <- t:
-		case <-ctx.Done():
-			break send
-		}
-	}
-	close(jobs)
-	workers.Wait()
-	close(errs)
-	for e := range errs {
-		if e != nil {
-			return e
-		}
-	}
-	return ctx.Err()
+	return runSiteWork(ctx, pool.limit, targets, run)
 }

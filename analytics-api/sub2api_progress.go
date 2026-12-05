@@ -19,6 +19,8 @@ type subSyncProgress struct {
 	KeysReady     int                `json:"keys_ready"`
 	KeysTotal     int                `json:"keys_total"`
 	KeyErrors     int                `json:"key_errors"`
+	TiersQueued   int                `json:"tiers_queued,omitempty"`
+	TiersRunning  int                `json:"tiers_running,omitempty"`
 	RunningModels []string           `json:"running_models"`
 	Groups        []subGroupProgress `json:"groups"`
 }
@@ -88,7 +90,8 @@ func readSubSyncProgress(r *http.Request, tx *sql.Tx, owner string, accounts []s
  count(*) FILTER(WHERE m.state='rejected' OR (m.state='interrupted' AND m.message IN `+legacySiteRejectionSQL+`)),
  count(*) FILTER(WHERE m.state='skipped'),
  COALESCE(jsonb_agg(m.model ORDER BY m.model) FILTER(WHERE m.state='running'),'[]'::jsonb),COALESCE(sum(m.tier_read_version),0)::bigint,
- COALESCE(sum(m.xmin::text::bigint),0)::bigint,COALESCE(q.count,0)
+ COALESCE(sum(m.xmin::text::bigint),0)::bigint,COALESCE(q.count,0),
+ COALESCE(sum(cardinality(m.pending_tiers)),0),COALESCE(sum(cardinality(m.running_tiers)),0)
  FROM console_sub_accounts a JOIN console_sub_targets t ON t.account_id=a.id AND t.active
  LEFT JOIN waiting q ON q.account_id=t.account_id AND q.group_id=t.group_id
  LEFT JOIN console_sub_models m ON m.account_id=t.account_id AND m.group_id=t.group_id
@@ -124,7 +127,8 @@ func readSubSyncProgress(r *http.Request, tx *sql.Tx, owner string, accounts []s
 		var keyState string
 		var g subGroupProgress
 		var raw []byte
-		if err = rows.Scan(&id, &g.GroupID, &g.State, &g.Compaction, &g.ToolUse, &g.ToolVersion, &keyState, &g.Total, &g.Completed, &g.Queued, &g.Running, &g.Interrupted, &g.Rejected, &g.Skipped, &raw, &g.TierVersion, &g.ModelVersion, &g.Waiting); err != nil {
+		var tiersQueued, tiersRunning int
+		if err = rows.Scan(&id, &g.GroupID, &g.State, &g.Compaction, &g.ToolUse, &g.ToolVersion, &keyState, &g.Total, &g.Completed, &g.Queued, &g.Running, &g.Interrupted, &g.Rejected, &g.Skipped, &raw, &g.TierVersion, &g.ModelVersion, &g.Waiting, &tiersQueued, &tiersRunning); err != nil {
 			return err
 		}
 		a := index[id]
@@ -158,6 +162,8 @@ func readSubSyncProgress(r *http.Request, tx *sql.Tx, owner string, accounts []s
 		p.Interrupted += g.Interrupted
 		p.Rejected += g.Rejected
 		p.Skipped += g.Skipped
+		p.TiersQueued += tiersQueued
+		p.TiersRunning += tiersRunning
 		var names []string
 		if err = json.Unmarshal(raw, &names); err != nil {
 			return err

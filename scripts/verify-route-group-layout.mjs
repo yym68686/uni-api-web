@@ -70,7 +70,39 @@ try {
   await command('Network.enable');
   await command('Page.navigate',{url:origin+'/_audit/session'});
   await until(()=>run(`document.cookie.includes('visual_audit_local=1')`),'fixture session');
-  if (process.argv.includes('--optimization-only')) {
+  if (process.argv.includes('--capability-progress-only')) {
+    for (const width of [1280,375,320]) {
+      await command('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false});
+      const stage = value => command('Network.setCookie',{name:'visual_probe_stage',value,url:origin});
+      await stage('probing');
+      await command('Page.navigate',{url:origin+'/?probe-layout='+width+'#view=sub2api'});
+      await click('button','站点账号');
+      await until(()=>run(`document.querySelector('.sub-account-progress')?.textContent.includes('检测中')`),'base model status');
+      await click('.sub-account-status-slot button','模型 19/20');
+      const probeBounds=()=>run(`(() => {
+        const box = e => ['x','y','width','height'].map(k=>Math.round(e.getBoundingClientRect()[k]*10)/10);
+        const toolbar=document.querySelector('[aria-label="管理视图"]');
+        const row=document.querySelector('.sub-account');
+        return toolbar && row && {toolbar:box(toolbar),row:box(row),overflow:document.documentElement.scrollWidth-document.documentElement.clientWidth,
+          panels:[...document.querySelectorAll('.account-diagnostic')].map(e=>e.scrollWidth-e.clientWidth)};
+      })()`);
+      const before=await until(probeBounds,'site layout');
+      await stage('capabilities');
+      await until(()=>run(`document.querySelector('.account-diagnostic')?.textContent.includes('工具调用：1 个分组检测中')`),'separate capability progress');
+      same(before,await probeBounds(),width+' capability progress');
+      for (const [value,label] of [['partial','已同步'],['failure','同步失败'],['success','已同步']]) {
+        await stage(value);
+        await command('Page.reload');
+        await click('button','站点账号');
+        await until(()=>run(`document.querySelector('.sub-account-progress')?.textContent.includes(${JSON.stringify(label)})`),value+' status');
+        const beforeDialog=await until(probeBounds,'settled site layout');
+        await click('.sub-account-status-slot button',value==='success'?'模型 19/20':'查看状态');
+        await until(()=>run(`document.querySelector('.account-diagnostic')?.textContent.includes(${JSON.stringify(value==='success'?'模型进度':'模拟网关错误')})`),value+' diagnostic');
+        same(beforeDialog,await probeBounds(),width+' '+value+' dialog');
+      }
+      console.log(`PASS ${width}px capability progress, success, partial, failure`);
+    }
+  } else if (process.argv.includes('--optimization-only')) {
     for (const width of [1280,375,320]) for (const mode of ['success','long','partial','uncertain']) {
       await command('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false});
       await command('Network.setCookie',{name:'visual_audit_mode',value:mode,url:origin});

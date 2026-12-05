@@ -25,6 +25,8 @@ export interface SyncProgress extends Omit<GroupProgress, "group_id"> {
   keys_ready?: number;
   keys_total?: number;
   key_errors?: number;
+  tiers_queued?: number;
+  tiers_running?: number;
   running_models: string[];
   groups: GroupProgress[];
 }

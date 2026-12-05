@@ -18,26 +18,29 @@ func (s *Service) subSuspendSync(ctx context.Context, id, token string) error {
 	_, err := s.subProbeWrite(ctx, `WITH suspended AS (
  UPDATE console_sub_accounts a SET job_id='',sync_lease_until=NULL,
  sync_resume_at=greatest(clock_timestamp(),sync_resume_at),sync_retry_at=NULL,
- sync_phase=CASE WHEN sync_phase IN ('compaction','tool_use') OR sync_resume_at>clock_timestamp() THEN sync_phase ELSE 'handoff' END,
+ sync_phase=CASE WHEN sync_phase IN ('capabilities','compaction','tool_use') OR sync_resume_at>clock_timestamp() THEN sync_phase ELSE 'handoff' END,
  sync_handoff_partial=sync_handoff_partial OR EXISTS(SELECT 1 FROM console_sub_models m
-   WHERE m.account_id=a.id AND m.sync_run_id=a.sync_run_id AND m.state='running') OR EXISTS(
+   WHERE m.account_id=a.id AND m.sync_run_id=a.sync_run_id AND (m.state='running' OR cardinality(m.running_tiers)>0)) OR EXISTS(
    SELECT 1 FROM console_sub_targets t WHERE t.account_id=a.id AND
-   (a.sync_phase='compaction' AND t.compaction_state='running' OR a.sync_phase='tool_use' AND t.tool_use_state='running'))
+   (a.sync_phase IN ('capabilities','compaction') AND t.compaction_state='running' OR a.sync_phase IN ('capabilities','tool_use') AND t.tool_use_state='running'))
  WHERE state='running' AND job_kind='sync' AND (
    $1<>'' AND id=$1 AND job_id=$2 OR $1='' AND starts_with(job_id,$3) AND sync_lease_until<=clock_timestamp())
  RETURNING id,sync_run_id,sync_phase
  ), capabilities AS (
  UPDATE console_sub_targets t SET
- compaction_state=CASE WHEN b.sync_phase='compaction' AND t.compaction_state='running' THEN 'interrupted' ELSE t.compaction_state END,
- tool_use_state=CASE WHEN b.sync_phase='tool_use' AND t.tool_use_state='running' THEN 'interrupted' ELSE t.tool_use_state END,
- tool_use=CASE WHEN b.sync_phase='tool_use' AND t.tool_use_state='running' AND jsonb_typeof(t.tool_use->'models')='array'
+ compaction_state=CASE WHEN b.sync_phase IN ('capabilities','compaction') AND t.compaction_state='running' THEN 'interrupted' ELSE t.compaction_state END,
+ tool_use_state=CASE WHEN b.sync_phase IN ('capabilities','tool_use') AND t.tool_use_state='running' THEN 'interrupted' ELSE t.tool_use_state END,
+ tool_use=CASE WHEN b.sync_phase IN ('capabilities','tool_use') AND t.tool_use_state='running' AND jsonb_typeof(t.tool_use->'models')='array'
  THEN jsonb_set(t.tool_use,'{models}',COALESCE((SELECT jsonb_agg(CASE WHEN m.value->>'state' IN ('queued','running')
    THEN jsonb_set(m.value,'{state}','"interrupted"') ELSE m.value END ORDER BY m.n)
    FROM jsonb_array_elements(t.tool_use->'models') WITH ORDINALITY m(value,n)),'[]'::jsonb)) ELSE t.tool_use END
  FROM suspended b WHERE t.account_id=b.id AND
- (b.sync_phase='compaction' AND t.compaction_state='running' OR b.sync_phase='tool_use' AND t.tool_use_state='running')
- ) UPDATE console_sub_models m SET state='interrupted',message='服务切换时请求可能已发出，未自动重发'
- FROM suspended b WHERE m.account_id=b.id AND m.sync_run_id=b.sync_run_id AND m.state='running'`, id, token, subSyncLeasePrefix)
+ (b.sync_phase IN ('capabilities','compaction') AND t.compaction_state='running' OR b.sync_phase IN ('capabilities','tool_use') AND t.tool_use_state='running')
+ ) UPDATE console_sub_models m SET
+ state=CASE WHEN m.state='running' THEN 'interrupted' ELSE m.state END,
+ message=CASE WHEN m.state='running' THEN '服务切换时请求可能已发出，未自动重发' ELSE m.message END,
+ running_tiers='{}'
+ FROM suspended b WHERE m.account_id=b.id AND m.sync_run_id=b.sync_run_id AND (m.state='running' OR cardinality(m.running_tiers)>0)`, id, token, subSyncLeasePrefix)
 	return err
 }
 

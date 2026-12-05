@@ -758,6 +758,39 @@ it("shows upstream rejections and protocol skips separately from real interrupti
   });
 });
 
+it.each([
+  ["capabilities", "正在检测模型能力"],
+  ["tool_use", "正在检测工具调用"],
+  ["compaction", "正在检测上下文压缩"],
+])("separates capability groups from completed base model checks during %s", async (phase, label) => {
+  const [account] = fixtures();
+  const base = { total: 20, completed: 19, queued: 0, running: 0, interrupted: 0, rejected: 1 };
+  Object.assign(account, {
+    state: "running", job_kind: "sync", sync_phase: phase,
+    active_groups: 2, completed_groups: 2,
+    progress: { ...base, tiers_running: 1, tiers_queued: 3, running_models: [], groups: [
+      { ...base, group_id: 1, compaction_state: "running", tool_use_state: "queued" },
+      { ...base, group_id: 2, compaction_state: "queued", tool_use_state: "running" },
+    ] },
+  });
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => Response.json({
+    data: input.endsWith("/accounts") ? [account] : [],
+  })));
+  mount("site-capability-progress");
+  await openSites();
+  const row = await screen.findByRole("listitem", { name: account.name });
+  const status = within(row).getByRole("status");
+  expect(status).toHaveTextContent(label);
+  expect(status).not.toHaveTextContent("2/2");
+  await userEvent.click(await within(row).findByRole("button", { name: "模型 19/20" }));
+  const detail = await screen.findByRole("dialog", { name: "同步状态" });
+  expect(detail).toHaveTextContent("基础模型进度：19/20");
+  if (phase !== "tool_use") expect(detail).toHaveTextContent("上下文压缩：1 个分组检测中 · 1 个分组排队");
+  if (phase !== "compaction") expect(detail).toHaveTextContent("工具调用：1 个分组检测中 · 1 个分组排队");
+  expect(detail).toHaveTextContent("Fast / Ultrafast：1 项检测中 · 3 项排队");
+  expect(screen.getByRole("listitem", { name: account.name, hidden: true })).toBe(row);
+});
+
 it("filters unit prices across pages and models, persists selection, and scopes both batch checks", async () => {
   const data = fixtures().slice(0, 1);
   const template = data[0].targets[0];

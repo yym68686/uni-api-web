@@ -5,9 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,6 +24,100 @@ type subTierProbe struct {
 	Status    string `json:"status"`
 	Observed  string `json:"observed,omitempty"`
 	CheckedAt int64  `json:"checked_at"`
+}
+
+type subSiteTierWork struct {
+	group            int64
+	model, key, tier string
+}
+
+// Speed tiers do not occupy main model workers. Both tiers still pass
+// through the same HTTP limits and persist independently behind the job fence.
+func (s *Service) subTestSiteTiers(ctx context.Context, id, base, job, run string, pool *siteCapabilityPool) error {
+	if run == "" {
+		return nil
+	}
+	rows, err := s.control.db.QueryContext(ctx, `SELECT m.group_id,m.model,t.encrypted_key,tier
+ FROM console_sub_models m JOIN console_sub_targets t USING(account_id,group_id)
+ CROSS JOIN LATERAL unnest(m.pending_tiers) AS tier
+ WHERE m.account_id=$1 AND m.sync_run_id=$2 AND m.state='done' AND t.active
+ AND tier IN ('fast','ultrafast') ORDER BY m.group_id,m.model,tier`, id, run)
+	if err != nil {
+		return err
+	}
+	var work []subSiteTierWork
+	for rows.Next() {
+		var t subSiteTierWork
+		if err = rows.Scan(&t.group, &t.model, &t.key, &t.tier); err != nil {
+			break
+		}
+		work = append(work, t)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	clients := make(map[int64]*http.Client)
+	for _, t := range work {
+		if clients[t.group] == nil {
+			client, err := s.siteProbeClient(ctx, subHTTP, id, t.group, job)
+			if err != nil {
+				return err
+			}
+			clients[t.group] = client
+		}
+	}
+	var once sync.Once
+	var first error
+	fail := func(err error) {
+		log.Printf("site tier result save failed class=%s", databaseErrorClass(err))
+		once.Do(func() { first = errors.New("档位检测结果保存失败") })
+	}
+	pool.probe(ctx, len(work), true, func(i int) bool {
+		t := work[i]
+		key, err := s.control.decrypt(t.key)
+		if err != nil {
+			once.Do(func() { first = errors.New("档位检测 key 无法解密") })
+			return false
+		}
+		// Once claimed, this billable request must not be replayed on a
+		// restart, even if the upstream response is still uncertain.
+		n, err := s.subProbeWrite(ctx, `UPDATE console_sub_models SET pending_tiers=array_remove(pending_tiers,$4::text),
+ running_tiers=array_append(running_tiers,$4::text)
+ WHERE account_id=$1 AND group_id=$2 AND model=$3 AND $4=ANY(pending_tiers) AND state='done' AND sync_run_id=$6
+ AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$5 AND state='running'
+ AND COALESCE(sync_lease_until,lease_until)>clock_timestamp() FOR SHARE)`, id, t.group, t.model, t.tier, job, run)
+		if err != nil {
+			fail(err)
+			return false
+		}
+		if n == 0 {
+			return true
+		}
+		probe := probeSiteTier(ctx, clients[t.group], base, key, t.model, t.tier)
+		if ctx.Err() != nil {
+			return false
+		}
+		_, err = s.subProbeWrite(ctx, `UPDATE console_sub_models
+ SET result=CASE WHEN $4::jsonb->>'status'<>'inconclusive' OR COALESCE(result->'service_tiers'->$6::text->>'status','') NOT IN ('supported','unsupported','not_honored')
+ THEN jsonb_set(result,'{service_tiers}',COALESCE(result->'service_tiers','{}'::jsonb) || jsonb_build_object($6::text,$4::jsonb)) ELSE result END,
+ tier_read_version=tier_read_version+1,running_tiers=array_remove(running_tiers,$6::text)
+ WHERE account_id=$1 AND group_id=$2 AND model=$3 AND state='done' AND sync_run_id=$7 AND $6=ANY(running_tiers) AND EXISTS
+ (SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$5 AND state='running'
+ AND COALESCE(sync_lease_until,lease_until)>clock_timestamp() FOR SHARE)`,
+			id, t.group, t.model, mustJSON(probe), job, t.tier, run)
+		if err != nil {
+			fail(err)
+		}
+		return true
+	})
+	if first != nil {
+		return first
+	}
+	return ctx.Err()
 }
 
 func probeSiteTier(ctx context.Context, client *http.Client, base, key, model, tier string) subTierProbe {

@@ -225,7 +225,12 @@ const syncPhaseLabel: Record<string,string> = {
   discovering:"正在读取分组和模型", preparing:"正在准备测试密钥", probing:"检测中",
   waiting_keys:"上游限制密钥读取", waiting_key_create:"等待创建测试密钥", waiting_models:"上游限制模型请求",
   handoff:"等待新实例接续", compaction:"正在检测上下文压缩", tool_use:"正在检测工具调用",
+  capabilities:"正在检测模型能力",
 };
+const capabilityGroupProgress = [
+  ["compaction", "上下文压缩", "compaction_state"],
+  ["tool_use", "工具调用", "tool_use_state"],
+] as const;
 const stateLabel: Record<string, string> = {
   idle: "已同步",
   queued: "等待检测",
@@ -1660,6 +1665,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                   : a.message;
                 const preparingKeys = pending(a.state) && (a.sync_phase === "preparing" || a.sync_phase === "waiting_keys" || a.sync_phase === "waiting_key_create");
                 const keyProgress = a.progress?.keys_total ? `测试密钥 ${a.progress.keys_ready ?? 0}/${a.progress.keys_total}` : "";
+                const capabilityPhase = pending(a.state) && (a.sync_phase === "capabilities" || capabilityGroupProgress.some(([phase]) => a.sync_phase === phase));
                 return (
                   <article className="sub-account" key={a.id} role="listitem" aria-label={a.name}>
                     <div className="sub-account-identity">
@@ -1677,7 +1683,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                       >
                         {pending(a.state) && <Spinner small />}
                         {pending(a.state) && a.sync_phase && syncPhaseLabel[a.sync_phase] || (a.sync_only && pending(a.state) ? (a.state === "queued" ? "等待同步" : "同步中") : stateLabel[a.state] || a.state)}
-                        {total > 0 && ` · ${completed}/${total} 个分组`}
+                        {!capabilityPhase && total > 0 && ` · ${completed}/${total} 个分组`}
                       </span>
                       <div className="sub-account-status-slot">
                       {accountMessage || a.progress || a.synced_at > 0 || pending(a.state) ? <Dialog.Root>
@@ -1697,7 +1703,17 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                         {pending(a.state) && !!a.sync_retry_at && <div>预计 {dateTime(a.sync_retry_at)} 重试</div>}
                         {pending(a.state) && a.probe_limits?.effective_rpm && <div>模型请求上限：{a.probe_limits.effective_rpm} RPM · {a.probe_limits.effective_concurrency} 并发（{a.probe_limits.source}）</div>}
                         {!a.sync_only && a.sync_models?.length && pending(a.state) && a.job_kind === "sync" ? <div>本次选择 {a.sync_models.length} 个模型；按分组协议能力检测</div> : null}
-                        {a.progress && !a.sync_only && <div>模型进度：{a.progress.completed}/{a.progress.total} 完成 · {modelProgressDetails(a.progress)}</div>}
+                        {a.progress && !a.sync_only && <div>{capabilityPhase ? "基础模型进度" : "模型进度"}：{a.progress.completed}/{a.progress.total} 完成 · {modelProgressDetails(a.progress)}</div>}
+                        {capabilityPhase && capabilityGroupProgress.map(([phase, label, field]) => {
+                          if (a.sync_phase !== "capabilities" && a.sync_phase !== phase) return null;
+                          const states = a.progress?.groups.map(group => group[field]) ?? [];
+                          const running = states.filter(state => state === "running").length;
+                          const queued = states.filter(state => state === "queued").length;
+                          if (running + queued === 0) return null;
+                          return <div key={phase}>{label}：{running} 个分组检测中 · {queued} 个分组排队</div>;
+                        })}
+                        {capabilityPhase && a.progress && ((a.progress.tiers_running ?? 0) + (a.progress.tiers_queued ?? 0) > 0) &&
+                          <div>Fast / Ultrafast：{a.progress.tiers_running ?? 0} 项检测中 · {a.progress.tiers_queued ?? 0} 项排队</div>}
                         {!a.sync_only && a.progress?.running_models.length ? <div>正在检测：{[...new Set(a.progress.running_models)].join("、")}</div> : null}
                         {a.synced_at > 0 && <div>上次同步 {dateTime(a.synced_at)}</div>}
                         {accountMessage && <div>{accountMessage}</div>}

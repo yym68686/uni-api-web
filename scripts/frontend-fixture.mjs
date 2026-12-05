@@ -322,7 +322,21 @@ const plugin = {
         }
         return json({data:[],labels:{},model_billing,unavailable_sources:[]});
       }
-      if (path.endsWith('/sub2api/accounts/progress')) return json({data:[]});
+      if (path.endsWith('/sub2api/accounts/progress')) {
+        const stage = /(?:^|; *)visual_probe_stage=(probing|capabilities|success|partial|failure)(?:;|$)/.exec(req.headers.cookie || '')?.[1];
+        if (!stage) return json({data:[]});
+        const running = stage === 'probing' || stage === 'capabilities';
+        const base = {total:20,completed:19,queued:0,running:0,interrupted:0,rejected:1};
+        return json({data:[{...testAccount,state:running ? 'running' : stage === 'failure' ? 'error' : 'idle',
+          job_kind:running ? 'sync' : '',sync_phase:running ? stage : '',
+          active_groups:2,completed_groups:2,
+          message:stage === 'failure' || stage === 'partial' ? longError : '',
+          progress:{...base,tiers_running:running ? 1 : 0,tiers_queued:running ? 3 : 0,running_models:[],groups:[
+            {...base,group_id:1,compaction_state:'running',tool_use_state:'queued'},
+            {...base,group_id:2,compaction_state:'queued',tool_use_state:'running'},
+          ]},
+        }],read_at_ms:Date.now()});
+      }
       if (path.endsWith('/accounts/wallet-fixture/balance')) {
         await delay();
         if (mode==='long' || mode==='failure') return fail();

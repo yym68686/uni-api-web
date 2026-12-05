@@ -17,7 +17,7 @@ func (e subAccountReadFailure) Unwrap() error { return e.cause }
 
 func readSubAccountHeaders(ctx context.Context, db controlQueryDB, owner, accountID string) ([]subAccount, error) {
 	rows, err := db.QueryContext(ctx, `SELECT id,name,base,email,state,message,synced_at,balance,job_kind,provider_kind,login_name,encrypted_login_password<>'',COALESCE(sync_models,'null'::jsonb),rate_coefficient,
- CASE WHEN state='running' AND job_kind IN ('sync','check') THEN sync_phase ELSE '' END,
+ CASE WHEN state='running' AND job_kind IN ('sync','check','compaction','tool_use') THEN sync_phase ELSE '' END,
  COALESCE(extract(epoch FROM CASE WHEN sync_phase IN ('waiting_keys','waiting_key_create','waiting_models') THEN COALESCE(sync_resume_at,sync_retry_at) END)::bigint,0),probe_limits,
  COALESCE((SELECT model_tuning FROM console_site_detection_limits WHERE scope='model:'||id),'{}'::jsonb)
  FROM console_sub_accounts WHERE owner=$1 AND ($2='' OR id=$2) ORDER BY created_at,id`, owner, accountID)

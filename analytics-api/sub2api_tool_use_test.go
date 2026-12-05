@@ -322,7 +322,9 @@ func TestToolUseCompletedModelsSurviveInterruption(t *testing.T) {
 		}
 	}
 	service := &Service{control: store}
-	if service.subTestAllModelTools(ctx, id, server.URL, job) == nil || calls.Load() != 2 {
+	pool := newSiteCapabilityPool(1) // Deterministically cancel during the second request.
+	defer pool.close()
+	if service.subTestAllModelTools(ctx, id, server.URL, job, pool) == nil || calls.Load() != 2 {
 		t.Fatal("interrupted job continued probing", calls.Load())
 	}
 	var raw []byte

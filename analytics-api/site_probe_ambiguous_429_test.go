@@ -207,7 +207,8 @@ func TestSiteProbeAmbiguous429SkipsOnlyOneCapabilityModel(t *testing.T) {
  ($1,912,'gpt-a','done','{"availability":{"status":"success"}}'),($1,912,'gpt-b','done','{"availability":{"status":"success"}}')`, id)
 			var calls atomic.Int32
 			withSpendUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if calls.Add(1) == 1 {
+				calls.Add(1)
+				if subFixtureProbeModel(r) == "gpt-a" {
 					w.WriteHeader(429)
 					fmt.Fprint(w, `{"error":{"code":"rate_limit_exceeded"}}`)
 					return
@@ -215,7 +216,7 @@ func TestSiteProbeAmbiguous429SkipsOnlyOneCapabilityModel(t *testing.T) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				fmt.Fprint(w, toolUseSSE([]toolUseItem{validToolUseItem()}, nil))
 			}))
-			if err := s.subTestCapability(ctx, id, "https://usage.example", "job", kind); err != nil || calls.Load() != 2 {
+			if err := s.subRunCapabilities(ctx, id, "https://usage.example", "job", kind, ""); err != nil || calls.Load() != 2 {
 				t.Fatal("sibling model did not run", err, calls.Load())
 			}
 			var raw []byte

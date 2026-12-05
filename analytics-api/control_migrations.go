@@ -175,6 +175,9 @@ var siteProbeTuningSQL string
 //go:embed migrations/0045_model_quality_history.sql
 var modelQualityHistorySQL string
 
+//go:embed migrations/0046_site_pending_tiers.sql
+var sitePendingTiersSQL string
+
 var managementRevisionTables = []string{"console_sub_models", "console_management_model_signal", "console_sub_usage", "console_management_receipt_signal", "console_management_revision_state"}
 
 type controlMigration struct {
@@ -231,6 +234,7 @@ func controlMigrations() []controlMigration {
 		{"0043_business_billing_rates", businessBillingRatesSQL, []string{"console_sub_accounts", "console_sub_business_rates"}},
 		{"0044_site_probe_tuning", siteProbeTuningSQL, []string{"console_site_detection_limits"}},
 		{"0045_model_quality_history", modelQualityHistorySQL, []string{"console_sources", "console_model_quality_history"}},
+		{"0046_site_pending_tiers", sitePendingTiersSQL, []string{"console_sub_models"}},
 	}
 }
 

@@ -157,26 +157,27 @@ func TestSiteSyncHandoffCapabilityStagesAreNotRequeued(t *testing.T) {
  VALUES($1,$2,'gpt-fixture','done','{"availability":{"status":"success"}}',$3)`, id, group, job.run)
 	}
 	ctx := t.Context()
+	if err := s.subQueueSyncCapabilities(ctx, id, job.token); err != nil {
+		t.Fatal(err)
+	}
 	for _, stage := range []string{"compaction", "tool_use"} {
-		if err := s.subQueueSyncCapabilities(ctx, id, job.token, stage); err != nil {
-			t.Fatal(err)
-		}
 		handoffFixtureExec(t, db, `UPDATE console_sub_targets SET `+stage+`_state=CASE group_id WHEN 900 THEN 'done' ELSE 'running' END
  WHERE account_id=$1 AND group_id IN (900,901)`, id)
 		if stage == "tool_use" {
 			handoffFixtureExec(t, db, `UPDATE console_sub_targets SET tool_use='{"models":[{"state":"done"},{"state":"running"},{"state":"queued"}]}' WHERE account_id=$1 AND group_id=901`, id)
 		}
-		if err := s.subSuspendSync(ctx, id, job.token); err != nil {
-			t.Fatal(err)
-		}
-		next, err := s.subClaimJob(ctx)
-		if err != nil || next.phase != stage || next.run != job.run || next.token == job.token {
-			t.Fatal("capability checkpoint lost", next.phase, err)
-		}
-		job = next
-		if err := s.subQueueSyncCapabilities(ctx, id, job.token, stage); err != nil {
-			t.Fatal(err)
-		}
+	}
+	if err := s.subSuspendSync(ctx, id, job.token); err != nil {
+		t.Fatal(err)
+	}
+	next, err := s.subClaimJob(ctx)
+	if err != nil || next.phase != "capabilities" || next.run != job.run || next.token == job.token {
+		t.Fatal("capability checkpoint lost", next.phase, err)
+	}
+	if err := s.subQueueSyncCapabilities(ctx, id, next.token); err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range []string{"compaction", "tool_use"} {
 		var done, interrupted, queued int
 		if err = db.QueryRow(`SELECT count(*) FILTER(WHERE `+stage+`_state='done'),count(*) FILTER(WHERE `+stage+`_state='interrupted'),count(*) FILTER(WHERE `+stage+`_state='queued')
  FROM console_sub_targets WHERE account_id=$1 AND sync_run_id=$2`, id, job.run).Scan(&done, &interrupted, &queued); err != nil || done != 1 || interrupted != 1 || queued != 1 {

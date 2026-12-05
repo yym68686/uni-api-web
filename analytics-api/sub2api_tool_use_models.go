@@ -60,11 +60,11 @@ func summarizeToolUse(models []subToolUseModel) subCapabilityResult {
 	return out
 }
 
-func (s *Service) subTestAllModelTools(ctx context.Context, id, base, job string) error {
+func (s *Service) subTestAllModelTools(ctx context.Context, id, base, job string, pool *siteCapabilityPool) error {
 	ctx = withProbeCurl(ctx, s.control, probeCurlScope{Account: id})
 	rows, err := s.control.db.QueryContext(ctx, `SELECT group_id,encrypted_key,remote_key_id,tool_use,
  COALESCE((SELECT jsonb_agg(jsonb_build_object('model',m.model,'state',m.state,'result',m.result)) FROM console_sub_models m WHERE m.account_id=t.account_id AND m.group_id=t.group_id),'[]'::jsonb)
- FROM console_sub_targets t WHERE account_id=$1 AND active AND tool_use_state='queued'`, id)
+ FROM console_sub_targets t WHERE account_id=$1 AND active AND tool_use_state='queued' ORDER BY group_id`, id)
 	if err != nil {
 		return err
 	}
@@ -146,67 +146,68 @@ func (s *Service) subTestAllModelTools(ctx context.Context, id, base, job string
 		if err != nil {
 			return err
 		}
-		for i := range models {
-			if ctx.Err() != nil {
-				return ctx.Err()
+		// Network requests can overlap, but updates to this group's result
+		// are serialized so a sibling cannot overwrite a completed model.
+		var mu sync.Mutex
+		var saveErr error
+		blocked := false
+		start := func(i int) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			if blocked || saveErr != nil || ctx.Err() != nil {
+				return false
 			}
 			models[i].State = "running"
-			if e = save("running"); e != nil {
-				return e
+			saveErr = save("running")
+			return saveErr == nil
+		}
+		pool.probe(ctx, len(models), true, func(i int) bool {
+			if !start(i) {
+				return false
 			}
 			probeCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
-			probe := subProbeToolUse(probeCtx, client, base, key, models[i].Model)
+			model := models[i].Model // Model is immutable; State and Result are group-locked.
+			probe := subProbeToolUse(probeCtx, client, base, key, model)
 			cancel()
-			if isSiteBlockedProbe(probe) {
-				models[i].State = "interrupted"
-				if probe.Status == "unclassified_429" && probe.pause == nil {
-					// Preserve this model's previous evidence and keep checking siblings.
-					continue
+			rejected := isSiteBlockedProbe(probe)
+			if !rejected && ctx.Err() == nil {
+				usage := subResult{Model: model, Availability: probe}
+				if s.subQueueUsage(ctx, id, t.group, t.keyID, &usage) == nil {
+					probe = usage.Availability
 				}
-				return save("interrupted")
 			}
-			usage := subResult{Model: models[i].Model, Availability: probe}
-			if s.subQueueUsage(ctx, id, t.group, t.keyID, &usage) == nil {
-				probe = usage.Availability
+			mu.Lock()
+			defer mu.Unlock()
+			if saveErr != nil || ctx.Err() != nil {
+				return false
 			}
-			models[i].Result = &subCapabilityResult{Model: models[i].Model, Status: probe.Status, Message: probe.Message, CheckedAt: time.Now().Unix(), Attempts: []subProbe{probe}}
-			models[i].State = "done"
-			if e = save("running"); e != nil {
-				return e
+			if rejected {
+				models[i].State = "interrupted"
+				if probe.Status != "unclassified_429" || probe.pause != nil {
+					blocked = true
+				}
+			} else {
+				models[i].Result = &subCapabilityResult{Model: model, Status: probe.Status, Message: probe.Message, CheckedAt: time.Now().Unix(), Attempts: []subProbe{probe}}
+				models[i].State = "done"
 			}
+			saveErr = save("running")
+			return !blocked && saveErr == nil
+		})
+		if saveErr != nil {
+			return saveErr
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if blocked {
+			for i := range models {
+				if models[i].State == "queued" {
+					models[i].State = "interrupted"
+				}
+			}
+			return save("interrupted")
 		}
 		return save("done")
 	}
-	// Same concurrency bound as the existing group worker; models are serial.
-	jobs := make(chan target)
-	errs := make(chan error, len(targets))
-	var workers sync.WaitGroup
-	for range 2 {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			for t := range jobs {
-				if e := run(t); e != nil {
-					errs <- e
-				}
-			}
-		}()
-	}
-send:
-	for _, t := range targets {
-		select {
-		case jobs <- t:
-		case <-ctx.Done():
-			break send
-		}
-	}
-	close(jobs)
-	workers.Wait()
-	close(errs)
-	for e := range errs {
-		if e != nil {
-			return e
-		}
-	}
-	return ctx.Err()
+	return runSiteWork(ctx, pool.limit, targets, run)
 }
