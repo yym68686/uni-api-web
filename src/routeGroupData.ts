@@ -33,8 +33,8 @@ export function observationGroupLabels(groups: RoutingGroup[], keys: CallingKey[
   const labels = groups.map(group => {
     const base = routeGroupModelLabel(group);
     const origin = keyNames.get(group.source_key_id || group.legacy_key_id || "");
-    const users = [...(consumers.get(group.id) ?? [])].sort().join("、");
-    return `${base} · ${origin ? `来源 Key：${origin}` : users ? `使用 Key：${users}` : "未绑定 Key"}`;
+    const keyLabel = origin || [...(consumers.get(group.id) ?? [])].sort().join("、");
+    return keyLabel ? `${base} · ${keyLabel}` : base;
   });
   const duplicates = new Map<string, string[]>();
   groups.forEach((group, index) => {
