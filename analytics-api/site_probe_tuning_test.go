@@ -89,6 +89,74 @@ func TestSiteProbeTuningOnlyBacksOffForBroadRegression(t *testing.T) {
 	}
 }
 
+func TestSiteProbeUnauthorizedCanExploreWithoutVerifyingCapacity(t *testing.T) {
+	p := modelProbeProfile("https://fixture.example", subProbeLimits{})
+	now := time.Now()
+	tuning, _ := p.apply(siteProbeTuning{}, "batch", now)
+	for _, level := range []int{2, 4} {
+		if tuning.Current != level {
+			t.Fatalf("current level=%d, want %d", tuning.Current, level)
+		}
+		for range 4 {
+			now = now.Add(time.Second / time.Duration(level))
+			tuning.observe(p, siteProbeSample{group: 1, model: "fixture", started: now.Add(-time.Millisecond),
+				peak: level, backlog: true, unauthorized: true}, now)
+		}
+	}
+	if tuning.Current != 8 || tuning.Stable != 2 || len(tuning.Verified) != 0 || len(tuning.Healthy) != 0 {
+		t.Fatalf("401 should explore without verifying model capacity: %+v", tuning)
+	}
+	next, _ := p.apply(tuning, "next-batch", now.Add(time.Minute))
+	if next.Current != 2 {
+		t.Fatalf("next batch should start at the last stable level, got %d", next.Current)
+	}
+}
+
+func TestSiteProbeDispatchRampsOnHTTP401(t *testing.T) {
+	s, id, _ := newAPITestService(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db := s.control.db
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key, err := s.control.encrypt("fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE console_sub_accounts SET state='queued',job_kind='check',probe_limits='{"declared_concurrency":99999}' WHERE id=$1`, id)
+	exec(`INSERT INTO console_sub_targets(account_id,group_id,name,platform,encrypted_key) VALUES($1,911,'fixture','openai',$2),($1,912,'fixture','openai',$2)`, id, key)
+	exec(`INSERT INTO console_sub_models(account_id,group_id,model,state)
+ SELECT $1,g.id,'fixture-model-'||n::text,'queued' FROM (VALUES (911),(912)) AS g(id) CROSS JOIN generate_series(1,4) n`, id)
+	var calls atomic.Int32
+	withSpendUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	job, err := s.subClaimJob(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.subTestTargets(ctx, id, "https://usage.example", job.token, false); err != nil {
+		t.Fatal(err)
+	}
+	var current, stable, learnedRPM, rejections int
+	var cooling bool
+	if err := db.QueryRowContext(ctx, `SELECT (model_tuning->>'Current')::int,(model_tuning->>'Stable')::int,
+ (model_tuning->>'RPM')::int,retry_at>now() FROM console_site_detection_limits WHERE scope=$1`, siteModelScope(id)).Scan(&current, &stable, &learnedRPM, &cooling); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM console_sub_models WHERE account_id=$1 AND state='rejected' AND message LIKE 'HTTP 401%'`, id).Scan(&rejections); err != nil {
+		t.Fatal(err)
+	}
+	if current < 4 || stable != 2 || learnedRPM != 0 || cooling || calls.Load() != 8 || rejections != 8 {
+		t.Fatalf("unexpected dispatch result: current=%d stable=%d learnedRPM=%d cooling=%t requests=%d rejected=%d", current, stable, learnedRPM, cooling, calls.Load(), rejections)
+	}
+}
+
 func TestSiteProbeDispatchLearnsAndResumesManualBatch(t *testing.T) {
 	s, id, _ := newAPITestService(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)

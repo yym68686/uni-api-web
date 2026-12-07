@@ -726,6 +726,7 @@ it.each([
   expect(within(row).getByRole("status")).toHaveTextContent(label);
   await userEvent.click(await within(row).findByRole("button", { name: "测试密钥 7/29" }));
   const detail = await screen.findByRole("dialog", { name: "同步状态" });
+  expect(detail).toHaveTextContent("测试密钥 7/29 已准备");
   expect(detail).toHaveTextContent("模型进度：0/1254");
   expect(detail).toHaveTextContent(/预计.*重试/);
 });
@@ -734,6 +735,7 @@ it("shows upstream rejections and protocol skips separately from real interrupti
   const [account] = fixtures();
   Object.assign(account, {
     state: "running", job_kind: "sync", sync_phase: "probing",
+    probe_limits: { declared_concurrency: 99999, effective_rpm: 120, effective_concurrency: 4, source: "上游声明" },
     progress: { total: 722, completed: 614, queued: 4, running: 8, interrupted: 1, rejected: 80, skipped: 15, running_models: [], groups: [] },
   });
   vi.stubGlobal("fetch", vi.fn(async (input: string) => Response.json({
@@ -743,7 +745,10 @@ it("shows upstream rejections and protocol skips separately from real interrupti
   await openSites();
   const row = await screen.findByRole("listitem", { name: account.name });
   await userEvent.click(await within(row).findByRole("button", { name: "模型 614/722" }));
-  expect(await screen.findByRole("dialog", { name: "同步状态" })).toHaveTextContent("80 上游拒绝 · 15 已跳过 · 1 已中断");
+  const detail = await screen.findByRole("dialog", { name: "同步状态" });
+  expect(detail).toHaveTextContent("80 上游拒绝 · 15 已跳过 · 1 已中断");
+  expect(within(detail).getByText("当前模型检测档位：120 RPM · 4 并发")).toBeVisible();
+  expect(within(detail).getByText("上游声明：99999 并发")).toBeVisible();
 
   const check = { model: "claude-fixture", state: "rejected", message: "HTTP 401：上游未通过测试密钥认证", result: account.targets[0].result };
   const forbidden = { ...check, message: "HTTP 403：上游拒绝访问，请检查分组或协议权限" };

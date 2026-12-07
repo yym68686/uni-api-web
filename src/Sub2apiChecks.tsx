@@ -1665,6 +1665,11 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                   : a.message;
                 const preparingKeys = pending(a.state) && (a.sync_phase === "preparing" || a.sync_phase === "waiting_keys" || a.sync_phase === "waiting_key_create");
                 const keyProgress = a.progress?.keys_total ? `测试密钥 ${a.progress.keys_ready ?? 0}/${a.progress.keys_total}` : "";
+                const limits = a.probe_limits;
+                const upstreamLimits = [
+                  limits?.declared_rpm ? `${limits.declared_rpm} RPM` : "",
+                  limits?.declared_concurrency ? `${limits.declared_concurrency} 并发` : "",
+                ].filter(Boolean).join(" · ");
                 const capabilityPhase = pending(a.state) && (a.sync_phase === "capabilities" || capabilityGroupProgress.some(([phase]) => a.sync_phase === phase));
                 return (
                   <article className="sub-account" key={a.id} role="listitem" aria-label={a.name}>
@@ -1699,9 +1704,10 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                             <CompactDialogHeader context={a.name}>同步状态</CompactDialogHeader>
                             <div className="compact-dialog-scroll account-diagnostic">
                         {a.sync_only && pending(a.state) && <div>仅同步信息，不执行检测</div>}
-                        {pending(a.state) && keyProgress && <div>{keyProgress} 就绪{a.progress?.key_errors ? ` · ${a.progress.key_errors} 个不可用` : ""}</div>}
+                        {pending(a.state) && keyProgress && <div>{keyProgress} 已准备{a.progress?.key_errors ? ` · ${a.progress.key_errors} 个不可用` : ""}</div>}
                         {pending(a.state) && !!a.sync_retry_at && <div>预计 {dateTime(a.sync_retry_at)} 重试</div>}
-                        {pending(a.state) && a.probe_limits?.effective_rpm && <div>模型请求上限：{a.probe_limits.effective_rpm} RPM · {a.probe_limits.effective_concurrency} 并发（{a.probe_limits.source}）</div>}
+                        {pending(a.state) && !!limits?.effective_rpm && !!limits.effective_concurrency && <div>当前模型检测档位：{limits.effective_rpm} RPM · {limits.effective_concurrency} 并发</div>}
+                        {pending(a.state) && upstreamLimits && <div>上游声明：{upstreamLimits}</div>}
                         {!a.sync_only && a.sync_models?.length && pending(a.state) && a.job_kind === "sync" ? <div>本次选择 {a.sync_models.length} 个模型；按分组协议能力检测</div> : null}
                         {a.progress && !a.sync_only && <div>{capabilityPhase ? "基础模型进度" : "模型进度"}：{a.progress.completed}/{a.progress.total} 完成 · {modelProgressDetails(a.progress)}</div>}
                         {capabilityPhase && capabilityGroupProgress.map(([phase, label, field]) => {

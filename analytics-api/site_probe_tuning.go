@@ -63,6 +63,9 @@ type siteProbeWindow struct {
 	DegradedGroups map[int64]bool
 	DegradedModels map[string]bool
 	Healthy        map[string]int64
+
+	Unauthorized     int `json:",omitempty"`
+	UnauthorizedPeak int `json:",omitempty"`
 }
 
 func (p siteProbeProfile) apply(t siteProbeTuning, batch string, now time.Time) (siteProbeTuning, bool) {
@@ -159,15 +162,16 @@ func (t *siteProbeTuning) retainVerified(p siteProbeProfile, ceiling int) {
 }
 
 type siteProbeSample struct {
-	group       int64
-	model       string
-	started     time.Time
-	duration    time.Duration
-	peak        int
-	paced       bool
-	backlog     bool
-	success     bool
-	unavailable bool
+	group        int64
+	model        string
+	started      time.Time
+	duration     time.Duration
+	peak         int
+	paced        bool
+	backlog      bool
+	success      bool
+	unauthorized bool
+	unavailable  bool
 }
 
 func (t *siteProbeTuning) observe(p siteProbeProfile, sample siteProbeSample, now time.Time) {
@@ -177,13 +181,14 @@ func (t *siteProbeTuning) observe(p siteProbeProfile, sample siteProbeSample, no
 		w.Started = sample.started
 	}
 	w.Samples++
-	if sample.success {
-		w.Peak = max(w.Peak, sample.peak)
+	if sample.unauthorized {
+		w.Unauthorized++
+		w.UnauthorizedPeak = max(w.UnauthorizedPeak, sample.peak)
 	}
 	w.Paced = w.Paced || sample.paced
 	w.Backlog = w.Backlog || sample.backlog
 	key := strconv.FormatInt(sample.group, 10) + ":" + sample.model
-	if baseline := t.Healthy[key]; baseline > 0 {
+	if baseline := t.Healthy[key]; baseline > 0 && !sample.unauthorized {
 		w.Comparable++
 		if sample.unavailable || sample.success && sample.duration > max(2*time.Second, 2*time.Duration(baseline)*time.Millisecond) {
 			w.Degraded++
@@ -192,6 +197,7 @@ func (t *siteProbeTuning) observe(p siteProbeProfile, sample siteProbeSample, no
 		}
 	}
 	if sample.success {
+		w.Peak = max(w.Peak, sample.peak)
 		w.Successes++
 		latency := max(1, sample.duration.Milliseconds())
 		if prior := w.Healthy[key]; prior > 0 {
@@ -211,16 +217,17 @@ func (t *siteProbeTuning) observe(p siteProbeProfile, sample siteProbeSample, no
 		t.PreviousGoodput = 0
 		return
 	}
-	if w.Successes < 2 || w.Peak < t.Current && !w.Paced {
+	responses := w.Successes + w.Unauthorized
+	if responses < 2 || max(w.Peak, w.UnauthorizedPeak) < t.Current && !w.Paced {
 		return
 	}
-	goodput := float64(w.Successes) / max(0.001, now.Sub(w.Started).Seconds())
+	goodput := float64(responses) / max(0.001, now.Sub(w.Started).Seconds())
 	if t.PreviousGoodput > 0 && goodput < 1.05*t.PreviousGoodput {
 		return
 	}
-	// A paced window can justify exploring the next level, but only
-	// successful requests at a saturated level can make it durable.
-	if w.Peak >= t.Current {
+	// A 401 measures request turnover. Keep stable capacity tied to
+	// successful model responses at a saturated level.
+	if w.Successes >= 2 && w.Peak >= t.Current {
 		t.Stable = max(t.Stable, t.Current)
 		if !slices.Contains(t.Verified, t.Current) {
 			t.Verified = append(t.Verified, t.Current)

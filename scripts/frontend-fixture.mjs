@@ -330,6 +330,8 @@ const plugin = {
         return json({data:[{...testAccount,state:running ? 'running' : stage === 'failure' ? 'error' : 'idle',
           job_kind:running ? 'sync' : '',sync_phase:running ? stage : '',
           active_groups:2,completed_groups:2,
+          probe_limits:{declared_concurrency:99999,effective_concurrency:stage === 'capabilities' ? 4 : 2,
+            effective_rpm:stage === 'capabilities' ? 120 : 30,source:'上游声明'},
           message:stage === 'failure' || stage === 'partial' ? longError : '',
           progress:{...base,tiers_running:running ? 1 : 0,tiers_queued:running ? 3 : 0,running_models:[],groups:[
             {...base,group_id:1,compaction_state:'running',tool_use_state:'queued'},

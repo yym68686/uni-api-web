@@ -472,6 +472,9 @@ func (t siteProbeTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		return response, nil
 	default:
 		response.Body.Close()
+		if response.StatusCode == http.StatusUnauthorized {
+			observation.capture(slot, started, false)
+		}
 		cancel()
 		pause := aggregatePause
 		var saveErr error
@@ -511,6 +514,7 @@ func (t siteProbeTransport) observe(observation *siteProbeObservation, result su
 	}
 	sample := observation.sample
 	sample.success = result.Status == "success"
+	sample.unauthorized = result.Status == "auth_rejected" && result.HTTPStatus == http.StatusUnauthorized
 	sample.backlog = observation.dispatch.hasBacklog()
 	if _, err := t.updateTuning(observation.slot, nil, siteProbeRateLimit, sample, observation.dispatch); err != nil {
 		log.Printf("event=site_probe_tuning_failed stage=sample class=%s", databaseErrorClass(err))
@@ -582,7 +586,7 @@ func applySiteProbeRejection(out *subProbe, err error) bool {
 		switch rejection.kind {
 		case "auth_rejected":
 			if rejection.httpStatus == http.StatusUnauthorized {
-				out.Message = "HTTP 401：上游未通过测试密钥认证"
+				out.Message = "HTTP 401：上游鉴权失败"
 			} else {
 				out.Message = "HTTP 403：上游拒绝访问，请检查分组或协议权限"
 			}

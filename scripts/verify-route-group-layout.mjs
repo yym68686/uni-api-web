@@ -79,6 +79,9 @@ try {
       await click('button','站点账号');
       await until(()=>run(`document.querySelector('.sub-account-progress')?.textContent.includes('检测中')`),'base model status');
       await click('.sub-account-status-slot button','模型 19/20');
+      const diagnosticHas = text => run(`document.querySelector('.account-diagnostic')?.textContent.includes(${JSON.stringify(text)})`);
+      await until(()=>diagnosticHas('当前模型检测档位：30 RPM · 2 并发'),'initial model scheduling limit');
+      assert.ok(await diagnosticHas('上游声明：99999 并发'));
       const probeBounds=()=>run(`(() => {
         const box = e => ['x','y','width','height'].map(k=>Math.round(e.getBoundingClientRect()[k]*10)/10);
         const toolbar=document.querySelector('[aria-label="管理视图"]');
@@ -89,6 +92,7 @@ try {
       const before=await until(probeBounds,'site layout');
       await stage('capabilities');
       await until(()=>run(`document.querySelector('.account-diagnostic')?.textContent.includes('工具调用：1 个分组检测中')`),'separate capability progress');
+      assert.ok(await diagnosticHas('当前模型检测档位：120 RPM · 4 并发'));
       same(before,await probeBounds(),width+' capability progress');
       for (const [value,label] of [['partial','已同步'],['failure','同步失败'],['success','已同步']]) {
         await stage(value);
