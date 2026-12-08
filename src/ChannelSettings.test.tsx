@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { TooltipProvider } from "@radix-ui/react-tooltip";
 import { ChannelSettings } from "./ChannelSettings";
 import type { Channel } from "./types";
 import { setImageGenerationRemoval } from "./imageGenerationRemoval";
@@ -22,6 +23,9 @@ let catalog: Partial<Channel>[];
 let bodyOverrides: unknown;
 let tierRouting: Record<string,string>;
 let groupResults: Record<string, {status: string; checked_at: number}>;
+let checkResults: Record<string, {status: string; checked_at: number; pending?: boolean}>;
+let tierReadError: string;
+let groupResultsUnavailable: boolean;
 let supportsUltrafastOnly: boolean;
 let ultrafastOnly: boolean | undefined;
 let ultrafastOnlySupportsFast: boolean;
@@ -36,6 +40,9 @@ beforeEach(() => {
   bodyOverrides = undefined;
   tierRouting = {fast:"enabled",ultrafast:"disabled_verified"};
   groupResults = {};
+  checkResults = {};
+  tierReadError = "";
+  groupResultsUnavailable = false;
   supportsUltrafastOnly = true;
   ultrafastOnly = undefined;
   ultrafastOnlySupportsFast = true;
@@ -43,7 +50,9 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url.includes("/service-tier-routing?"))
-        return Response.json({scope:tierScope,routing:tierRouting,group_results:groupResults});
+        return tierReadError ? Response.json({message:tierReadError}, {status:503}) :
+          Response.json({scope:tierScope,routing:tierRouting,group_results:groupResults,
+            check_results:checkResults,group_results_unavailable:groupResultsUnavailable});
       if (url.includes("/secrets?"))
         return new Response(
           JSON.stringify({
@@ -156,11 +165,13 @@ async function mount(provider = "one") {
         new QueryClient({ defaultOptions: { queries: { retry: false } } })
       }
     >
-      <ChannelSettings
-        row={
-          { provider, model: "model-a", source_id: "primary" } as Channel
-        }
-      />
+      <TooltipProvider>
+        <ChannelSettings
+          row={
+            { provider, model: "model-a", source_id: "primary" } as Channel
+          }
+        />
+      </TooltipProvider>
     </QueryClientProvider>,
   );
   const user = userEvent.setup();
@@ -192,6 +203,32 @@ it("shows group Fast support without making an unconfigured Ultrafast switch loo
   await waitFor(() => expect(fast).toBeChecked());
   expect(ultra).not.toBeChecked();
   expect(writes[1].service_tier_choices).toEqual([{provider:"sub2api-imported",scope:tierScope,tier:"fast",enabled:true}]);
+});
+it("refreshes independent detection evidence without turning either routing switch on", async () => {
+  tierRouting = {fast:"unconfigured",ultrafast:"unconfigured"};
+  const checked = Math.floor(Date.now()/1000);
+  groupResults = {fast:{status:"supported",checked_at:checked-60}};
+  checkResults = {fast:{status:"not_honored",checked_at:checked},
+    ultrafast:{status:"",checked_at:0,pending:true}};
+  const user = await mount("sub2api-imported");
+  await user.click(screen.getByRole("button",{name:"请求规则"}));
+  const refresh = screen.getByRole("button",{name:"重新读取档位配置"});
+  const fast = screen.getByRole("switch",{name:"允许 Fast 请求"});
+  const ultra = screen.getByRole("switch",{name:"允许 Ultrafast 请求"});
+  await waitFor(() => expect(ultra).toHaveAccessibleDescription("检测中"));
+  expect(fast).toHaveAccessibleDescription("未命中");
+  checkResults.ultrafast = {status:"supported",checked_at:checked};
+  groupResultsUnavailable = true;
+  await user.click(refresh);
+  await waitFor(() => expect(ultra).toHaveAccessibleDescription("未开启 · 已验证支持"));
+  expect(ultra).not.toBeChecked();
+  expect(fast).not.toBeChecked();
+  expect(screen.getByRole("alert")).toHaveTextContent("分组档位检测记录读取失败");
+  tierReadError = "无法读取档位配置";
+  await user.click(refresh);
+  await waitFor(() => expect(ultra).toHaveAccessibleDescription("读取失败"));
+  expect(ultra).toBeDisabled();
+  expect(writes).toHaveLength(0);
 });
 it("stages the two route switches and saves both through the existing settings operation", async () => {
   const user = await mount();

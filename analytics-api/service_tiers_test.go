@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -168,6 +169,84 @@ func TestServiceTierSettingsChoicesRequireCurrentBoundEvidence(t *testing.T) {
 	if _, code, err := s.resolveServiceTierChoices(ctx, src, in, ""); err == nil || code != 409 {
 		t.Fatal("accepted stale scope", code, err)
 	}
+}
+
+func TestServiceTierRoutingReadsOnlyCurrentModelAndScope(t *testing.T) {
+	ctx := context.Background()
+	store, err := newControlStore(isolatedControlTestDSN(t), strings.Repeat("fixture-master", 4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	rawScope := strings.Repeat("a", 64)
+	binding := strings.Repeat("b", 64)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v1/channel-settings/providers" {
+			t.Errorf("unexpected gateway request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"providers": []configuredProvider{{
+			Provider: "channel", ServiceTierScope: rawScope,
+			ServiceTierRouting: map[string]string{"fast": "unconfigured", "ultrafast": "disabled"},
+		}}})
+	}))
+	defer gateway.Close()
+	src := controlSource{sourceView: sourceView{ID: "source", Name: "fixture", Base: gateway.URL}, Key: "admin"}
+	if _, err := store.saveSource(ctx, src, false); err != nil {
+		t.Fatal(err)
+	}
+	scope, target := serviceTierScope(src, rawScope), controlTarget(src)
+	now := time.Now().Unix() - 1
+	supported := serviceTierResult{Status: "supported", Binding: binding, VerifiedBinding: binding, CheckedAt: now, VerifiedAt: now}
+	notHonored := serviceTierResult{Status: "not_honored", Binding: binding, CheckedAt: now}
+	expired := supported
+	expired.CheckedAt, expired.VerifiedAt = now-serviceTierTTL, now-serviceTierTTL
+	insert := func(provider, model, tier, sourceTarget, fingerprint, requested, state string, result any) {
+		t.Helper()
+		_, err := store.db.Exec(`INSERT INTO console_configured_checks(source_id,provider,kind,model,source_target,fingerprint,requested_scope,state,result)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+ ON CONFLICT(source_id,provider,kind,model) DO UPDATE SET state=excluded.state,result=excluded.result,
+ source_target=excluded.source_target,fingerprint=excluded.fingerprint,requested_scope=excluded.requested_scope`,
+			src.ID, provider, tier, model, sourceTarget, fingerprint, requested, state, result)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("another-channel", "gpt-public", "ultrafast", target, scope, "", "done", mustJSON(supported))
+	insert("channel", "gpt-sibling", "ultrafast", target, scope, "", "done", mustJSON(supported))
+	insert("channel", "gpt-public", "fast", target, scope, "", "done", mustJSON(notHonored))
+	read := func(want map[string]routingTierCheck) {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/v1/sources/source/service-tier-routing?provider=channel&model=gpt-public", nil)
+		r.SetPathValue("id", src.ID)
+		w := httptest.NewRecorder()
+		(&Service{control: store}).serviceTierRouting(w, r)
+		var body struct {
+			Scope       string
+			Routing     map[string]string
+			Checks      map[string]routingTierCheck `json:"check_results"`
+			Unavailable bool                        `json:"check_results_unavailable"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != 200 ||
+			body.Scope != scope || body.Routing["ultrafast"] != "disabled" || body.Unavailable ||
+			!reflect.DeepEqual(body.Checks, want) || strings.Contains(w.Body.String(), binding) {
+			t.Fatalf("routing response %d: %s, want checks %+v", w.Code, w.Body.String(), want)
+		}
+	}
+	fastOnly := map[string]routingTierCheck{"fast": {Status: "not_honored", CheckedAt: now}}
+	insert("channel", "gpt-public", "ultrafast", "old-source", scope, "", "done", mustJSON(supported))
+	read(fastOnly)
+	insert("channel", "gpt-public", "ultrafast", target, strings.Repeat("c", 64), "", "done", mustJSON(supported))
+	read(fastOnly)
+	insert("channel", "gpt-public", "ultrafast", target, scope, "", "done", mustJSON(expired))
+	read(fastOnly)
+	insert("channel", "gpt-public", "ultrafast", target, strings.Repeat("c", 64), scope, "queued", mustJSON(supported))
+	fastOnly["ultrafast"] = routingTierCheck{Pending: true}
+	read(fastOnly)
+	insert("channel", "gpt-public", "ultrafast", target, scope, scope, "done", mustJSON(supported))
+	fastOnly["ultrafast"] = routingTierCheck{Status: "supported", CheckedAt: now}
+	read(fastOnly)
 }
 
 func TestServiceTierProbeNegotiationDoesNotRepeatOrImportVerification(t *testing.T) {

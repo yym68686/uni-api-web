@@ -2617,7 +2617,7 @@ nav > button.active > svg {
 .settings-tier-heading {display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:32px;}
 .settings-tier-heading h4 {margin:0;font-size:14px;font-weight:600;}
 .settings-tier-tools {display:flex;align-items:center;justify-content:flex-end;gap:8px;}
-.settings-tier-tools .workbench-notice {width:24px;justify-content:center;}
+.settings-tier-notice {width:24px;display:flex;justify-content:center;}
 .settings-tier-row {display:grid;grid-template-columns:minmax(0,1fr) auto 40px;align-items:center;gap:12px;min-height:48px;min-width:0;font-size:14px;}
 .settings-tier-row > span {font-size:12px;white-space:nowrap;}
 .settings-tier-row .channel-detection-switch {justify-self:end;width:40px;height:24px;padding:4px;}

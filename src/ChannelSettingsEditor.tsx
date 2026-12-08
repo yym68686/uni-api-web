@@ -55,6 +55,8 @@ type TierRoutingView = {
   routing?: InstalledChannel["service_tier_routing"];
   group_results?: NonNullable<InstalledChannel["group_tier_results"]>[string];
   group_results_unavailable?: boolean;
+  check_results?: Partial<Record<ServiceTier, { status: string; checked_at: number; pending?: boolean }>>;
+  check_results_unavailable?: boolean;
 };
 interface Field {
   path: string;
@@ -636,6 +638,8 @@ export function Editor({
       `/v1/sources/${encodeURIComponent(row.source_id!)}/service-tier-routing?` + new URLSearchParams({provider: row.provider, model: row.model}), { signal }),
     enabled: !isGlobal && !!row.source_id && tab === "请求规则" && !hasTierDraft,
     retry: false, staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
+    refetchInterval: query => !query.state.error &&
+      Object.values(query.state.data?.check_results || {}).some(result => result.pending) ? 3000 : false,
   });
   const [modelVisited, setModelVisited] = useState(!isGlobal && !!initialModelTab);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -1026,10 +1030,16 @@ export function Editor({
             <div className="settings-tier-heading">
               <h4>{inlineCompactionFields.length ? "服务档位与远程压缩" : "服务档位"}</h4>
               <div className="settings-tier-tools">
-              <WorkbenchNotice urgent={tierRouting.isError} label="档位配置读取失败" messages={[tierRouting.isError && tierRouting.error.message]} />
-              <button type="button" className="settings-icon-button" title="重新读取档位配置"
-                aria-label="重新读取档位配置" disabled={busy || tierRouting.isFetching || hasTierDraft}
-                onClick={() => void tierRouting.refetch()}><RotateCcw size={18} /></button>
+                <div className="settings-tier-notice">
+                  <WorkbenchNotice urgent label="档位状态读取失败" messages={[
+                    tierRouting.isError && tierRouting.error.message,
+                    tierRouting.data?.check_results_unavailable && "渠道档位检测记录读取失败",
+                    tierRouting.data?.group_results_unavailable && "分组档位检测记录读取失败",
+                  ]} />
+                </div>
+                <button type="button" className="settings-icon-button" title="重新读取档位配置"
+                  aria-label="重新读取档位配置" disabled={busy || tierRouting.isFetching || hasTierDraft}
+                  onClick={() => void tierRouting.refetch()}><RotateCcw size={18} /></button>
               </div>
             </div>
             {serviceTiers.map(tier => {
@@ -1038,20 +1048,29 @@ export function Editor({
               // With no bound receipt, the gateway cannot route this tier.
               const allowed = state === "enabled";
               const value = tierDraft[tier] ?? allowed;
-              const groupStatus = siteTierStatus(tierRouting.data?.group_results?.[tier]);
-              const verified = groupStatus === "supported" || state === "enabled" || state === "disabled_verified";
-              const evidence = verified ? "已验证支持" : groupStatus ? serviceTierFilterLabels[groupStatus] :
-                tierRouting.data?.group_results_unavailable ? "检测记录读取失败" : "未验证";
-              const detail = tierRouting.isError ? "读取失败" : tierRouting.isPending ? "读取中…" :
-                !available ? "来源不支持" : tierDraft[tier] !== undefined ? "待保存" :
-                  allowed ? evidence : state === "unconfigured" ? (verified ? "未开启 · 已验证支持" : evidence) :
-                    verified ? "已关闭 · 已验证" :
-                    groupStatus ? "已关闭 · " + evidence : "已关闭";
+              const check = tierRouting.data?.check_results?.[tier];
+              const group = tierRouting.data?.group_results?.[tier];
+              const checkStatus = siteTierStatus(check);
+              const groupStatus = siteTierStatus(group);
+              const detected = check && checkStatus && (!group || !groupStatus || check.checked_at >= group.checked_at) ? checkStatus : groupStatus;
+              const verified = detected === "supported" || allowed || state === "disabled_verified";
+              const evidenceFailed = tierRouting.data?.check_results_unavailable || tierRouting.data?.group_results_unavailable;
+              let detail = state === "disabled" ? "已关闭" : "未验证";
+              if (tierRouting.isError) detail = "读取失败";
+              else if (tierRouting.isPending) detail = "读取中…";
+              else if (!available) detail = "来源不支持";
+              else if (tierDraft[tier] !== undefined) detail = "待保存";
+              else if (verified) detail = allowed ? "已验证支持" : state === "unconfigured" ? "未开启 · 已验证支持" : "已关闭 · 已验证";
+              else if (check?.pending) detail = "检测中";
+              else if (detected) detail = (state === "disabled" ? "已关闭 · " : "") + serviceTierFilterLabels[detected];
+              else if (evidenceFailed) detail = "检测记录读取失败";
               return <div className="settings-tier-row" key={tier}>
                 <label id={`tier-switch-${tier}`} htmlFor={`tier-toggle-${tier}`}>允许 {serviceTierName[tier]} 请求</label>
-                <span className={detail === "已验证支持" ? "positive" : detail === "未验证" ? "settings-tier-warning" : "muted"}>{detail}</span>
+                <span id={`tier-status-${tier}`} aria-live="polite"
+                  className={verified && detail.includes("已验证") ? "positive" : detail === "未验证" ? "settings-tier-warning" : "muted"}>{detail}</span>
                 <button id={`tier-toggle-${tier}`} type="button" className="channel-detection-switch"
                   role="switch" aria-labelledby={`tier-switch-${tier}`} aria-checked={value}
+                  aria-describedby={`tier-status-${tier}`}
                   disabled={busy || !available || tierRouting.isFetching || resetOverride || !!copyToKey || batch.length > 0}
                   onClick={() => {
                     edit(draft);

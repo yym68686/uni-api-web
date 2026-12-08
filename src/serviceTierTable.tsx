@@ -128,6 +128,7 @@ export function refreshTierViews(client: QueryClient, owner: string) {
     client.invalidateQueries({queryKey: ["service-tier-members", owner]}, {cancelRefetch: false}),
     client.invalidateQueries({queryKey: ["service-tier-table", owner]}, {cancelRefetch: false}),
     client.invalidateQueries({queryKey: ["service-tier-checks", owner]}, {cancelRefetch: false}),
+    client.invalidateQueries({queryKey: ["service-tier-routing"]}, {cancelRefetch: false}),
   ]);
 }
 

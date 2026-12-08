@@ -25,11 +25,12 @@ const fixtureRouting = new Map();
 const tierRouting = provider => fixtureRouting.get(provider) || (provider===longName
   ? {fast:'unconfigured',ultrafast:'unconfigured'} : {fast:'enabled',ultrafast:'disabled_verified'});
 for (const member of managed) member.service_tier_scope = tierScope;
+const groupTierCheckedAt = Math.floor(Date.now()/1000) - 1;
 const groupTierResults = (provider, model) => provider === longName && model === channels[0].model ? {
-  fast:{status:'supported',observed:'priority',checked_at:Math.floor(Date.now()/1000)},
-  ultrafast:{status:'not_honored',observed:'default',checked_at:Math.floor(Date.now()/1000)},
+  fast:{status:'supported',observed:'priority',checked_at:groupTierCheckedAt},
+  ultrafast:{status:'not_honored',observed:'default',checked_at:groupTierCheckedAt},
 } : provider === channels[4].provider && model === channels[4].model ? {
-  ultrafast:{status:'supported',observed:'ultrafast',checked_at:Math.floor(Date.now()/1000)},
+  ultrafast:{status:'supported',observed:'ultrafast',checked_at:groupTierCheckedAt},
 } : undefined;
 const fixtureChecks = [];
 const fingerprintFixture = {
@@ -215,13 +216,22 @@ const plugin = {
       if (path.endsWith('/service-tier-routing')) {
         await delay();
         const provider = url.searchParams.get('provider');
-        return json({scope:tierScope,routing:tierRouting(provider),group_results:groupTierResults(provider,url.searchParams.get('model'))});
+        const model = url.searchParams.get('model');
+        if (mode === 'read-error') return json({message:longError},503);
+        const checks = fixtureChecks.filter(c => c.source_id === sid && c.provider === provider && c.model === model);
+        return json({scope:tierScope,routing:tierRouting(provider),
+          group_results: mode === 'partial' ? undefined : groupTierResults(provider,model),
+          group_results_unavailable: mode === 'partial',
+          check_results: Object.fromEntries(checks.map(c => [c.kind,{
+            status:c.result?.status || '',checked_at:c.result?.checked_at || 0,pending:c.state==='queued',
+          }])),
+        });
       }
       if (path.endsWith('/service-tier-target')) {
         const candidate = managed.find(member => member.source_id === sid && member.provider === url.searchParams.get('provider'));
         const model = url.searchParams.get('model');
         return json({scope:tierScope, applicable: !!candidate?.models.includes(model) && model.startsWith('gpt-'),
-          group_results: candidate?.provider === longName ? {fast:{status:'supported',observed:'priority',checked_at:Math.floor(Date.now()/1000)}} : {}});
+          group_results: candidate?.provider === longName ? {fast:{status:'supported',observed:'priority',checked_at:groupTierCheckedAt}} : {}});
       }
       if (path.endsWith('/model-fingerprints')) return json({data:[fingerprintFixture],supported_models:models});
       if (path.endsWith('/sources/all/channel-checks')) {

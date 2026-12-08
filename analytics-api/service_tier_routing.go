@@ -125,14 +125,23 @@ func (s *Service) serviceTierRouting(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, p := range providers {
 		if p.Provider == provider {
-			out := map[string]any{"scope": serviceTierScope(src, p.ServiceTierScope), "routing": p.ServiceTierRouting}
-			if model := r.URL.Query().Get("model"); validProbeModel(model) && generatedSubProvider(provider) {
-				owner, _ := s.controlUser(r)
-				results, err := s.routingGroupTiers(ctx, src, owner, p, model)
+			scope := serviceTierScope(src, p.ServiceTierScope)
+			out := map[string]any{"scope": scope, "routing": p.ServiceTierRouting}
+			if model := r.URL.Query().Get("model"); scope != "" && validProbeModel(model) {
+				results, err := s.routingTierChecks(ctx, src, provider, model, scope)
 				if err != nil {
-					out["group_results_unavailable"] = true
+					out["check_results_unavailable"] = true
 				} else if len(results) != 0 {
-					out["group_results"] = results
+					out["check_results"] = results
+				}
+				if generatedSubProvider(provider) {
+					owner, _ := s.controlUser(r)
+					group, err := s.routingGroupTiers(ctx, src, owner, p, model)
+					if err != nil {
+						out["group_results_unavailable"] = true
+					} else if len(group) != 0 {
+						out["group_results"] = group
+					}
 				}
 			}
 			w.Header().Set("Cache-Control", "no-store")
@@ -141,6 +150,47 @@ func (s *Service) serviceTierRouting(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	http.Error(w, "渠道不存在", 404)
+}
+
+type routingTierCheck struct {
+	Status    string `json:"status"`
+	CheckedAt int64  `json:"checked_at"`
+	Pending   bool   `json:"pending,omitempty"`
+}
+
+func (s *Service) routingTierChecks(ctx context.Context, src controlSource, provider, model, scope string) (map[string]routingTierCheck, error) {
+	rows, err := s.control.db.QueryContext(ctx, `SELECT kind,CASE WHEN fingerprint=$5 THEN result END,
+ COALESCE(NULLIF(requested_scope,''),fingerprint)=$5 AND
+ (state='queued' OR (state='running' AND (deadline IS NULL OR deadline>=now())))
+ FROM console_configured_checks
+ WHERE source_id=$1 AND source_target=$2 AND provider=$3 AND model=$4
+   AND (fingerprint=$5 OR requested_scope=$5) AND kind IN ('fast','ultrafast')`, src.ID, controlTarget(src), provider, model, scope)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	now := time.Now().Unix()
+	results := make(map[string]routingTierCheck)
+	for rows.Next() {
+		var tier string
+		var raw []byte
+		var check routingTierCheck
+		if err := rows.Scan(&tier, &raw, &check.Pending); err != nil {
+			return nil, err
+		}
+		var result serviceTierResult
+		if json.Unmarshal(raw, &result) == nil {
+			check.Status = serviceTierFilterStatus(result, now)
+			check.CheckedAt = result.CheckedAt
+			if check.Status == "supported" {
+				check.CheckedAt = result.VerifiedAt
+			}
+		}
+		if check.Pending || (check.Status != "" && check.Status != tierUnknown) {
+			results[tier] = check
+		}
+	}
+	return results, rows.Err()
 }
 
 func (s *Service) routingGroupTiers(ctx context.Context, src controlSource, owner string, p configuredProvider, model string) (map[string]subTierProbe, error) {
