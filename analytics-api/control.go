@@ -66,8 +66,8 @@ func newControlStore(dsn, master string) (*controlStore, error) {
 	pc.RuntimeParams["temp_file_limit"] = "65536"
 	pc.RuntimeParams["work_mem"] = "4096"
 	db := stdlib.OpenDB(*pc)
-	db.SetMaxOpenConns(8)
-	db.SetMaxIdleConns(4)
+	db.SetMaxOpenConns(16)
+	db.SetMaxIdleConns(8)
 	ping, cancelPing := context.WithTimeout(context.Background(), 5*time.Second)
 	err = db.PingContext(ping)
 	cancelPing()

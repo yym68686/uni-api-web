@@ -51,7 +51,7 @@ import { isServiceTier, serviceTierFilterLabels, serviceTierName, serviceTiers, 
 import { managementTierTargets, refreshTierViews, ServiceTierCell, siteTierStatus, submitTierChecks, TierCheckSubmissionError, tierIndex, tierPending, tierTarget,
   tierRecord, tierTargetKey, useTierChecks, type TierTarget } from "./serviceTierTable";
 import type { InstalledChannel } from "./sub2apiImports";
-import { useManagementPage, readManagementCheckSelection, readManagementSelection, readManagementTierSelection, readManagementOptimizationPreview, managementOptimizationSnapshot, type ManagementNavigation, type ManagementTierSelection } from "./managementQuery";
+import { useManagementPage, prefetchManagementPage, readManagementCheckSelection, readManagementSelection, readManagementTierSelection, readManagementOptimizationPreview, managementOptimizationSnapshot, type ManagementNavigation, type ManagementTierSelection } from "./managementQuery";
 import type { ManagementPage, ManagementPagePosition, ManagementSelection } from "./managementQuery";
 import { channelMembers, managementRows, UNASSIGNED_ACCOUNT } from "./channelManagement";
 import type { ManagedChannel, ManagementRow } from "./channelManagement";
@@ -93,8 +93,10 @@ import { RouteWorkspaceLoading } from "./RouteWorkspaceLoading";
 import type { ChannelAddDraft, ChannelAddRequest, ConfiguredChannelAddDraft, SiteChannelAddDraft, SubmitChannelAdd } from "./channelAdd";
 import { channelWriteProblem } from "./channelAdd";
 
-const SiteAccountSettings = lazy(() => import("./SiteAccountSettings").then(m => ({default: m.SiteAccountSettings})));
-const Sub2apiImport = lazy(() => import("./Sub2apiImport").then(m => ({default: m.Sub2apiImport})));
+const loadSiteAccountSettings = () => import("./SiteAccountSettings").then(m => ({default: m.SiteAccountSettings}));
+const loadSub2apiImport = () => import("./Sub2apiImport").then(m => ({default: m.Sub2apiImport}));
+const SiteAccountSettings = lazy(loadSiteAccountSettings);
+const Sub2apiImport = lazy(loadSub2apiImport);
 const modelCheckScope = "检测可用性，以及适用的降智、指纹、压缩、Tool use、Fast 和 Ultrafast。";
 
 const managementColumnChoices = [
@@ -722,8 +724,8 @@ function ManagementChannelDrawer({
     queryKey: ["sub-drawer-check", row.id, configured?.members, current?.model, current?.result?.checked_at],
     enabled: readConfigured,
     retry: false,
-    staleTime: Infinity,
-    gcTime: 0,
+    staleTime: 30_000,
+    gcTime: 60_000,
     refetchOnWindowFocus: false,
     queryFn: ({ signal }) => readChannelCheckDetails(account, row.target, configured, current!.model, signal),
   });
@@ -936,8 +938,24 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
   const includePrices = activeColumns.includes("price") || !!filters.priceStatus;
   const overview = managementOverviewForColumns(filters.model, activeColumns);
   const pageQuery=useManagementPage(user,filters,cursor,navigation,includePrices,overview);
+  const pagePrefetchTimer = useRef<number | null>(null);
+  const cancelPagePrefetch = () => {
+    if (pagePrefetchTimer.current != null) window.clearTimeout(pagePrefetchTimer.current);
+    pagePrefetchTimer.current = null;
+  };
+  const schedulePagePrefetch = (token?: string) => {
+    cancelPagePrefetch();
+    const net = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (!token || net?.saveData || net?.effectiveType?.includes("2g")) return;
+    pagePrefetchTimer.current = window.setTimeout(() => {
+      pagePrefetchTimer.current = null;
+      prefetchManagementPage(client, user, filters, token, includePrices, overview);
+    }, 180);
+  };
+  useEffect(() => cancelPagePrefetch, [user, filterKey, cursor, includePrices, overview]);
   const navigatePage = (action: "previous" | "next", token?: string) => {
     if (!token) return;
+    cancelPagePrefetch();
     navigation.current = { owner: user, filter: JSON.stringify(filters), cursor: token, action, started: performance.now() };
     setCursorState({ filter: filterKey, cursor: token });
   };
@@ -2370,6 +2388,8 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                           <button
                             className="button small"
                             disabled={tablePending}
+                            onMouseEnter={() => { if (!configured) void loadSub2apiImport(); }}
+                            onFocus={() => { if (!configured) void loadSub2apiImport(); }}
                             onClick={() =>
                               configured ? setConfiguredDialog({item:configured}) : setImporting({
                                 account,
@@ -2411,6 +2431,10 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                 <button
                   className="button small"
                   disabled={!usablePage?.previous_cursor}
+                  onMouseEnter={() => schedulePagePrefetch(usablePage?.previous_cursor)}
+                  onMouseLeave={cancelPagePrefetch}
+                  onFocus={() => schedulePagePrefetch(usablePage?.previous_cursor)}
+                  onBlur={cancelPagePrefetch}
                   onClick={() => navigatePage("previous", usablePage?.previous_cursor)}
                 >
                   上一页
@@ -2421,6 +2445,10 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                 <button
                   className="button small"
                   disabled={!usablePage?.next_cursor}
+                  onMouseEnter={() => schedulePagePrefetch(usablePage?.next_cursor)}
+                  onMouseLeave={cancelPagePrefetch}
+                  onFocus={() => schedulePagePrefetch(usablePage?.next_cursor)}
+                  onBlur={cancelPagePrefetch}
                   onClick={() => navigatePage("next", usablePage?.next_cursor)}
                 >
                   下一页

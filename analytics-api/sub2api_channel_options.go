@@ -117,17 +117,29 @@ func subChannelOptionsData(ctx context.Context, src controlSource, query url.Val
 				return map[string]any{"gateway_prompt_compaction": gateway.promptCompaction, ultrafastOnly: gateway.ultrafastOnly, ultrafastOnlySupportsFast: gateway.alsoAllowsFast}, http.StatusOK, nil
 			})
 		}
-		catalog := <-startSubOptionsRead(ctx, "options_catalog", func() (map[string]any, int, error) {
+		catalogRead := startSubOptionsRead(ctx, "options_catalog", func() (map[string]any, int, error) {
 			return fetchInternalModelChannels(ctx, src, key)
 		})
+		type routeOrderRead struct {
+			orders map[string]map[string][]string
+			err    error
+		}
+		orderRead := make(chan routeOrderRead, 1)
+		go func() {
+			end := managementReadSpan(ctx, "options_route_orders")
+			orders, err := routingOrderDirectory(ctx, src, state.data, true)
+			end()
+			orderRead <- routeOrderRead{orders, err}
+		}()
+		catalog := <-catalogRead
 		if catalog.err != nil {
 			return nil, catalog.status, errors.New("无法读取当前渠道顺序")
 		}
-		orders, err := routingOrderDirectory(ctx, src, state.data, true)
-		if err != nil {
-			return nil, http.StatusConflict, err
+		orderResult := <-orderRead
+		if orderResult.err != nil {
+			return nil, http.StatusConflict, orderResult.err
 		}
-		routeOrders = orders[key]
+		routeOrders = orderResult.orders[key]
 		if data, ok := catalog.data["data"].([]any); ok {
 			replaced := configuredExcluded(state.data, key)
 			for _, row := range data {

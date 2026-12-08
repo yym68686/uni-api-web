@@ -143,20 +143,21 @@ function RemoveDialog({
           revision: query.data.revision,
         }),
       });
-      await Promise.all(
-        [
-          "channel-management",
-          "channel-routes",
-          "sub2api-imports",
-          "catalog",
-          "control-catalog",
-          "channel-controls",
-          "sub-import-options",
-          "configured-import-options",
-        ].map((name) => client.invalidateQueries({ queryKey: [name] })),
-      );
       close();
       onRemoved?.();
+      for (const name of [
+        "channel-management",
+        "channel-routes",
+        "sub2api-imports",
+        "catalog",
+        "control-catalog",
+        "channel-controls",
+        "sub-import-options",
+        "configured-import-options",
+      ]) {
+        void client.invalidateQueries({ queryKey: [name], refetchType: "active" });
+        void client.invalidateQueries({ queryKey: [name], type: "inactive", refetchType: "none" });
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "删除失败");
     } finally {

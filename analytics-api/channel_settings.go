@@ -264,12 +264,24 @@ func (s *Service) applyChannelSettings(w http.ResponseWriter, r *http.Request, i
 	}
 	in = resolved
 	// Prepare and persist recoverable intent before touching the gateway.
+	// Overlap the read-only export with validation under the source lock.
+	type gatewayRes struct {
+		data map[string]any
+		code int
+		err  error
+	}
+	beforeCh := make(chan gatewayRes, 1)
+	go func() {
+		data, code, err := s.settingsGateway(ctx, src, "GET", "/v1/channel-settings/export", nil)
+		beforeCh <- gatewayRes{data, code, err}
+	}()
 	preview, code, err := s.settingsGateway(ctx, src, "POST", "/v1/channel-settings/validate", in)
 	if err != nil {
 		http.Error(w, err.Error(), code)
 		return
 	}
-	before, code, err := s.settingsGateway(ctx, src, "GET", "/v1/channel-settings/export", nil)
+	beforeRes := <-beforeCh
+	before, code, err := beforeRes.data, beforeRes.code, beforeRes.err
 	if err != nil {
 		http.Error(w, err.Error(), code)
 		return
@@ -309,15 +321,24 @@ func (s *Service) finishSettingsOperation(w http.ResponseWriter, r *http.Request
 	_, _ = s.control.db.ExecContext(r.Context(), `DELETE FROM console_channel_management_snapshots WHERE source_id=$1`, admin.ID)
 	original, err := s.control.source(r.Context(), admin.ID)
 	if err == nil {
+		type providersRes struct {
+			providers []configuredProvider
+			err       error
+		}
+		providersCh := make(chan providersRes, 1)
+		go func() {
+			providers, e := configuredProviders(r.Context(), original)
+			providersCh <- providersRes{providers, e}
+		}()
 		var live map[string]any
 		live, _, err = s.settingsGateway(r.Context(), admin, "GET", "/v1/channel-controls", nil)
 		if err == nil {
 			err = s.saveLiveControls(r.Context(), original, live)
 		}
-	}
-	if err == nil {
-		if providers, e := configuredProviders(r.Context(), original); e == nil {
-			_ = s.saveConfiguredInventory(r.Context(), original, providers)
+		if err == nil {
+			if res := <-providersCh; res.err == nil {
+				_ = s.saveConfiguredInventory(r.Context(), original, res.providers)
+			}
 		}
 	}
 	result := settingsPublic(applied)

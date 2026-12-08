@@ -98,17 +98,18 @@ export function ChannelRouteEditor({
           }),
         },
       );
-      await Promise.all(
-        [
-          "channel-routes",
-          "channel-controls",
-          "control-catalog",
-          "catalog",
-          "sub2api-imports",
-          "channel-management",
-        ].map((name) => client.invalidateQueries({ queryKey: [name] })),
-      );
       close();
+      for (const name of [
+        "channel-routes",
+        "channel-controls",
+        "control-catalog",
+        "catalog",
+        "sub2api-imports",
+        "channel-management",
+      ]) {
+        void client.invalidateQueries({ queryKey: [name], refetchType: "active" });
+        void client.invalidateQueries({ queryKey: [name], type: "inactive", refetchType: "none" });
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "保存失败");
     } finally {

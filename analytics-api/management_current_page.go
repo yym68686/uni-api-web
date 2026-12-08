@@ -84,12 +84,25 @@ func (s *Service) managementReadProof(ctx context.Context, db controlQueryDB, ow
 	}
 	var epoch []byte
 	var price []byte
+	var overrides []byte
+	var copyOrigins string
 	var until sql.NullTime
 	var now time.Time
 	var backendPID int
 	stages.next("proof_epochs")
-	query := `SELECT (SELECT jsonb_agg(jsonb_build_array(relation_name,revision) ORDER BY relation_name) FROM console_management_view_epoch WHERE relation_name<>'console_sub_account_headers'),transaction_timestamp(),(SELECT min(deadline) FROM (SELECT deadline FROM console_configured_checks WHERE state='running' AND deadline>transaction_timestamp() UNION ALL SELECT deadline FROM console_model_fingerprints WHERE state='running' AND deadline>transaction_timestamp()) d), (SELECT revision FROM console_management_view_epoch WHERE relation_name='console_sub_account_headers'), (SELECT COALESCE(jsonb_agg(jsonb_build_array(to_jsonb(p),p.xmin::text) ORDER BY model),'[]'::jsonb) FROM ` + pgx.Identifier{s.engine.historyPath, "prices"}.Sanitize() + ` p),pg_backend_pid()`
-	if err = db.QueryRowContext(ctx, query).Scan(&epoch, &now, &until, &proof.HeadersRevision, &price, &backendPID); err != nil {
+	// Engine-origin classification also depends on historical user overrides.
+	// Include row generations in the same round trip so concurrent A->B->A edits
+	// cannot escape the fence while avoiding a second SQL query per proof read.
+	query := `SELECT (SELECT jsonb_agg(jsonb_build_array(relation_name,revision) ORDER BY relation_name) FROM console_management_view_epoch WHERE relation_name<>'console_sub_account_headers'),transaction_timestamp(),(SELECT min(deadline) FROM (SELECT deadline FROM console_configured_checks WHERE state='running' AND deadline>transaction_timestamp() UNION ALL SELECT deadline FROM console_model_fingerprints WHERE state='running' AND deadline>transaction_timestamp()) d), (SELECT revision FROM console_management_view_epoch WHERE relation_name='console_sub_account_headers'), (SELECT COALESCE(jsonb_agg(jsonb_build_array(to_jsonb(p),p.xmin::text) ORDER BY model),'[]'::jsonb) FROM ` + pgx.Identifier{s.engine.historyPath, "prices"}.Sanitize() + ` p),pg_backend_pid(),
+ (SELECT COALESCE(jsonb_agg(jsonb_build_array(source_id,provider,id,row_version) ORDER BY source_id,provider,id,row_version),'[]'::jsonb)
+  FROM (SELECT DISTINCT o.source_id,p->>'provider' AS provider,o.id,o.xmin::text AS row_version FROM console_channel_settings_operations o
+  CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(o.public_result->'previews')='array' THEN o.public_result->'previews' ELSE '[]'::jsonb END) p
+  WHERE o.status<>'rejected' AND p->>'provider' IS NOT NULL AND
+  (p->>'created'='true' OR p->'before'->'engine' IS DISTINCT FROM p->'after'->'engine'
+  OR p->'before'->'base_url' IS DISTINCT FROM p->'after'->'base_url')) origins),
+ (SELECT COALESCE(md5(string_agg(jsonb_build_array(c.source_id,c.provider,c.fingerprint)::text,',' ORDER BY c.source_id,c.provider)),'')
+  FROM console_configured_channels c JOIN console_sources s ON s.id=c.source_id AND s.enabled WHERE c.provider NOT LIKE 'sub2api-copy-%')`
+	if err = db.QueryRowContext(ctx, query).Scan(&epoch, &now, &until, &proof.HeadersRevision, &price, &backendPID, &overrides, &copyOrigins); err != nil {
 		return proof, now, err
 	}
 	managementDatabaseSession(ctx, db, "proof", backendPID, now)
@@ -108,22 +121,7 @@ func (s *Service) managementReadProof(ctx context.Context, db controlQueryDB, ow
 		}
 		proof.Epochs[relation] = string(v[1])
 	}
-	// Engine-origin classification also depends on historical user overrides.
-	// Include row generations so concurrent A->B->A edits cannot escape the fence.
-	// No encrypted intent or credential payload is part of this proof.
-	var overrides []byte
-	var copyOrigins string
 	stages.next("proof_overrides")
-	if err = db.QueryRowContext(ctx, `SELECT COALESCE(jsonb_agg(jsonb_build_array(source_id,provider,id,row_version) ORDER BY source_id,provider,id,row_version),'[]'::jsonb)
- , (SELECT COALESCE(md5(string_agg(jsonb_build_array(c.source_id,c.provider,c.fingerprint)::text,',' ORDER BY c.source_id,c.provider)),'')
- FROM console_configured_channels c JOIN console_sources s ON s.id=c.source_id AND s.enabled WHERE c.provider NOT LIKE 'sub2api-copy-%')
- FROM (SELECT DISTINCT o.source_id,p->>'provider' AS provider,o.id,o.xmin::text AS row_version FROM console_channel_settings_operations o
- CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(o.public_result->'previews')='array' THEN o.public_result->'previews' ELSE '[]'::jsonb END) p
- WHERE o.status<>'rejected' AND p->>'provider' IS NOT NULL AND
- (p->>'created'='true' OR p->'before'->'engine' IS DISTINCT FROM p->'after'->'engine'
- OR p->'before'->'base_url' IS DISTINCT FROM p->'after'->'base_url')) origins`).Scan(&overrides, &copyOrigins); err != nil {
-		return proof, now, err
-	}
 	proof.Stamp = tokenHash(mustJSON([]any{compact.revision, string(epoch), string(price), string(overrides), copyOrigins}))
 	exportedEpoch := make(map[string]string, len(proof.Epochs))
 	for relation, value := range proof.Epochs {

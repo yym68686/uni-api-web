@@ -173,18 +173,31 @@ func (s *Service) routeGroups(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "请先为此来源启用「保留临时配置」或「完整配置托管」。", http.StatusConflict)
 		return
 	}
+	type routeCurrentRes struct {
+		data   map[string]any
+		status int
+		err    error
+	}
+	var currentCh chan routeCurrentRes
 	if managed.Published == 0 {
-		current, status, err := s.settingsGateway(ctx, admin, http.MethodGet, routeGroupsPath, nil)
-		if err != nil {
-			routingResponseError(w, status)
+		currentCh = make(chan routeCurrentRes, 1)
+		go func() {
+			data, status, err := s.settingsGateway(ctx, admin, http.MethodGet, routeGroupsPath, nil)
+			currentCh <- routeCurrentRes{data, status, err}
+		}()
+	}
+	state, err := s.reconcileControls(ctx, original)
+	if currentCh != nil {
+		res := <-currentCh
+		if res.err != nil {
+			routingResponseError(w, res.status)
 			return
 		}
-		if current["startup_restore"] != true {
+		if res.data["startup_restore"] != true {
 			http.Error(w, "该来源尚未配置启动恢复，修改无法安全保留。", http.StatusConflict)
 			return
 		}
 	}
-	state, err := s.reconcileControls(ctx, original)
 	if err != nil {
 		writeJSON(w, 503, map[string]string{"code": "routing_unconfirmed", "message": "无法确认运行时和持久配置一致，请先核对来源状态。"})
 		return

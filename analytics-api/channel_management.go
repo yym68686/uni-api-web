@@ -330,27 +330,55 @@ func (s *Service) channelRoutes(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	raw, _, err := fetchSource(ctx, src, "/v1/api-keys", url.Values{"scope": {"internal"}})
+	var (
+		raw        map[string]any
+		keysErr    error
+		state      map[string]any
+		stateErr   error
+		allCatalog map[string]any
+		allErr     error
+	)
+	var preWG sync.WaitGroup
+	preWG.Add(3)
+	go func() {
+		defer preWG.Done()
+		raw, _, keysErr = fetchSource(ctx, src, "/v1/api-keys", url.Values{"scope": {"internal"}})
+	}()
+	go func() {
+		defer preWG.Done()
+		state, _, stateErr = subGateway(ctx, src, "GET", "/v1/channel-controls", nil)
+	}()
+	go func() {
+		defer preWG.Done()
+		allCatalog, _, allErr = fetchSource(ctx, src, "/v1/model-channels", url.Values{"endpoint": {"all"}, "stream": {"all"}})
+	}()
+	preWG.Wait()
 	var keys []struct {
 		ID       string `json:"key_id"`
 		Prefix   string `json:"prefix"`
 		Position int    `json:"position"`
 	}
-	if err != nil || decodeMap(raw["data"], &keys) != nil {
+	if keysErr != nil || decodeMap(raw["data"], &keys) != nil {
 		http.Error(w, "API key 列表读取失败", 503)
 		return
 	}
 	data := []channelRoute{}
-	state, _, stateErr := subGateway(ctx, src, "GET", "/v1/channel-controls", nil)
 	if stateErr != nil {
 		http.Error(w, "渠道配置读取失败", 503)
 		return
 	}
-	orders, orderErr := routingOrderDirectory(ctx, src, state, true)
+	var orders map[string]map[string][]string
+	var orderErr error
+	var orderWG sync.WaitGroup
+	orderWG.Add(1)
+	go func() {
+		defer orderWG.Done()
+		orders, orderErr = routingOrderDirectory(ctx, src, state, true)
+	}()
 	unavailable := []string{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	slots := make(chan struct{}, 4)
+	slots := make(chan struct{}, 8)
 	for _, key := range keys {
 		wg.Add(1)
 		go func() {
@@ -393,17 +421,18 @@ func (s *Service) channelRoutes(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	wg.Wait()
+	orderWG.Wait()
 	providers := map[string]bool{}
 	for _, route := range data {
 		providers[route.Provider] = true
 	}
 	// A source channel can currently belong to no caller key while its imported
 	// copy does. Include the unfiltered catalog when resolving copy origins.
-	if catalog, _, err := fetchSource(ctx, src, "/v1/model-channels", url.Values{"endpoint": {"all"}, "stream": {"all"}}); err == nil {
+	if allErr == nil {
 		var channels []struct {
 			Provider string `json:"provider"`
 		}
-		if decodeMap(catalog["data"], &channels) == nil {
+		if decodeMap(allCatalog["data"], &channels) == nil {
 			for _, channel := range channels {
 				providers[channel.Provider] = true
 			}

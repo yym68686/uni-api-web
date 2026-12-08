@@ -659,21 +659,22 @@ function Sub2apiImportForm({
     // overwrite model/alias changes that the user is already editing.
   }, []);
   async function refresh() {
-    await Promise.all(
-      [
-        "sub2api-imports",
-        "catalog",
-        "channel-controls",
-        "control-catalog",
-        "sub2api",
-        "sub-import-options",
-        "channel-routes",
-        "route-groups",
-        "channel-management",
-        "service-tier-members",
-        "detail-tier-target",
-      ].map((name) => client.invalidateQueries({ queryKey: [name] })),
-    );
+    for (const name of [
+      "sub2api-imports",
+      "catalog",
+      "channel-controls",
+      "control-catalog",
+      "sub2api",
+      "sub-import-options",
+      "channel-routes",
+      "route-groups",
+      "channel-management",
+      "service-tier-members",
+      "detail-tier-target",
+    ]) {
+      void client.invalidateQueries({ queryKey: [name], refetchType: "active" });
+      void client.invalidateQueries({ queryKey: [name], type: "inactive", refetchType: "none" });
+    }
   }
   async function mutate(
     action: "add" | "replace" | "delete",

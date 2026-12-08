@@ -162,17 +162,18 @@ function RemoveChannel({
           revision: item.revision,
         }),
       });
-      await Promise.all(
-        [
-          "sub2api-imports",
-          "catalog",
-          "channel-controls",
-          "control-catalog",
-          "sub-import-options",
-          "channel-sites",
-        ].map((name) => client.invalidateQueries({ queryKey: [name] })),
-      );
       onRemoved();
+      for (const name of [
+        "sub2api-imports",
+        "catalog",
+        "channel-controls",
+        "control-catalog",
+        "sub-import-options",
+        "channel-sites",
+      ]) {
+        void client.invalidateQueries({ queryKey: [name], refetchType: "active" });
+        void client.invalidateQueries({ queryKey: [name], type: "inactive", refetchType: "none" });
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "移除失败");
       void client.invalidateQueries({ queryKey: ["sub2api-imports"] });

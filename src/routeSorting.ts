@@ -260,18 +260,19 @@ export function useRouteSorting(scope: string) {
     } finally {
       locked.current = false;
       setBusy(false);
-      await Promise.all(
-        [
-          "catalog",
-          "control-catalog",
-          "channel-controls",
-          "route-groups",
-          "channel-routes",
-          "channel-management",
-          "sub2api-imports",
-          "control-persistence",
-        ].map((name) => client.invalidateQueries({ queryKey: [name] })),
-      );
+      for (const name of [
+        "catalog",
+        "control-catalog",
+        "channel-controls",
+        "route-groups",
+        "channel-routes",
+        "channel-management",
+        "sub2api-imports",
+        "control-persistence",
+      ]) {
+        void client.invalidateQueries({ queryKey: [name], refetchType: "active" });
+        void client.invalidateQueries({ queryKey: [name], type: "inactive", refetchType: "none" });
+      }
     }
   }
   function dismiss() {

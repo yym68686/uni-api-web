@@ -229,8 +229,13 @@ func (s *Service) captureControls(ctx context.Context, src controlSource, live r
 		account, base, key string
 		group              int64
 	}
-	credentials := []credential{}
-	if len(live.Channels) > 0 {
+	var credentials []credential
+	credentialsLoaded := false
+	loadCredentials := func() error {
+		if credentialsLoaded {
+			return nil
+		}
+		credentialsLoaded = true
 		rows, e := s.control.db.QueryContext(ctx, `SELECT a.id,a.base,t.group_id,t.encrypted_routing_key FROM console_sub_accounts a JOIN console_sub_targets t ON t.account_id=a.id WHERE t.encrypted_routing_key<>''`)
 		if e != nil {
 			return e
@@ -251,9 +256,7 @@ func (s *Service) captureControls(ctx context.Context, src controlSource, live r
 		}
 		e = rows.Err()
 		rows.Close()
-		if e != nil {
-			return e
-		}
+		return e
 	}
 	definitions := map[string]json.RawMessage{}
 	snapshot := retainedSnapshot{Version: 1, Rules: append([]retainedRule{}, live.Rules...), Channels: []retainedChannel{}}
@@ -327,6 +330,9 @@ func (s *Service) captureControls(ctx context.Context, src controlSource, live r
 		}
 		if !ok || saved.KeyID != p.KeyID {
 			ok = false
+			if err := loadCredentials(); err != nil {
+				return err
+			}
 			for _, c := range credentials {
 				if matchesSubProvider(p.Provider, c.account, c.group, p.KeyID) && providerProtocol(p.Provider) == "" {
 					saved = retainedChannel{Provider: p.Provider, KeyID: p.KeyID, Base: c.base + "/v1/responses", Key: c.key}
@@ -666,6 +672,17 @@ func (s *Service) controlPersistence(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"enabled": enabled, "status": status, "message": message, "rules": rules, "channels": channels, "saved_at": stamp(saved), "restored_at": stamp(restored), "checked_at": stamp(checked), "saved_instance_id": instance, "saved_revision": revision, "snapshot_id": snapshotID})
 }
 func (s *Service) saveLiveControls(ctx context.Context, src controlSource, raw map[string]any) error {
+	return s.saveLiveControlsWithSnapshot(ctx, src, raw, nil)
+}
+
+// saveLiveControlsSnapshot persists a just-restored snapshot directly when the
+// gateway's live digests prove exact equivalence, avoiding a redundant full
+// /v1/channel-settings/export round trip on every route/import/sort save.
+func (s *Service) saveLiveControlsSnapshot(ctx context.Context, src controlSource, raw map[string]any, applied retainedSnapshot) error {
+	return s.saveLiveControlsWithSnapshot(ctx, src, raw, &applied)
+}
+
+func (s *Service) saveLiveControlsWithSnapshot(ctx context.Context, src controlSource, raw map[string]any, applied *retainedSnapshot) error {
 	managed, err := s.control.managedState(ctx, s.control.db, src.ID, false)
 	if err != nil || managed.Published != 0 {
 		return err
@@ -677,6 +694,28 @@ func (s *Service) saveLiveControls(ctx context.Context, src controlSource, raw m
 	live, e := decodeRetained(raw)
 	if e != nil {
 		return e
+	}
+	if applied != nil && s.control.checkControlInstance(ctx, src, live.Instance) == nil &&
+		(r.Encrypted == "" || r.Target != controlTarget(src) || r.Instance == live.Instance) &&
+		controlEquivalent(live, *applied) {
+		complete := true
+		for _, ch := range applied.Channels {
+			if ch.Key == "" {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			encoded, err := json.Marshal(*applied)
+			if err == nil {
+				enc, err := s.control.encrypt(string(encoded))
+				if err != nil {
+					return err
+				}
+				_, err = s.control.db.ExecContext(ctx, `UPDATE console_control_snapshots SET encrypted_snapshot=$2,target_hash=$3,instance_id=$4,revision=$5,restoring_instance='',restore_revision='',status='saved',message='',saved_at=now(),checked_at=now(),rule_count=$6,channel_count=$7 WHERE source_id=$1 AND enabled`, src.ID, enc, controlTarget(src), live.Instance, live.Revision, len(applied.Rules), len(applied.Channels))
+				return err
+			}
+		}
 	}
 	return s.captureControls(ctx, src, live, r)
 }

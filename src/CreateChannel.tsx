@@ -179,7 +179,7 @@ export function CreateChannel({
     queryFn: ({ signal }) =>
       controlRequest<Schema>(`${path}/schema`, { signal }),
     enabled: open && !!source,
-    staleTime: 0,
+    staleTime: 300_000,
     retry: false,
   });
   const grouped = !!schema.data?.route_groups;

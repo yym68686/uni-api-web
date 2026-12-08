@@ -362,12 +362,12 @@ func (s *Service) configuredImport(w http.ResponseWriter, r *http.Request) {
 	if editingNative {
 		suppressed = in.Provider
 	}
-	applied, code, err := s.applyImportSnapshot(ctx, src, snapshot, in.Revision, retainedChannel{Provider: provider, KeyID: key, Base: base, Key: secret, Models: public, Definition: raw}, in.Position, in.Positions, suppressed)
+	applied, restoredSnapshot, code, err := s.applyImportSnapshotReturning(ctx, src, snapshot, in.Revision, retainedChannel{Provider: provider, KeyID: key, Base: base, Key: secret, Models: public, Definition: raw}, in.Position, in.Positions, suppressed)
 	if err != nil {
 		http.Error(w, err.Error(), code)
 		return
 	}
-	if err = s.saveLiveControls(ctx, src, applied); err != nil {
+	if err = s.saveLiveControlsSnapshot(ctx, src, applied, restoredSnapshot); err != nil {
 		retentionFailure(w, err)
 		return
 	}

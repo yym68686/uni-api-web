@@ -354,7 +354,12 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 			_, _ = s.control.db.ExecContext(ctx, `DELETE FROM console_channel_management_snapshots WHERE source_id=$1`, src.ID)
 		}
 	}
-	if err = s.saveLiveControls(ctx, src, applied); err != nil {
+	if changed {
+		err = s.saveLiveControlsSnapshot(ctx, src, applied, snapshot)
+	} else {
+		err = s.saveLiveControls(ctx, src, applied)
+	}
+	if err != nil {
 		retentionFailure(w, err)
 		return
 	}

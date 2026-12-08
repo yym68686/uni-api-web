@@ -653,8 +653,8 @@ func (s *Service) subManageChannel(w http.ResponseWriter, r *http.Request) {
 		mutation["position"] = in.Position
 	}
 	var applied map[string]any
+	var snapshot retainedSnapshot
 	if in.Action == "replace" {
-		var snapshot retainedSnapshot
 		if stateMap["automatic_engine"] != true {
 			http.Error(w, "来源尚不支持按地址自动识别引擎，请更新 uni-api", 400)
 			return
@@ -709,7 +709,14 @@ func (s *Service) subManageChannel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, e.Error(), status)
 		return
 	}
-	if err := s.saveLiveControls(r.Context(), src, applied); err != nil {
+	var saveErr error
+	if in.Action == "replace" {
+		saveErr = s.saveLiveControlsSnapshot(r.Context(), src, applied, snapshot)
+	} else {
+		saveErr = s.saveLiveControls(r.Context(), src, applied)
+	}
+	if saveErr != nil {
+		err := saveErr
 		retentionFailure(w, err)
 		return
 	}

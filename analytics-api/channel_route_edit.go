@@ -182,14 +182,23 @@ func (s *Service) editChannelRoutes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 409)
 		return
 	}
+	type catalogReadResult struct {
+		raw map[string]any
+		err error
+	}
+	catalogCh := make(chan catalogReadResult, 1)
+	go func() {
+		raw, _, err := fetchInternalModelChannels(ctx, src, key)
+		catalogCh <- catalogReadResult{raw, err}
+	}()
 	snapshot, code, err := s.readImportSnapshot(ctx, src, state, in.Revision, true)
 	if err != nil {
 		http.Error(w, err.Error(), code)
 		return
 	}
-	raw, _, err := fetchInternalModelChannels(ctx, src, key)
+	catRes := <-catalogCh
 	var catalog []routeMove
-	if err != nil || decodeMap(raw["data"], &catalog) != nil {
+	if catRes.err != nil || decodeMap(catRes.raw["data"], &catalog) != nil {
 		http.Error(w, "路由读取失败", 503)
 		return
 	}
@@ -217,7 +226,7 @@ func (s *Service) editChannelRoutes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), code)
 		return
 	}
-	if err = s.saveLiveControls(ctx, src, applied); err != nil {
+	if err = s.saveLiveControlsSnapshot(ctx, src, applied, snapshot); err != nil {
 		retentionFailure(w, err)
 		return
 	}

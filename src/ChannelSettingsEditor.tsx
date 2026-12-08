@@ -734,25 +734,27 @@ export function Editor({
     setTierScope("");
     setCopyToKey("");
     setBatch([]);
-    await Promise.all([
-      audit.refetch(),
-      ...[
-        "catalog",
-        "control-catalog",
-        "channel-controls",
-        "channel-sites",
-        "sub2api-imports",
-        "metrics",
-        "channel-info",
-        "channel-management",
-        "channel-routes",
-        "settings-channel-catalog",
-        "channel-model-catalog",
-        "service-tier-routing",
-        "service-tier-members",
-        "service-tier-table",
-      ].map((name) => client.invalidateQueries({ queryKey: [name] })),
-    ]);
+    if (tab === "变更记录") void audit.refetch();
+    else void client.invalidateQueries({ queryKey: ["channel-settings-audit", row.source_id], refetchType: "none" });
+    for (const name of [
+      "catalog",
+      "control-catalog",
+      "channel-controls",
+      "channel-sites",
+      "sub2api-imports",
+      "metrics",
+      "channel-info",
+      "channel-management",
+      "channel-routes",
+      "settings-channel-catalog",
+      "channel-model-catalog",
+      "service-tier-routing",
+      "service-tier-members",
+      "service-tier-table",
+    ]) {
+      void client.invalidateQueries({ queryKey: [name], refetchType: "active" });
+      void client.invalidateQueries({ queryKey: [name], type: "inactive", refetchType: "none" });
+    }
   }
   function readDraft() {
     if (tab === "高级配置") {

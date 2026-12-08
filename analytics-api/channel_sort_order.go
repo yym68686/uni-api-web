@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -220,27 +221,42 @@ func (s *Service) sortTargetCatalog(ctx context.Context, src controlSource, stat
 			legacy = true
 		}
 	}
+	var (
+		internal, serving []batchCatalogRow
+		internalErr, servingErr error
+	)
+	if legacy && len(bound) > 0 {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			internal, internalErr = s.sortCatalog(ctx, src, state, key)
+		}()
+		go func() {
+			defer wg.Done()
+			serving, servingErr = s.liveSortCatalog(ctx, src, key)
+		}()
+		wg.Wait()
+	} else if legacy {
+		internal, internalErr = s.sortCatalog(ctx, src, state, key)
+	} else if len(bound) > 0 {
+		serving, servingErr = s.liveSortCatalog(ctx, src, key)
+	}
+	if internalErr != nil {
+		return nil, internalErr
+	}
+	if servingErr != nil {
+		return nil, servingErr
+	}
 	rows := []batchCatalogRow{}
-	if legacy {
-		internal, err := s.sortCatalog(ctx, src, state, key)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range internal {
-			if !bound[row.Model] {
-				rows = append(rows, row)
-			}
+	for _, row := range internal {
+		if !bound[row.Model] {
+			rows = append(rows, row)
 		}
 	}
-	if len(bound) > 0 {
-		serving, err := s.liveSortCatalog(ctx, src, key)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range serving {
-			if bound[row.Model] {
-				rows = append(rows, row)
-			}
+	for _, row := range serving {
+		if bound[row.Model] {
+			rows = append(rows, row)
 		}
 	}
 	return rows, nil
@@ -373,17 +389,47 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 		for _, selection := range in.Models {
 			models = append(models, selection.Model)
 		}
+		type keyEntry struct {
+			ID       string
+			Position int
+		}
+		selectedKeys := make([]keyEntry, 0, len(keys))
 		for _, k := range keys {
 			if key != "" && k.ID != key {
 				continue
 			}
 			matched = true
-			rows, err := s.sortTargetCatalog(ctx, src, state, k.ID, assigned, models)
-			if err != nil {
-				http.Error(w, err.Error(), 503)
+			selectedKeys = append(selectedKeys, keyEntry{ID: k.ID, Position: k.Position})
+		}
+		keyRows := make([][]batchCatalogRow, len(selectedKeys))
+		keyErrs := make([]error, len(selectedKeys))
+		if len(selectedKeys) == 1 {
+			keyRows[0], keyErrs[0] = s.sortTargetCatalog(ctx, src, state, selectedKeys[0].ID, assigned, models)
+		} else if len(selectedKeys) > 1 {
+			var wg sync.WaitGroup
+			slots := make(chan struct{}, 6)
+			for i, k := range selectedKeys {
+				wg.Add(1)
+				go func(i int, id string) {
+					defer wg.Done()
+					select {
+					case slots <- struct{}{}:
+					case <-ctx.Done():
+						keyErrs[i] = ctx.Err()
+						return
+					}
+					defer func() { <-slots }()
+					keyRows[i], keyErrs[i] = s.sortTargetCatalog(ctx, src, state, id, assigned, models)
+				}(i, k.ID)
+			}
+			wg.Wait()
+		}
+		for i, k := range selectedKeys {
+			if keyErrs[i] != nil {
+				http.Error(w, keyErrs[i].Error(), 503)
 				return
 			}
-			changes, err := channelSortOrders(rows, in.Models, k.ID, k.Position)
+			changes, err := channelSortOrders(keyRows[i], in.Models, k.ID, k.Position)
 			if err != nil {
 				http.Error(w, err.Error(), 400)
 				return
@@ -466,21 +512,55 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 409)
 		return
 	}
+	uniqueKeys := make([]string, 0, len(models))
+	seenKeys := make(map[string]bool, len(models))
 	for _, change := range receipt.Changes {
 		if _, grouped := assigned[change.Key][change.Model]; grouped {
 			http.Error(w, "模型已使用独立分组，请在该分组内调整顺序", 409)
 			return
 		}
-		rows, ok := catalogs[change.Key]
-		if !ok {
-			rows, err = s.sortTargetCatalog(ctx, src, state, change.Key, targets, models[change.Key])
-			if err != nil {
-				http.Error(w, err.Error(), 503)
+		if !seenKeys[change.Key] {
+			seenKeys[change.Key] = true
+			uniqueKeys = append(uniqueKeys, change.Key)
+		}
+	}
+	if len(uniqueKeys) == 1 {
+		rows, err := s.sortTargetCatalog(ctx, src, state, uniqueKeys[0], targets, models[uniqueKeys[0]])
+		if err != nil {
+			http.Error(w, err.Error(), 503)
+			return
+		}
+		catalogs[uniqueKeys[0]] = rows
+	} else if len(uniqueKeys) > 1 {
+		keyRows := make([][]batchCatalogRow, len(uniqueKeys))
+		keyErrs := make([]error, len(uniqueKeys))
+		var wg sync.WaitGroup
+		slots := make(chan struct{}, 6)
+		for i, k := range uniqueKeys {
+			wg.Add(1)
+			go func(i int, k string) {
+				defer wg.Done()
+				select {
+				case slots <- struct{}{}:
+				case <-ctx.Done():
+					keyErrs[i] = ctx.Err()
+					return
+				}
+				defer func() { <-slots }()
+				keyRows[i], keyErrs[i] = s.sortTargetCatalog(ctx, src, state, k, targets, models[k])
+			}(i, k)
+		}
+		wg.Wait()
+		for i, k := range uniqueKeys {
+			if keyErrs[i] != nil {
+				http.Error(w, keyErrs[i].Error(), 503)
 				return
 			}
-			catalogs[change.Key] = rows
+			catalogs[k] = keyRows[i]
 		}
-		if !verifySortCatalog(rows, change, in.Action == "undo") {
+	}
+	for _, change := range receipt.Changes {
+		if !verifySortCatalog(catalogs[change.Key], change, in.Action == "undo") {
 			http.Error(w, "渠道成员、模型映射或实际顺序已变化，未执行覆盖；请重新预览", 409)
 			return
 		}
@@ -501,7 +581,7 @@ func (s *Service) channelSortOrder(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), code)
 		return
 	}
-	if err = s.saveLiveControls(ctx, src, applied); err != nil {
+	if err = s.saveLiveControlsSnapshot(ctx, src, applied, snapshot); err != nil {
 		retentionFailure(w, err)
 		return
 	}

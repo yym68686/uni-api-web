@@ -431,11 +431,11 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	provider := subProviderName(in.AccountID, in.GroupID, key)
-	applied, status, err := s.subImportCompactionChannel(ctx, src, state, in, key, provider, account.base, upstreamKey)
+	applied, restoredSnapshot, status, err := s.subImportCompactionChannelSnapshot(ctx, src, state, in, key, provider, account.base, upstreamKey)
 	if applied != nil {
 		// The restore may have succeeded even if its tier readback failed.
 		// Persist the live import and tell the user to check it, not to retry.
-		if e := s.saveLiveControls(ctx, src, applied); e != nil {
+		if e := s.saveLiveControlsSnapshot(ctx, src, applied, restoredSnapshot); e != nil {
 			retentionFailure(w, e)
 			return
 		}
@@ -552,23 +552,28 @@ func int64Param(v string) int64 { n, _ := strconv.ParseInt(v, 10, 64); return n 
 // policy and priority together. The caller holds the source lock; both
 // export and final apply must match the same revision.
 func (s *Service) subImportCompactionChannel(ctx context.Context, src controlSource, state map[string]any, in subImportInput, key, provider, base, upstreamKey string) (map[string]any, int, error) {
+	applied, _, status, err := s.subImportCompactionChannelSnapshot(ctx, src, state, in, key, provider, base, upstreamKey)
+	return applied, status, err
+}
+
+func (s *Service) subImportCompactionChannelSnapshot(ctx context.Context, src controlSource, state map[string]any, in subImportInput, key, provider, base, upstreamKey string) (map[string]any, retainedSnapshot, int, error) {
 	if state["automatic_engine"] != true {
-		return nil, 400, errors.New("来源尚不支持按地址自动识别引擎，请更新 uni-api")
+		return nil, retainedSnapshot{}, 400, errors.New("来源尚不支持按地址自动识别引擎，请更新 uni-api")
 	}
 	if in.CompactionUltrafastOnly && state[compactionUltrafastOnly] != true {
-		return nil, http.StatusConflict, errors.New("来源尚不支持仅 Ultrafast 压缩，请更新 uni-api")
+		return nil, retainedSnapshot{}, http.StatusConflict, errors.New("来源尚不支持仅 Ultrafast 压缩，请更新 uni-api")
 	}
 	public, err := importPublicModels(in.Models, in.ModelMappings)
 	if err != nil {
-		return nil, 400, err
+		return nil, retainedSnapshot{}, 400, err
 	}
 	snapshot, code, err := s.readImportSnapshot(ctx, src, state, in.Revision, true)
 	if err != nil {
-		return nil, code, err
+		return nil, retainedSnapshot{}, code, err
 	}
 	for _, p := range snapshot.Channels {
 		if p.Provider == provider {
-			return nil, 409, errors.New("渠道已存在，请使用编辑")
+			return nil, retainedSnapshot{}, 409, errors.New("渠道已存在，请使用编辑")
 		}
 	}
 	excluded := []string{}
@@ -577,11 +582,11 @@ func (s *Service) subImportCompactionChannel(ctx context.Context, src controlSou
 	}
 	protocols, err := s.importProtocols(ctx, in.AccountID, in.GroupID, importUpstreamModels(in.Models, in.ModelMappings), in.Protocols)
 	if err != nil {
-		return nil, 400, err
+		return nil, retainedSnapshot{}, 400, err
 	}
 	parts, err := partitionChannelModels(publicChannelModels(in.Models, in.ModelMappings), protocols)
 	if err != nil {
-		return nil, 400, err
+		return nil, retainedSnapshot{}, 400, err
 	}
 	document := map[string]any{"provider": provider, "base_url": base, "api": []string{upstreamKey}, "exclude_request_types": excluded}
 	preferences := map[string]any{}
@@ -603,19 +608,19 @@ func (s *Service) subImportCompactionChannel(ctx context.Context, src controlSou
 		}
 		channel, err := protocolChannel(retainedChannel{KeyID: key, Key: upstreamKey, Models: public}, document, name, part)
 		if err != nil {
-			return nil, 400, err
+			return nil, retainedSnapshot{}, 400, err
 		}
 		for _, existing := range snapshot.Channels {
 			if existing.Provider == name {
-				return nil, 409, errors.New("渠道已存在，请使用编辑")
+				return nil, retainedSnapshot{}, 409, errors.New("渠道已存在，请使用编辑")
 			}
 		}
 		snapshot, code, err = s.prepareImportSnapshot(ctx, src, snapshot, channel, in.Position, protocolPositions(channel.Models, in.Positions))
 		if err != nil {
-			return nil, code, err
+			return nil, retainedSnapshot{}, code, err
 		}
 		if err = publishManagedImports(&snapshot, channel.KeyID, channel.Models); err != nil {
-			return nil, 409, err
+			return nil, retainedSnapshot{}, 409, err
 		}
 		if part.Protocol == "responses" {
 			tierProvider = name
@@ -628,7 +633,7 @@ func (s *Service) subImportCompactionChannel(ctx context.Context, src controlSou
 			if in.ServiceTierEnabled["fast"] || in.ServiceTierEnabled["ultrafast"] {
 				plan, err := s.planServiceTierImport(ctx, src, name, channel.Base, upstreamKey, part.Models)
 				if err != nil {
-					return nil, 409, errors.New("档位检测证据无法确认，请刷新后重试")
+					return nil, retainedSnapshot{}, 409, errors.New("档位检测证据无法确认，请刷新后重试")
 				}
 				for path, value := range importTierSettings(plan, in) {
 					set[path] = value
@@ -642,7 +647,7 @@ func (s *Service) subImportCompactionChannel(ctx context.Context, src controlSou
 			if in.ServiceTierSiteChoices["fast"] || in.ServiceTierSiteChoices["ultrafast"] {
 				shared, err := s.planGroupTierImport(ctx, src, name, channel.Base, upstreamKey, part.Models, in)
 				if err != nil {
-					return nil, 409, errors.New("站点档位检测结果无法确认，请刷新后重试")
+					return nil, retainedSnapshot{}, 409, errors.New("站点档位检测结果无法确认，请刷新后重试")
 				}
 				for path, value := range shared.set {
 					set[path] = value
@@ -662,12 +667,12 @@ func (s *Service) subImportCompactionChannel(ctx context.Context, src controlSou
 	}
 	for tier, enabled := range in.ServiceTierEnabled {
 		if enabled && !appliedTiers[tier] {
-			return nil, 409, errors.New("所选档位的验证已失效，请刷新后重试")
+			return nil, retainedSnapshot{}, 409, errors.New("所选档位的验证已失效，请刷新后重试")
 		}
 	}
 	for tier, enabled := range in.ServiceTierSiteChoices {
 		if enabled && !appliedTiers[tier] {
-			return nil, 409, errors.New("所选档位的站点检测结果已失效，请刷新后重试")
+			return nil, retainedSnapshot{}, 409, errors.New("所选档位的站点检测结果已失效，请刷新后重试")
 		}
 	}
 	admin := src
@@ -676,7 +681,7 @@ func (s *Service) subImportCompactionChannel(ctx context.Context, src controlSou
 	}
 	applied, code, err := subGateway(ctx, admin, "POST", "/v1/channel-controls/restore", map[string]any{"revision": in.Revision, "snapshot": snapshot})
 	if err != nil {
-		return nil, code, err
+		return nil, retainedSnapshot{}, code, err
 	}
 	if appliedTiers["fast"] || appliedTiers["ultrafast"] {
 		// Verify after the gateway activates the restored configuration (and
@@ -685,10 +690,10 @@ func (s *Service) subImportCompactionChannel(ctx context.Context, src controlSou
 		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		if err := verifyImportedTiers(readCtx, src, tierProvider, in); err != nil {
-			return applied, http.StatusBadGateway, err
+			return applied, snapshot, http.StatusBadGateway, err
 		}
 	}
-	return applied, code, nil
+	return applied, snapshot, code, nil
 }
 
 func (s *Service) importSnapshot(ctx context.Context, src controlSource, state map[string]any, revision string) (retainedSnapshot, int, error) {
@@ -774,6 +779,11 @@ func (s *Service) readImportSnapshot(ctx context.Context, src controlSource, sta
 }
 
 func (s *Service) applyImportSnapshot(ctx context.Context, src controlSource, snapshot retainedSnapshot, revision string, channel retainedChannel, position int, positions map[string]int, suppress ...string) (map[string]any, int, error) {
+	applied, _, code, err := s.applyImportSnapshotReturning(ctx, src, snapshot, revision, channel, position, positions, suppress...)
+	return applied, code, err
+}
+
+func (s *Service) applyImportSnapshotReturning(ctx context.Context, src controlSource, snapshot retainedSnapshot, revision string, channel retainedChannel, position int, positions map[string]int, suppress ...string) (map[string]any, retainedSnapshot, int, error) {
 	added := slices.Clone(channel.Models)
 	for _, prior := range snapshot.Channels {
 		if prior.Provider == channel.Provider && prior.KeyID == channel.KeyID {
@@ -783,16 +793,17 @@ func (s *Service) applyImportSnapshot(ctx context.Context, src controlSource, sn
 	}
 	next, code, err := s.prepareImportSnapshot(ctx, src, snapshot, channel, position, positions, suppress...)
 	if err != nil {
-		return nil, code, err
+		return nil, retainedSnapshot{}, code, err
 	}
 	if err = publishManagedImports(&next, channel.KeyID, added); err != nil {
-		return nil, 409, err
+		return nil, retainedSnapshot{}, 409, err
 	}
 	admin := src
 	if src.ConfigKey != "" {
 		admin.Key = src.ConfigKey
 	}
-	return subGateway(ctx, admin, "POST", "/v1/channel-controls/restore", map[string]any{"revision": revision, "snapshot": next})
+	applied, code, err := subGateway(ctx, admin, "POST", "/v1/channel-controls/restore", map[string]any{"revision": revision, "snapshot": next})
+	return applied, next, code, err
 }
 
 func (s *Service) prepareImportSnapshot(ctx context.Context, src controlSource, snapshot retainedSnapshot, channel retainedChannel, position int, positions map[string]int, suppress ...string) (retainedSnapshot, int, error) {

@@ -294,6 +294,47 @@ function validateManagementPage(response: unknown, known?: typeof managementMeta
   return page;
 }
 
+export function managementPageQueryKey(
+  owner: string,
+  filters: SubFilters,
+  cursor = "",
+  includePrices = false,
+  overview = false,
+) {
+  return ["management-query", owner, filters, cursor, ...(includePrices ? ["prices"] : overview ? ["overview"] : [])] as const;
+}
+
+export function prefetchManagementPage(
+  client: ReturnType<typeof useQueryClient>,
+  owner: string,
+  filters: SubFilters,
+  cursor: string,
+  includePrices = false,
+  overview = false,
+) {
+  if (!owner || !cursor) return;
+  const queryKey = managementPageQueryKey(owner, filters, cursor, includePrices, overview);
+  const existing = client.getQueryState<ManagementPage>(queryKey);
+  if (
+    existing?.data &&
+    !existing.isInvalidated &&
+    managementPageGeneration.get(existing.data) === currentControlWriteGeneration() &&
+    Date.now() - existing.dataUpdatedAt < 60_000
+  ) {
+    return;
+  }
+  void client.prefetchQuery({
+    queryKey,
+    queryFn: async ({ signal }) => {
+      const generation = currentControlWriteGeneration();
+      const page = await readManagementPage(filters, cursor, signal, owner, "page_change", includePrices, overview);
+      managementPageGeneration.set(page, generation);
+      return page;
+    },
+    staleTime: 60_000,
+  });
+}
+
 // The same owner, filters, page and projection can reuse a recent validation.
 // Stale pages stay visible during validation, but cannot authorize actions.
 export function useManagementPage(
@@ -316,7 +357,7 @@ export function useManagementPage(
     return () =>
       window.removeEventListener("uni-console-control-write", refresh);
   }, [client, owner]);
-  const queryKey = ["management-query", owner, filters, cursor, ...(includePrices ? ["prices"] : overview ? ["overview"] : [])];
+  const queryKey = managementPageQueryKey(owner, filters, cursor, includePrices, overview);
   const scope = JSON.stringify(queryKey);
   const query = useQuery({
     queryKey,

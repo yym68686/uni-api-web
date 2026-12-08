@@ -39,7 +39,20 @@ func validateSourceURL(raw string) (string, error) {
 }
 
 var proxyPaths = map[string]bool{"/v1/api-keys": true, "/v1/model-channels": true, "/v1/channel-metrics": true, "/v1/channel-balances": true}
-var sourceHTTP = &http.Client{Timeout: 18 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+func newSourceHTTP() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = 128
+	transport.MaxIdleConnsPerHost = 32
+	transport.IdleConnTimeout = 90 * time.Second
+	transport.ForceAttemptHTTP2 = true
+	return &http.Client{
+		Transport:     transport,
+		Timeout:       18 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+var sourceHTTP = newSourceHTTP()
 
 func fetchSource(ctx context.Context, src controlSource, path string, q url.Values) (map[string]any, int, error) {
 	if !proxyPaths[path] {

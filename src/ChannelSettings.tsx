@@ -5,7 +5,8 @@ import { Settings2, X } from "./icons";
 import type { Channel, ModelPrice } from "./types";
 import type { ManagedChannel } from "./channelManagement";
 import type { ConfiguredChannelAddDraft, SubmitChannelAdd } from "./channelAdd";
-const Editor = lazy(() => import("./ChannelSettingsEditor").then(m=>({default:m.Editor})));
+const loadEditor = () => import("./ChannelSettingsEditor").then(m=>({default:m.Editor}));
+const Editor = lazy(loadEditor);
 
 export type SettingsChannel = Pick<Channel, "provider" | "provider_name" | "source_id" | "source_name" | "model">;
 export const GLOBAL_SETTINGS_SCOPE = "__uni_console_global_preferences__";
@@ -20,7 +21,7 @@ type ChannelConfigurationProps = {
 export function ChannelSettings({ triggerLabel, ...props }: ChannelConfigurationProps & { triggerLabel?: string }) {
   const [open, setOpen] = useState(false);
   return <ChannelConfigurationDialog {...props} open={open} onOpenChange={setOpen} trigger={
-    <button className="button channel-settings-trigger">
+    <button className="button channel-settings-trigger" onMouseEnter={() => void loadEditor()} onFocus={() => void loadEditor()}>
       <Settings2 size={16} />
       {triggerLabel || (props.row.provider === GLOBAL_SETTINGS_SCOPE ? "全局设置" : "渠道设置")}
     </button>
