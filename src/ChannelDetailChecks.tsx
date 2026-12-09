@@ -1,5 +1,5 @@
 import { FingerprintPanel } from "./ModelFingerprints";
-import { isCapabilityCheckModel, capabilityCheckScope } from "./sub2apiModels";
+import { isCapabilityCheckModel, capabilityCheckScope, isToolUseCheckModel, toolUseCheckScope } from "./sub2apiModels";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Play, RefreshCw } from "./icons";
@@ -127,7 +127,8 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
   }
   const applicable = (kind: Kind) =>
     isServiceTier(kind) ? !!tierTarget :
-      (kind !== "compaction" && kind !== "tool-use") || isCapabilityCheckModel(row.model);
+      kind === "compaction" ? isCapabilityCheckModel(row.model) :
+      kind === "tool-use" ? isToolUseCheckModel(row.model) : true;
   const tierLoading = mayProbeTier && (target.isPending || query.isPending);
   const tierBlocked = tierReadFailed || query.isError || tierLoading;
   async function run(kind: Kind) {
@@ -275,7 +276,7 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
               <button
                 className="button small"
                 aria-label={label}
-                title={newQuality ? astraQualityModel : applicable(kind) || isServiceTier(kind) ? description : capabilityCheckScope}
+                title={newQuality ? astraQualityModel : applicable(kind) || isServiceTier(kind) ? description : kind === "tool-use" ? toolUseCheckScope : capabilityCheckScope}
                 aria-busy={busy}
                 disabled={!applicable(kind) || busy || !row.source_id || isServiceTier(kind) && tierBlocked || newQuality && (!astra || astra.error || astra.loading)}
                 onClick={() => void run(kind)}

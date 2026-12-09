@@ -100,12 +100,12 @@ func (s *Service) queueConfiguredChecks(w http.ResponseWriter, r *http.Request) 
 		}
 		for _, m := range t.Models {
 			tierCount++
-			if (in.Kind == "tool-use" || in.Kind == "compaction") && !subCapabilityModel(m) {
-				http.Error(w, "仅检测 gpt 或 codex 开头的模型", http.StatusBadRequest)
-				return
-			}
 			if strings.TrimSpace(m) == "" || len(m) > 256 {
 				http.Error(w, "无效模型", 400)
+				return
+			}
+			if (in.Kind == "tool-use" && !subToolUseSupportedModel(m)) || (in.Kind == "compaction" && !subCapabilityModel(m)) {
+				http.Error(w, "该模型不适用于所选检测项目", http.StatusBadRequest)
 				return
 			}
 		}
@@ -186,11 +186,11 @@ func (s *Service) queueConfiguredChecks(w http.ResponseWriter, r *http.Request) 
 		for _, m := range models {
 			full := in.Kind == "check" && in.Full
 			e := queue(kind, m, t.Scope, full)
-			if e == nil && full && subCapabilityModel(m) {
+			if e == nil && full && subToolUseSupportedModel(m) {
 				e = queue("tool-use", m, "", false)
-				if e == nil {
-					e = queue("compaction", m, "", false)
-				}
+			}
+			if e == nil && full && subCapabilityModel(m) {
+				e = queue("compaction", m, "", false)
 			}
 			if e == nil && full && slices.Contains(t.TierModels, m) {
 				e = queue("fast", m, t.Scope, false)
@@ -313,8 +313,8 @@ func (s *Service) finishConfiguredCheck(parent context.Context, c configuredChec
 
 func (s *Service) runConfiguredCheck(ctx context.Context, c *configuredCheck, target, run string, qualityOnly bool, result *any) error {
 	// Also fence already-queued jobs from an older release before any HTTP call.
-	if c.Kind == "tool-use" && c.Model != "" && !subCapabilityModel(c.Model) {
-		*result = subCapabilityResult{Model: c.Model, Status: "not_applicable", CheckedAt: time.Now().Unix(), Message: "仅检测 gpt 或 codex 开头的模型", Attempts: []subProbe{}}
+	if c.Kind == "tool-use" && c.Model != "" && !subToolUseSupportedModel(c.Model) {
+		*result = subCapabilityResult{Model: c.Model, Status: "not_applicable", CheckedAt: time.Now().Unix(), Message: "该模型不适用于 Tool use 检测", Attempts: []subProbe{}}
 		return nil
 	}
 	ctx = withProbeCurl(ctx, s.control, probeCurlScope{Source: c.Source})
@@ -486,7 +486,7 @@ func (s *Service) runConfiguredCheck(ctx context.Context, c *configuredCheck, ta
 		return nil
 	}
 	if c.Model != "" {
-		if !subCapabilityModel(c.Model) || !availableModels[c.Model] && !slices.Contains(candidates, c.Model) {
+		if !subToolUseSupportedModel(c.Model) || !availableModels[c.Model] && !slices.Contains(candidates, c.Model) {
 			return errors.New("该模型当前无法执行压缩检测")
 		}
 		candidates = []string{c.Model}
@@ -521,7 +521,7 @@ func (s *Service) runConfiguredCheck(ctx context.Context, c *configuredCheck, ta
 func (s *Service) expandConfiguredToolChecks(ctx context.Context, c *configuredCheck, target, run string, available map[string]bool, result *any) error {
 	models := []subToolUseModel{}
 	for model := range available {
-		if !subCapabilityModel(model) {
+		if !subToolUseSupportedModel(model) {
 			continue
 		}
 		models = append(models, subToolUseModel{Model: model, State: "queued"})

@@ -5,7 +5,7 @@ import { useSiteCheckProgress, type SiteCheckSubmission } from "./siteCheckProgr
 import { useVisibleFingerprints } from "./visibleFingerprints";
 import { fingerprintTargets, fingerprintLabels, fingerprintBusy, useModelFingerprints, FINGERPRINT_BATCH_LIMIT, FingerprintCell, FingerprintColumnHeader, FingerprintPanel, fingerprintNote } from "./ModelFingerprints";
 import { fingerprintKey, sharedFingerprintIndex } from "./fingerprintResults";
-import { isCapabilityCheckModel, capabilityCheckScope } from "./sub2apiModels";
+import { isCapabilityCheckModel, capabilityCheckScope, isToolUseCheckModel } from "./sub2apiModels";
 import { CopyProbeCurl } from "./CopyProbeCurl";
 import { TableLoading, DetailLoading } from "./PageLoading";
 import { LoadingIndicator } from "./LoadingIndicator";
@@ -498,6 +498,7 @@ function CheckDetails({
   const qualityResult = groupQualityResult(target);
   const toolResult = modelToolUse(target,check.model);
   const capabilitiesApplicable = isCapabilityCheckModel(check.model);
+  const toolUseApplicable = isToolUseCheckModel(check.model);
   const compactionResult = capabilitiesApplicable && (!target.compaction?.model || isCapabilityCheckModel(target.compaction.model)) ? target.compaction : undefined;
   const curlTargets = [
     ...(account.id ? [{ account_id: account.id, group_id: target.group_id }] : []),
@@ -561,7 +562,7 @@ function CheckDetails({
             </thead>
             <tbody>
               {check.source_name && <DetailRow label="检测来源">{check.source_name}</DetailRow>}
-              <DetailRow label="Tool use"><ToolUseStatus target={target} model={check.model} />{capabilitiesApplicable && !toolResult?.attempts.length && copyProbe("tool-use", undefined, "Tool use 检测")}</DetailRow>
+              <DetailRow label="Tool use"><ToolUseStatus target={target} model={check.model} />{toolUseApplicable && !toolResult?.attempts.length && copyProbe("tool-use", undefined, "Tool use 检测")}</DetailRow>
               {toolResult?.model && <DetailRow label="工具检测模型">{toolResult.model}</DetailRow>}
               {toolResult?.message && <DetailRow label="工具检测诊断">{toolResult.message}</DetailRow>}
               {toolResult?.attempts.map((attempt, i) => <DetailRow key={attempt.id || i} label="工具检测请求">
@@ -1296,7 +1297,8 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
   };
   const canCheck = (account: SubAccount, target: SubTarget, kind: CheckKind, configured?: ManagedChannel) => {
     if (!usablePage) return false;
-    if ((kind === "compaction" || kind === "tool-use") && model && !isCapabilityCheckModel(model)) return false;
+    if (kind === "compaction" && model && !isCapabilityCheckModel(model)) return false;
+    if (kind === "tool-use" && model && !isToolUseCheckModel(model)) return false;
     const native = !account.id && configured;
     if (native ? !channelMembers(configured).length
       : !target.active || (account.provider_kind !== "newapi" && (!target.key_id || target.state === "error"))) return false;
@@ -1527,7 +1529,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
     isServiceTier(kind) ? !filters.model && !modelsToCheck.length :
     kind === "fingerprint"
       ? !fingerprintModelsToCheck.length || (rows.length === total && !rows.some(row => batchFingerprintTargets(row).length))
-      : (kind==="check"&&!modelsToCheck.length) || ((kind==="compaction"||kind==="tool-use")&&!!model&&!isCapabilityCheckModel(model)) || (rows.length===total && !rows.some(row=>!detection.isSaving(row)&&detectionEnabled(row,detection.disabled)&&canCheck(row.account,row.target,kind,row.configured)))
+      : (kind==="check"&&!modelsToCheck.length) || (kind==="compaction"&&!!model&&!isCapabilityCheckModel(model)) || (kind==="tool-use"&&!!model&&!isToolUseCheckModel(model)) || (rows.length===total && !rows.some(row=>!detection.isSaving(row)&&detectionEnabled(row,detection.disabled)&&canCheck(row.account,row.target,kind,row.configured)))
   );
   const check=(selection?:CheckSelection)=>selection?queueChecks("check",selection):batch("check");
   const checkCompaction=(selection:CheckSelection)=>queueChecks("compaction",selection);

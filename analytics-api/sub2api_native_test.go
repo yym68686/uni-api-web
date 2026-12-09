@@ -217,12 +217,12 @@ func TestSubNativeCompletionAndTextTiming(t *testing.T) {
 	}
 }
 
-// Availability covers every catalog model; tool-use probes are limited to
-// GPT/Codex. Quality and remote compaction each add one successful probe.
+// Availability covers every catalog model; tool-use probes cover GPT, Codex,
+// and supported Gemini models. Quality and remote compaction add one probe.
 func subFixtureSyncProbeCount() int {
 	count := len(subModels) + 2
 	for _, model := range subModels {
-		if strings.HasPrefix(model, "gpt") || strings.HasPrefix(model, "codex") {
+		if subToolUseSupportedModel(model) {
 			count++
 		}
 	}

@@ -54,6 +54,9 @@ func newProbeRequest(ctx context.Context, base, key, model, mode, prompt, id str
 	case "gemini":
 		path = "/v1beta/models/" + url.PathEscape(model) + ":streamGenerateContent?alt=sse"
 		body = map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]string{"text": prompt}}}}}
+	case "tool-use-gemini":
+		path = "/v1beta/models/" + url.PathEscape(model) + ":streamGenerateContent?alt=sse"
+		body = geminiToolUseBody()
 	case systemOneProtocol:
 		path = "/v1/systemone"
 		body = map[string]any{"model": model, "state": prompt, "questions": map[string]any{"ok": map[string]string{"type": "noul", "instructions": "Is this a test?"}}}
@@ -87,7 +90,7 @@ func newProbeRequest(ctx context.Context, base, key, model, mode, prompt, id str
 	case "messages":
 		req.Header.Set("x-api-key", key)
 		req.Header.Set("anthropic-version", "2023-06-01")
-	case "gemini":
+	case "gemini", "tool-use-gemini":
 		req.Header.Set("x-goog-api-key", key)
 	default:
 		req.Header.Set("Authorization", "Bearer "+key)
@@ -335,6 +338,9 @@ func (s *Service) legacyProbeCurl(ctx context.Context, owner string, target prob
 	}
 	if kind == "compaction" || kind == "tool-use" {
 		mode = kind
+		if kind == "tool-use" && probe.Protocol == "gemini" {
+			mode = "tool-use-gemini"
+		}
 	}
 	req, err := newProbeRequest(ctx, base, key, probe.RequestedModel, mode, prompt, "curl-"+randomID())
 	if err != nil {

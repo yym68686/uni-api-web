@@ -275,7 +275,7 @@ func firstImportModelHealthy(target *subTarget, model, protocol string, prices [
 		if status == "abnormal" {
 			return false
 		}
-		if subCapabilityModel(model) {
+		if subToolUseSupportedModel(model) {
 			if managementPending(target.ToolUseState) {
 				return false
 			}
@@ -284,6 +284,8 @@ func firstImportModelHealthy(target *subTarget, model, protocol string, prices [
 					return false
 				}
 			}
+		}
+		if subCapabilityModel(model) {
 			if c := target.Compaction; c != nil && c.Model == model && c.Status == "unsupported" && !managementPending(target.CompactionState) {
 				return false
 			}

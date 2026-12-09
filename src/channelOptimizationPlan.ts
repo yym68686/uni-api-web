@@ -13,7 +13,7 @@ import {
 import type { ServiceTier } from "./serviceTierStatus";
 import { billingRate, matchesBillingRateFilter } from "./billingRates";
 import { boundGroups } from "./sub2apiImports";
-import { isCapabilityCheckModel } from "./sub2apiModels";
+import { isCapabilityCheckModel, isToolUseCheckModel } from "./sub2apiModels";
 import type { InstalledChannel, SubImports } from "./sub2apiImports";
 import {
   channelMembers,
@@ -216,6 +216,8 @@ function siteTool(
   model: string,
 ): ToolUseModel | undefined {
   const saved = toolUseModels(target?.tool_use).find((c) => c.model === model);
+  if (isToolUseCheckModel(model) && saved?.result?.status === "not_applicable")
+    return undefined;
   return running(target?.tool_use_state)
     ? { model, state: target!.tool_use_state!, result: saved?.result }
     : saved;
@@ -442,7 +444,7 @@ function faults(
   if (fingerprintMismatch(e.fingerprint))
     result.push(["fingerprint", "模型指纹不匹配"]);
   if (
-    isCapabilityCheckModel(model) &&
+    isToolUseCheckModel(model) &&
     !running(e.tool?.state) &&
     e.tool?.result?.status === "unsupported"
   )
@@ -555,7 +557,7 @@ function firstImportChanges(
       const problems = faults(evidence, model, snapshot.prices);
       if (
         problems.length ||
-        (isCapabilityCheckModel(model) &&
+        (isToolUseCheckModel(model) &&
           (running(tool?.state) || tool?.result?.status === "error"))
       ) {
         for (const [, reason] of problems) skip(reason, model);
@@ -934,7 +936,7 @@ export function buildOptimizationPlan(
               e.canAdd &&
               e.check.state === "done" &&
               modelIsDefaultSelected(e.check) &&
-              (!isCapabilityCheckModel(upstream) ||
+              (!isToolUseCheckModel(upstream) ||
                 (!running(e.tool?.state) &&
                   e.tool?.result?.status !== "error")),
           );

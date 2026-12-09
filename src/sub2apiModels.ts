@@ -126,3 +126,7 @@ export function isCapabilityCheckModel(model: string): boolean {
   return model.startsWith("gpt") || model.startsWith("codex");
 }
 export const capabilityCheckScope = "仅适用于 gpt 或 codex 开头的模型";
+export function isToolUseCheckModel(model: string): boolean {
+  return isCapabilityCheckModel(model) || isGeminiModel(model);
+}
+export const toolUseCheckScope = "适用于 gpt、codex 和已识别的 Gemini 模型";

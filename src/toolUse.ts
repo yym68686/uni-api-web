@@ -1,4 +1,4 @@
-import { isCapabilityCheckModel } from "./sub2apiModels";
+import { isToolUseCheckModel } from "./sub2apiModels";
 import type { SubTarget } from "./Sub2apiChecks";
 import type { CompactionResult } from "./SubCompaction";
 
@@ -18,7 +18,7 @@ export const toolUseLabels = {
   not_applicable: "不适用",
 };
 export const toolUseDescription =
-  "逐个检测渠道已验证可用且名称以 gpt 或 codex 开头的模型。使用 Codex additional_tools 中的 custom exec，要求返回指定工具调用与输入；结果仅代表对应模型的本次 exec 检测。";
+  "逐个检测渠道已验证可用的 GPT、Codex 和 Gemini 模型。按模型协议调用 Codex custom exec 或 Gemini Function Calling，核对指定工具和参数，不执行工具。检测结果仅代表对应模型本次检测。";
 export function toolUseModels(result?: ToolUseResult): ToolUseModel[] {
   if (result?.models) return result.models;
   // Older channel-wide records are evidence for exactly one named model.
@@ -28,11 +28,11 @@ export function modelToolUse(
   target: Pick<SubTarget, "tool_use">,
   model: string,
 ) {
-  if (!isCapabilityCheckModel(model)) return undefined;
-  return (
+  if (!isToolUseCheckModel(model)) return undefined;
+  const result =
     toolUseModels(target.tool_use).find((m) => m.model === model)?.result ||
-    undefined
-  );
+    undefined;
+  return result?.status === "not_applicable" ? undefined : result;
 }
 export function toolUseFailed(
   target: Pick<SubTarget, "tool_use">,
@@ -52,10 +52,10 @@ export function toolUseCandidates(target: SubTarget) {
         : []),
       ...toolUseModels(target.tool_use).map((m) => m.model),
     ]),
-  ].filter(isCapabilityCheckModel);
+  ].filter(isToolUseCheckModel);
 }
 export function toolUseStatus(target: SubTarget, model?: string) {
-  if (model && !isCapabilityCheckModel(model)) return "not_applicable";
+  if (model && !isToolUseCheckModel(model)) return "not_applicable";
   if (model) return modelToolUse(target, model)?.status || "untested";
   const statuses = toolUseCandidates(target).map(
     (m) => modelToolUse(target, m)?.status || "untested",

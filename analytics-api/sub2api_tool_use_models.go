@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -55,8 +57,38 @@ func summarizeToolUse(models []subToolUseModel) subCapabilityResult {
 	}
 	out.Message = fmt.Sprintf("%d/%d 个可用模型支持工具调用；%d 个不支持，%d 个未完成或检测失败", passed, len(models), failed, unknown)
 	if len(models) == 0 {
-		out.Message = "没有已检测可用的 gpt 或 codex 模型，请先运行模型检测"
+		out.Message = "没有已检测可用的 GPT、Codex 或 Gemini 模型，请先运行模型检测"
 	}
+	return out
+}
+
+func subToolUseModels(models []subModelResult) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, model := range models {
+		if subToolUseSupportedModel(model.Model) && model.State == "done" && model.Result != nil && model.Result.Availability.Status == "success" && !seen[model.Model] {
+			out = append(out, model.Model)
+			seen[model.Model] = true
+		}
+	}
+	rank := func(model string) int {
+		if model == "gpt-5.6-terra" {
+			return 0
+		}
+		if strings.HasPrefix(model, "gpt-") {
+			return 1
+		}
+		if subModelProtocol(model) == "responses" {
+			return 2
+		}
+		return 3
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if rank(out[i]) != rank(out[j]) {
+			return rank(out[i]) < rank(out[j])
+		}
+		return out[i] < out[j]
+	})
 	return out
 }
 
@@ -106,7 +138,7 @@ func (s *Service) subTestAllModelTools(ctx context.Context, id, base, job string
 		}
 		previous := toolUseModelResults(t.previous)
 		models := []subToolUseModel{}
-		for _, model := range subCompactionModels(subSyncModelResults(ctx, t.models)) {
+		for _, model := range subToolUseModels(subSyncModelResults(ctx, t.models)) {
 			models = append(models, subToolUseModel{Model: model, State: "queued", Result: previous[model]})
 		}
 		expectedState := "queued"

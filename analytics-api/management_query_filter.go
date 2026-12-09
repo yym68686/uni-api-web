@@ -200,7 +200,7 @@ func managementToolCandidates(target subTarget) []string {
 	}
 	out := []string{}
 	for _, model := range managementUnique(models) {
-		if subCapabilityModel(model) {
+		if subToolUseSupportedModel(model) {
 			out = append(out, model)
 		}
 	}
@@ -209,12 +209,15 @@ func managementToolCandidates(target subTarget) []string {
 
 func managementToolStatus(target subTarget, model string) string {
 	if model != "" {
-		if !subCapabilityModel(model) {
+		if !subToolUseSupportedModel(model) {
 			return "not_applicable"
 		}
 		for _, entry := range managementToolModels(target.ToolUse) {
 			if entry.Model == model {
 				if entry.Result != nil && entry.Result.Status != "" {
+					if entry.Result.Status == "not_applicable" {
+						return "untested"
+					}
 					return entry.Result.Status
 				}
 				break

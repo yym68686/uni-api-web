@@ -24,7 +24,10 @@ func TestIneligibleCapabilitiesNeverSendRequestsIncludingOldQueuedJobs(t *testin
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(500) }))
 	defer upstream.Close()
-	for _, model := range []string{"claude-opus-4-8", "gemini-3.1-pro", "deepseek", "custom-model", "vendor/gpt-6-astra"} {
+	if subCapabilityModel("gemini-3.1-pro") || !subToolUseSupportedModel("gemini-3.1-pro") {
+		t.Fatal("Gemini tool-use eligibility changed the compaction scope")
+	}
+	for _, model := range []string{"claude-opus-4-8", "deepseek", "custom-model", "vendor/gpt-6-astra"} {
 		for _, probe := range []func(context.Context, *http.Client, string, string, string) subProbe{subProbeToolUse, subProbeCompaction} {
 			result := probe(context.Background(), upstream.Client(), upstream.URL, "fixture", model)
 			if result.Status != "not_applicable" || result.ID != "" || result.CurlToken != "" {
@@ -81,7 +84,7 @@ func TestCapabilityDispatcherSkipsOtherSuccessfulModels(t *testing.T) {
 	if err = rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(models, []string{"codex-auto-review", "gpt-6-astra"}) {
+	if !reflect.DeepEqual(models, []string{"codex-auto-review", "gemini-3.1-pro", "gpt-6-astra"}) {
 		t.Fatal(models)
 	}
 }

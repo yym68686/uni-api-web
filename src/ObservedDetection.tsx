@@ -19,7 +19,7 @@ import {
   type useModelFingerprints,
 } from "./ModelFingerprints";
 import { compactionLabels } from "./SubCompaction";
-import { capabilityCheckScope, isCapabilityCheckModel } from "./sub2apiModels";
+import { capabilityCheckScope, isCapabilityCheckModel, isToolUseCheckModel, toolUseCheckScope } from "./sub2apiModels";
 import { toolUseLabels } from "./toolUse";
 import type { Channel } from "./types";
 import { Spinner } from "./ui";
@@ -106,7 +106,7 @@ export function useObservedDetection(
         (member.model_mappings?.[row.model] || row.model) !== row.upstream_model
       )
         return;
-    } else if (!isCapabilityCheckModel(row.model)) return;
+    } else if (!(project === "compaction" ? isCapabilityCheckModel(row.model) : isToolUseCheckModel(row.model))) return;
     // The existing compaction probe automatically picks a suitable model per channel.
     return {
       source_id: row.source_id,
@@ -372,7 +372,7 @@ export function ObservedDetectionRow({
           title={
             detection.project === "fingerprint" || isServiceTier(detection.project)
               ? undefined
-              : capabilityCheckScope
+              : detection.project === "compaction" ? capabilityCheckScope : toolUseCheckScope
           }
           aria-label={`重新检测 ${row.source_name || row.source_id || ""} ${channelName(row)} ${row.model}`}
           onClick={action.run}

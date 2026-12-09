@@ -226,6 +226,10 @@ func subCapabilityModel(model string) bool {
 	return strings.HasPrefix(model, "gpt") || strings.HasPrefix(model, "codex")
 }
 
+func subToolUseSupportedModel(model string) bool {
+	return subCapabilityModel(model) || subModelProtocol(model) == "gemini"
+}
+
 func subCompactionModels(models []subModelResult) []string {
 	var out []string
 	seen := map[string]bool{}

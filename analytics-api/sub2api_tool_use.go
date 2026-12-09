@@ -28,6 +28,35 @@ func toolUseBody(model string) []byte {
 	return raw
 }
 
+func geminiToolUseBody() map[string]any {
+	return map[string]any{
+		"contents": []any{map[string]any{
+			"role":  "user",
+			"parts": []any{map[string]string{"text": "Call probe_tool with marker TOOL_PROBE_OK. Do not answer with text."}},
+		}},
+		"tools": []any{map[string]any{
+			"function_declarations": []any{map[string]any{
+				"name":        "probe_tool",
+				"description": "Returns the marker supplied by the caller.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"marker": map[string]any{"type": "string"},
+					},
+					"required": []string{"marker"},
+				},
+			}},
+		}},
+		"toolConfig": map[string]any{
+			"functionCallingConfig": map[string]any{
+				"mode":                 "ANY",
+				"allowedFunctionNames": []string{"probe_tool"},
+			},
+		},
+		"generationConfig": map[string]any{"temperature": 0, "maxOutputTokens": 64},
+	}
+}
+
 type toolUseItem struct {
 	ID        string `json:"id"`
 	CallID    string `json:"call_id"`
@@ -44,15 +73,157 @@ func (item toolUseItem) named(namespace, name string) bool {
 	return (item.Namespace == "" || item.Namespace == namespace) && (item.Name == name || item.Name == namespace+"."+name)
 }
 
+func subParseGeminiToolUse(start time.Time, model, key string, body io.Reader, out *subProbe) subProbe {
+	type functionCall struct {
+		valid bool
+	}
+	calls := map[string]functionCall{}
+	var responseModel json.RawMessage
+	var completed, failed bool
+	var data strings.Builder
+	var eventName string
+	consume := func() bool {
+		payload := strings.TrimSpace(data.String())
+		data.Reset()
+		name := eventName
+		eventName = ""
+		if payload == "" || payload == "[DONE]" {
+			return false
+		}
+		if name == "error" {
+			out.Message = "Gemini Function Calling 流返回错误"
+			failed = true
+			return true
+		}
+		var event struct {
+			Model    json.RawMessage `json:"modelVersion"`
+			ID       string          `json:"responseId"`
+			Error    json.RawMessage `json:"error"`
+			Feedback struct {
+				BlockReason string `json:"blockReason"`
+			} `json:"promptFeedback"`
+			Candidates []struct {
+				FinishReason string `json:"finishReason"`
+				Content      struct {
+					Parts []struct {
+						FunctionCall *struct {
+							Name string         `json:"name"`
+							Args map[string]any `json:"args"`
+						} `json:"functionCall"`
+					} `json:"parts"`
+				} `json:"content"`
+			} `json:"candidates"`
+		}
+		if json.Unmarshal([]byte(payload), &event) != nil {
+			out.Message = "Gemini Function Calling 流事件格式无效"
+			failed = true
+			return true
+		}
+		if (len(event.Error) > 0 && string(event.Error) != "null") || event.Feedback.BlockReason != "" {
+			out.Message = "Gemini Function Calling 响应失败或被拦截"
+			failed = true
+			return true
+		}
+		if len(event.Model) > 0 {
+			responseModel = event.Model
+		}
+		if id := subSafeRequestID(event.ID, key); id != "" {
+			out.addRequestIDs(id)
+		}
+		if len(event.Candidates) > 0 && out.ResponseCreatedMS == nil {
+			ms := time.Since(start).Milliseconds()
+			out.ResponseCreatedMS = &ms
+		}
+		for _, candidate := range event.Candidates {
+			if candidate.FinishReason != "" {
+				if candidate.FinishReason != "STOP" {
+					out.Message = "Gemini Function Calling 响应未正常完成"
+					failed = true
+					return true
+				}
+				completed = true
+			}
+			for _, part := range candidate.Content.Parts {
+				if part.FunctionCall == nil {
+					continue
+				}
+				call := part.FunctionCall
+				valid := call.Name == "probe_tool" && len(call.Args) == 1 && call.Args["marker"] == "TOOL_PROBE_OK"
+				identity := mustJSON(map[string]any{"name": call.Name, "args": call.Args})
+				calls[identity] = functionCall{valid: valid}
+				out.toolCalls = true
+			}
+		}
+		return false
+	}
+	limited := &io.LimitedReader{R: body, N: (2 << 20) + 1}
+	scanner := bufio.NewScanner(limited)
+	scanner.Buffer(make([]byte, 4096), 512<<10)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" {
+			if consume() {
+				return *out
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "event:") {
+			eventName = strings.TrimSpace(line[6:])
+		}
+		if strings.HasPrefix(line, "data:") {
+			data.WriteString(strings.TrimPrefix(line[5:], " "))
+			data.WriteByte('\n')
+			if data.Len() > 512<<10 {
+				out.Message = "Gemini Function Calling 事件超出大小限制"
+				return *out
+			}
+		}
+	}
+	if scanner.Err() != nil || limited.N == 0 {
+		out.Message = "Gemini Function Calling 流无效或超出大小限制"
+		return *out
+	}
+	if data.Len() > 0 && consume() {
+		return *out
+	}
+	if failed || !completed {
+		if out.Message == "" {
+			out.Message = "Gemini Function Calling 流中断或缺少完成标记"
+		}
+		return *out
+	}
+	out.ResponseModel, out.ModelMatch = subCompareModel(model, responseModel)
+	if key != "" {
+		out.ResponseModel = strings.ReplaceAll(out.ResponseModel, key, "[redacted]")
+	}
+	out.Status = "unsupported"
+	out.Message = "Gemini 响应已完成，但未返回唯一且参数正确的 functionCall(probe_tool)"
+	if len(calls) == 1 {
+		for _, call := range calls {
+			if call.valid {
+				out.Status = "supported"
+				out.Message = "已返回有效 Gemini functionCall(probe_tool) 和指定参数，未执行任何工具代码"
+				out.Text = "TOOL_PROBE_OK"
+			}
+		}
+	}
+	return *out
+}
+
 func subProbeToolUse(ctx context.Context, client *http.Client, base, key, model string) (out subProbe) {
-	if !subCapabilityModel(model) {
-		return subProbe{RequestedModel: model, Status: "not_applicable", Message: "仅检测 gpt 或 codex 开头的模型"}
+	if !subToolUseSupportedModel(model) {
+		return subProbe{RequestedModel: model, Status: "not_applicable", Message: "仅检测支持的 GPT、Codex 或 Gemini 模型"}
 	}
 	start := time.Now()
-	out = subProbe{ID: "subtools-" + randomID(), StartedAt: start.Unix(), RequestedModel: model, Protocol: "responses", Status: "error", ModelMatch: "unavailable"}
+	protocol := subModelProtocol(model)
+	mode := "tool-use"
+	if protocol == "gemini" {
+		mode = "tool-use-gemini"
+	}
+	out = subProbe{ID: "subtools-" + randomID(), StartedAt: start.Unix(), RequestedModel: model, Protocol: protocol, Status: "error", ModelMatch: "unavailable"}
 	out.RequestIDs = []string{out.ID, "local:" + out.ID}
 	defer func() { out.Duration = time.Since(start).Milliseconds() }()
-	req, err := newProbeRequest(ctx, base, key, model, "tool-use", "say test", out.ID)
+	req, err := newProbeRequest(ctx, base, key, model, mode, "say test", out.ID)
 	if err != nil {
 		out.Message = "站点地址无效"
 		return
@@ -86,9 +257,9 @@ func subProbeToolUse(ctx context.Context, client *http.Client, base, key, model 
 			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 			var problem struct {
 				Error struct {
-					Code    string `json:"code"`
-					Param   string `json:"param"`
-					Message string `json:"message"`
+					Code    json.RawMessage `json:"code"`
+					Param   string          `json:"param"`
+					Message string          `json:"message"`
 				} `json:"error"`
 			}
 			if json.Unmarshal(raw, &problem) == nil {
@@ -96,10 +267,14 @@ func subProbeToolUse(ctx context.Context, client *http.Client, base, key, model 
 				param := strings.ToLower(e.Param)
 				message := strings.ToLower(e.Message)
 				toolParam := param == "tools" || strings.HasPrefix(param, "tools.") || strings.Contains(param, "additional_tools") || strings.Contains(message, "additional_tools") || strings.Contains(message, "custom tool")
-				rejected := e.Code == "unsupported_parameter" || e.Code == "unsupported_value" || strings.Contains(message, "not supported") || strings.Contains(message, "unsupported") || strings.Contains(message, "unknown parameter")
+				if protocol == "gemini" {
+					toolParam = strings.Contains(message, "function") || strings.Contains(message, "tool") || strings.Contains(param, "tool")
+				}
+				code := strings.Trim(string(e.Code), `"`)
+				rejected := code == "unsupported_parameter" || code == "unsupported_value" || strings.Contains(message, "not supported") || strings.Contains(message, "unsupported") || strings.Contains(message, "unknown parameter") || strings.Contains(message, "not enabled") || strings.Contains(message, "does not support")
 				if toolParam && rejected {
 					out.Status = "unsupported"
-					out.Message = "上游明确拒绝 additional_tools / custom 工具协议"
+					out.Message = "上游明确拒绝当前模型的工具调用协议"
 				}
 			}
 		}
@@ -108,6 +283,9 @@ func subProbeToolUse(ctx context.Context, client *http.Client, base, key, model 
 	if !strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 		out.Message = "未返回 Tool use SSE 响应"
 		return
+	}
+	if protocol == "gemini" {
+		return subParseGeminiToolUse(start, model, key, resp.Body, &out)
 	}
 	items := map[string]toolUseItem{}
 	add := func(item toolUseItem) bool {
