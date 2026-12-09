@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -94,6 +95,20 @@ func TestSubSyncSelectedModelsReachEveryProbeStage(t *testing.T) {
 						compactSSE(w, model, `[{"type":"compaction","encrypted_content":"opaque"}]`)
 					} else if r.URL.Path == "/v1/responses" {
 						subSSE(w, "test", model)
+					} else if subModelProtocol(model) == "gemini" {
+						var payload struct {
+							Tools []json.RawMessage `json:"tools"`
+						}
+						if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+							t.Error(err)
+							return
+						}
+						if len(payload.Tools) == 0 {
+							subNativeSSE(w, model, "test")
+							return
+						}
+						w.Header().Set("Content-Type", "text/event-stream")
+						fmt.Fprintf(w, "data: {\"modelVersion\":%q,\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"probe_tool\",\"args\":{\"marker\":\"TOOL_PROBE_OK\"}}}]},\"finishReason\":\"STOP\"}]}\n\n", model)
 					} else {
 						subNativeSSE(w, model, "test")
 					}
@@ -196,6 +211,11 @@ func TestSubSyncSelectedModelsReachEveryProbeStage(t *testing.T) {
 			}
 			if history := toolUseModelResults(&tools)["gpt-5.6-terra"]; history == nil || history.CheckedAt != 123 {
 				t.Fatal("unchecked tool history lost", tools)
+			}
+			if !test.disabled && slices.Contains(selected, "gemini-4-argon") {
+				if result := toolUseModelResults(&tools)["gemini-4-argon"]; result == nil || result.Status != "supported" {
+					t.Fatal("Gemini tool use result was not recorded", tools)
+				}
 			}
 			if len(selected) == 0 || test.disabled {
 				var queued, complete int

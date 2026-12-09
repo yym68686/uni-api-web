@@ -107,10 +107,15 @@ func subCapabilityPhase(phase string) bool {
 	return phase == "capabilities" || phase == "compaction" || phase == "tool_use"
 }
 
-// Do not use successful history from unchecked models to trigger more paid
-// capability probes. Groups without a selected successful GPT/Codex model keep
-// their previous capability results untouched.
+// Only successful models in this sync can trigger capability probes. Gemini
+// qualifies for Tool use, while GPT and Codex qualify for both checks.
 func (s *Service) subQueueSyncCapabilities(ctx context.Context, id, job string) error {
+	geminiModels := []string{}
+	for _, model := range subModels {
+		if subModelProtocol(model) == "gemini" {
+			geminiModels = append(geminiModels, model)
+		}
+	}
 	// Publish both queues atomically. A resumed job never requeues finished
 	// or uncertain work. An older checkpoint may already have queued one kind.
 	_, err := s.subProbeWrite(ctx, `WITH previous AS (
@@ -121,17 +126,20 @@ func (s *Service) subQueueSyncCapabilities(ctx context.Context, id, job string) 
  UPDATE console_sub_accounts a SET sync_phase='capabilities'
  FROM previous p WHERE a.id=p.id
  RETURNING a.id,a.owner,a.sync_models,a.sync_run_id,p.sync_phase AS old_phase
- ) UPDATE console_sub_targets t SET
- compaction_state=CASE WHEN a.old_phase NOT IN ('compaction','tool_use') THEN 'queued' ELSE t.compaction_state END,
- tool_use_state=CASE WHEN a.old_phase<>'tool_use' THEN 'queued' ELSE t.tool_use_state END
- FROM advanced a
- WHERE t.account_id=a.id AND t.active AND t.state='done'
- AND a.old_phase<>'tool_use'
- AND NOT EXISTS(SELECT 1 FROM console_channel_detection_settings d WHERE d.owner=a.owner AND d.account_id=t.account_id AND d.group_id=t.group_id)
- AND (a.sync_models IS NULL OR EXISTS(SELECT 1 FROM console_sub_models m
- WHERE m.account_id=t.account_id AND m.group_id=t.group_id AND a.sync_models ? m.model
+ ), eligible AS (
+ SELECT a.id,t.group_id,a.old_phase,a.sync_models IS NULL AS unscoped,
+   COALESCE(bool_or(m.model LIKE 'gpt%' OR m.model LIKE 'codex%'),false) AS compaction,
+   COALESCE(bool_or($3::jsonb ? m.model),false) AS gemini_tools
+ FROM advanced a JOIN console_sub_targets t ON t.account_id=a.id
+ LEFT JOIN console_sub_models m ON m.account_id=t.account_id AND m.group_id=t.group_id AND a.sync_models ? m.model
  AND (a.sync_run_id='' OR m.sync_run_id=a.sync_run_id)
  AND m.state='done' AND m.result->'availability'->>'status'='success'
- AND (m.model LIKE 'gpt%' OR m.model LIKE 'codex%')))`, id, job)
+ WHERE t.active AND t.state='done' AND a.old_phase<>'tool_use'
+ AND NOT EXISTS(SELECT 1 FROM console_channel_detection_settings d WHERE d.owner=a.owner AND d.account_id=t.account_id AND d.group_id=t.group_id)
+ GROUP BY a.id,t.group_id,a.old_phase,a.sync_models IS NULL
+ ) UPDATE console_sub_targets t SET
+ compaction_state=CASE WHEN e.old_phase<>'compaction' AND (e.unscoped OR e.compaction) THEN 'queued' ELSE t.compaction_state END,
+ tool_use_state='queued'
+ FROM eligible e WHERE t.account_id=e.id AND t.group_id=e.group_id AND (e.unscoped OR e.compaction OR e.gemini_tools)`, id, job, mustJSON(geminiModels))
 	return err
 }
