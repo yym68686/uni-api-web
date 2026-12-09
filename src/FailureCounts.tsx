@@ -6,6 +6,7 @@ export const failureReasonLabels: Record<string, string> = {
   responses_content_filter: "内容过滤",
   responses_incomplete: "响应未完成",
   missing_response_completed: "缺少完成事件",
+  empty_access_programs: "access_programs 为空",
   protocol_error: "响应协议错误",
   transport_error: "上游传输错误",
   upstream_response_failed: "上游返回失败事件",

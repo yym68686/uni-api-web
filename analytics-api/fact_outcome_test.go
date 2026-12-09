@@ -7,10 +7,11 @@ import (
 	"time"
 )
 
-func TestCompactionFailureReasonsSurviveAggregation(t *testing.T) {
+func TestSpecializedFailureReasonsSurviveAggregation(t *testing.T) {
 	e := stateTestEngine(t)
 	var facts []Fact
-	for _, reason := range []string{"compaction_invalid_output", "compaction_stream_failed", "compaction_unsupported"} {
+	reasons := []string{"compaction_invalid_output", "compaction_stream_failed", "compaction_unsupported", "empty_access_programs"}
+	for _, reason := range reasons {
 		f := Fact{Kind: "attempt", Outcome: "failed", FailureReason: reason, Status: 200, TerminalKind: "protocol_error", Endpoint: "/v1/responses", Stream: true}
 		if factFailureReason(f) != reason || failureReasonKey("failed/"+reason) != reason {
 			t.Fatal(reason)
@@ -41,13 +42,13 @@ func TestCompactionFailureReasonsSurviveAggregation(t *testing.T) {
 			t.Fatal(q.Data)
 		}
 		stats := q.Data[0].Stats
-		if stats["failed"] != float64(3) || stats["success"] != float64(1) {
+		if stats["failed"] != float64(len(reasons)) || stats["success"] != float64(1) {
 			t.Fatal(stats)
 		}
-		reasons := stats["failure_reasons"].(map[string]any)
-		for _, reason := range []string{"compaction_invalid_output", "compaction_stream_failed", "compaction_unsupported"} {
-			if reasons[reason] != float64(1) {
-				t.Fatal(reasons)
+		counts := stats["failure_reasons"].(map[string]any)
+		for _, reason := range reasons {
+			if counts[reason] != float64(1) {
+				t.Fatal(counts)
 			}
 		}
 	}

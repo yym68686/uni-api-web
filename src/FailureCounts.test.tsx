@@ -13,7 +13,8 @@ it("shows scoped reason counts once and keeps missing historical reasons separat
               failed: 8,
               failure_reasons: {
                 responses_max_output_tokens: 2,
-                missing_response_completed: 3,
+                missing_response_completed: 2,
+                empty_access_programs: 1,
                 upstream_http_429: 1,
               },
             },
@@ -31,7 +32,8 @@ it("shows scoped reason counts once and keeps missing historical reasons separat
   const region = within(screen.getByRole("region", { name: "失败原因次数" }));
   for (const [label, value] of [
     ["输出达到上限", "4 次"],
-    ["缺少完成事件", "3 次"],
+    ["缺少完成事件", "2 次"],
+    ["access_programs 为空", "1 次"],
     ["上游 HTTP 429", "1 次"],
     ["历史记录未采集失败分类", "2 次"],
   ]) {
