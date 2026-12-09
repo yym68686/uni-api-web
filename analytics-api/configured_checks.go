@@ -329,12 +329,20 @@ func (s *Service) runConfiguredCheck(ctx context.Context, c *configuredCheck, ta
 	defer cancel()
 	runtime, _, err := subGateway(preflight, src, "GET", "/v1/observability/runtime", nil)
 	var caps struct {
-		Targeted     bool `json:"targeted_responses"`
-		Unconfigured bool `json:"targeted_unconfigured_models"`
-		Protocols    bool `json:"targeted_upstream_protocols"`
+		Targeted     bool     `json:"targeted_responses"`
+		Unconfigured bool     `json:"targeted_unconfigured_models"`
+		Protocols    bool     `json:"targeted_upstream_protocols"`
+		Fingerprints []string `json:"targeted_fingerprint_protocols"`
 	}
 	if err != nil || decodeMap(runtime["capabilities"], &caps) != nil || !caps.Targeted {
 		return errors.New("来源不支持渠道定向检测，请更新 uni-api 或检查来源权限")
+	}
+	fingerprintProtocol := ""
+	if c.Kind == "tool-use" && subModelProtocol(c.Model) == "gemini" {
+		if !slices.Contains(caps.Fingerprints, "gemini") {
+			return errors.New("来源网关不支持 Gemini 定向检测，请更新 uni-api")
+		}
+		fingerprintProtocol = "gemini"
 	}
 	providers, err := effectiveProviders(preflight, src, true)
 	if err != nil {
@@ -378,7 +386,7 @@ func (s *Service) runConfiguredCheck(ctx context.Context, c *configuredCheck, ta
 		}
 	}
 	candidates := subCompactionModels(models)
-	client := &http.Client{Timeout: 60 * time.Second, Transport: configuredProbeTransport{base: http.DefaultTransport, provider: c.Provider, allowUnconfigured: caps.Unconfigured}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Timeout: 60 * time.Second, Transport: configuredProbeTransport{base: http.DefaultTransport, provider: c.Provider, allowUnconfigured: caps.Unconfigured, fingerprintProtocol: fingerprintProtocol}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if c.Kind == "model" || c.Kind == "availability" {
 		valid := false
 		for _, m := range models {

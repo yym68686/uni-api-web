@@ -251,12 +251,24 @@ func TestConfiguredChecksThroughRealGatewayWithoutClientRoutes(t *testing.T) {
 			fmt.Fprint(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-compact\",\"status\":\"in_progress\"}}\n\n")
 			fmt.Fprint(w, "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"compact-item\",\"type\":\"compaction\",\"encrypted_content\":\"opaque\"}}\n\n")
 			fmt.Fprintf(w, "event: response.completed\ndata: %s\n\n", mustJSON(map[string]any{"type": "response.completed", "response": map[string]any{"id": "resp-compact", "status": "completed", "model": body["model"], "output": []any{map[string]string{"id": "compact-item", "type": "compaction", "encrypted_content": "opaque"}}}}))
+		} else if strings.Contains(r.URL.Path, "/gemini/") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			if strings.Contains(raw, "TOOL_PROBE_OK") {
+				if r.URL.RequestURI() != "/gemini/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse" ||
+					r.Header.Get("X-Goog-Api-Key") != "fixture-gemini" || r.Header.Get("X-Uni-API-Fingerprint-Protocol") != "" ||
+					!strings.Contains(raw, `"functionDeclarations"`) || !strings.Contains(raw, `"type":"OBJECT"`) ||
+					!strings.Contains(raw, `"type":"STRING"`) || !strings.Contains(raw, `"mode":"ANY"`) {
+					t.Errorf("Gemini tool-use request mismatch: path=%q goog_auth=%t protocol_header=%q body=%s", r.URL.RequestURI(), r.Header.Get("X-Goog-Api-Key") == "fixture-gemini", r.Header.Get("X-Uni-API-Fingerprint-Protocol"), raw)
+					http.Error(w, "invalid Gemini tool-use request", http.StatusBadRequest)
+					return
+				}
+				fmt.Fprint(w, "data: {\"modelVersion\":\"gemini-4-neon\",\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"probe_tool\",\"args\":{\"marker\":\"TOOL_PROBE_OK\"}}}]},\"finishReason\":\"STOP\"}]}\n\n")
+			} else {
+				fmt.Fprint(w, "data: {\"modelVersion\":\"gemini-fixture\",\"candidates\":[{\"index\":0,\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"test\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":1,\"candidatesTokenCount\":1}}\n\n")
+			}
 		} else if strings.Contains(raw, "TOOL_PROBE_OK") {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, strings.ReplaceAll(strings.ReplaceAll(toolUseSSE(nil, []toolUseItem{validToolUseItem()}), `data: {"response":{"id":"tool-response"}}`, `data: {"type":"response.created","response":{"id":"tool-response"}}`), `data: {"response":{"id":"tool-response","model"`, `data: {"type":"response.completed","response":{"id":"tool-response","model"`))
-		} else if strings.Contains(r.URL.Path, "/gemini/") {
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "data: {\"modelVersion\":\"gemini-fixture\",\"candidates\":[{\"index\":0,\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"test\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":1,\"candidatesTokenCount\":1}}\n\n")
 		} else if strings.Contains(r.URL.Path, "/claude/") {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"fixture\",\"role\":\"assistant\",\"model\":\"claude-fixture\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"test\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
@@ -277,7 +289,7 @@ func TestConfiguredChecksThroughRealGatewayWithoutClientRoutes(t *testing.T) {
 		providers = append(providers, map[string]any{"provider": name, "engine": "gpt", "base_url": upstream.URL + "/" + name + "/v1/responses", "api": "fixture-key", "model": []string{checkModel, "codex-custom-model"}})
 	}
 	providers = append(providers, map[string]any{"provider": "claude", "engine": "claude", "base_url": upstream.URL + "/claude/v1/messages", "api": "fixture-claude", "model": []string{"claude-fixture"}})
-	providers = append(providers, map[string]any{"provider": "gemini", "engine": "gemini", "base_url": upstream.URL + "/gemini/", "api": "fixture-gemini", "model": []string{"gemini-fixture"}})
+	providers = append(providers, map[string]any{"provider": "gemini", "engine": "gemini", "base_url": upstream.URL + "/gemini/v1beta", "api": "fixture-gemini", "model": []string{"gemini-fixture", "gemini-4-neon"}})
 	config := map[string]any{"providers": providers, "api_keys": []any{map[string]any{"api": "admin-fixture", "role": "admin", "model": []string{"unconfigured-model"}}}, "preferences": map[string]any{"AUTO_RETRY": true}}
 	path := filepath.Join(dir, "api.json")
 	if err = os.WriteFile(path, []byte(mustJSON(config)), 0600); err != nil {
@@ -337,7 +349,7 @@ func TestConfiguredChecksThroughRealGatewayWithoutClientRoutes(t *testing.T) {
 	}
 	for _, test := range []struct{ provider, kind, model, want string }{
 		{"sub2api-drawer", "availability", checkModel, "success"}, {"sub2api-drawer", "tool-use", "codex-custom-model", "supported"}, {"sub2api-drawer", "compaction", "", "supported"},
-		{"native", "model", checkModel, "success"}, {"native", "model", "new-unconfigured-model", "success"}, {"native", "compaction", "", "supported"}, {"native", "tool-use", checkModel, "supported"}, {"claude", "model", "claude-fixture", "success"}, {"claude", "model", "claude-new-unconfigured", "success"}, {"gemini", "model", "gemini-fixture", "success"}, {"gemini", "model", "gemini-new-unconfigured", "success"}, {"fail", "model", "codex-custom-model", "error"},
+		{"native", "model", checkModel, "success"}, {"native", "model", "new-unconfigured-model", "success"}, {"native", "compaction", "", "supported"}, {"native", "tool-use", checkModel, "supported"}, {"claude", "model", "claude-fixture", "success"}, {"claude", "model", "claude-new-unconfigured", "success"}, {"gemini", "model", "gemini-fixture", "success"}, {"gemini", "model", "gemini-new-unconfigured", "success"}, {"gemini", "tool-use", "gemini-4-neon", "supported"}, {"fail", "model", "codex-custom-model", "error"},
 	} {
 		c := configuredCheck{Source: src.ID, Provider: test.provider, Kind: test.kind, Model: test.model}
 		var result any

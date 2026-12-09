@@ -45,6 +45,11 @@ func TestGeminiToolUseProbeUsesRESTFunctionDeclarationField(t *testing.T) {
 		if _, exists := declaration["function_declarations"]; exists || function["name"] != "probe_tool" {
 			t.Fatal("Gemini tool declaration does not use the REST field name")
 		}
+		parameters := function["parameters"].(map[string]any)
+		properties := parameters["properties"].(map[string]any)
+		if parameters["type"] != "OBJECT" || properties["marker"].(map[string]any)["type"] != "STRING" {
+			t.Fatal("Gemini function parameters do not use REST Schema enum names")
+		}
 		config := body["toolConfig"].(map[string]any)["functionCallingConfig"].(map[string]any)
 		if config["mode"] != "ANY" || config["allowedFunctionNames"].([]any)[0] != "probe_tool" {
 			t.Fatal("Gemini tool call is not constrained to the probe function")

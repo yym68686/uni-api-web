@@ -39,9 +39,9 @@ func geminiToolUseBody() map[string]any {
 				"name":        "probe_tool",
 				"description": "Returns the marker supplied by the caller.",
 				"parameters": map[string]any{
-					"type": "object",
+					"type": "OBJECT",
 					"properties": map[string]any{
-						"marker": map[string]any{"type": "string"},
+						"marker": map[string]any{"type": "STRING"},
 					},
 					"required": []string{"marker"},
 				},
