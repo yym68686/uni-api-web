@@ -35,7 +35,7 @@ func geminiToolUseBody() map[string]any {
 			"parts": []any{map[string]string{"text": "Call probe_tool with marker TOOL_PROBE_OK. Do not answer with text."}},
 		}},
 		"tools": []any{map[string]any{
-			"function_declarations": []any{map[string]any{
+			"functionDeclarations": []any{map[string]any{
 				"name":        "probe_tool",
 				"description": "Returns the marker supplied by the caller.",
 				"parameters": map[string]any{

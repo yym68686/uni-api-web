@@ -29,6 +29,37 @@ func validToolUseItem() toolUseItem {
 	return toolUseItem{ID: "item-exec", CallID: "call-exec", Type: "custom_tool_call", Namespace: "functions", Name: "exec", Input: `text("TOOL_PROBE_OK");`}
 }
 
+func TestGeminiToolUseProbeUsesRESTFunctionDeclarationField(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1beta/models/gemini-4-neon:streamGenerateContent" || r.URL.Query().Get("alt") != "sse" || r.Header.Get("x-goog-api-key") != "fixture-secret" {
+			t.Error("incorrect Gemini tool use endpoint or authentication")
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		tools := body["tools"].([]any)
+		declaration := tools[0].(map[string]any)
+		functions := declaration["functionDeclarations"].([]any)
+		function := functions[0].(map[string]any)
+		if _, exists := declaration["function_declarations"]; exists || function["name"] != "probe_tool" {
+			t.Fatal("Gemini tool declaration does not use the REST field name")
+		}
+		config := body["toolConfig"].(map[string]any)["functionCallingConfig"].(map[string]any)
+		if config["mode"] != "ANY" || config["allowedFunctionNames"].([]any)[0] != "probe_tool" {
+			t.Fatal("Gemini tool call is not constrained to the probe function")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"modelVersion\":\"gemini-4-neon\",\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"probe_tool\",\"args\":{\"marker\":\"TOOL_PROBE_OK\"}}}]},\"finishReason\":\"STOP\"}]}\n\n")
+	}))
+	defer server.Close()
+
+	result := subProbeToolUse(context.Background(), server.Client(), server.URL, "fixture-secret", "gemini-4-neon")
+	if result.HTTPStatus != http.StatusOK || result.Status != "supported" || result.Text != "TOOL_PROBE_OK" {
+		t.Fatalf("unexpected Gemini tool use result: %+v", result)
+	}
+}
+
 func TestToolUseProbeChecksEntireStreamAndExactCallable(t *testing.T) {
 	valid := validToolUseItem()
 	bare := valid
