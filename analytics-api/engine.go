@@ -40,8 +40,19 @@ func validFact(f Fact) error {
 	if f.Schema != 1 || f.EventID == "" || len(f.EventID) > 256 || f.AtMS <= 0 || f.AtMS > time.Now().Add(5*time.Minute).UnixMilli() {
 		return errors.New("invalid fact identity or timestamp")
 	}
-	if f.Kind != "request" && f.Kind != "attempt" && f.Kind != "dispatch" && f.Kind != "billing" && f.Kind != "trace" {
+	if f.Kind != "request" && f.Kind != "attempt" && f.Kind != "dispatch" && f.Kind != "billing" && f.Kind != "trace" && f.Kind != "token_verification" {
 		return errors.New("unknown fact kind")
+	}
+	if f.Kind == "token_verification" {
+		var tokens struct {
+			Reported int64 `json:"reported_input_tokens"`
+			Official int64 `json:"official_input_tokens"`
+		}
+		if json.Unmarshal(f.TraceDetail, &tokens) != nil || tokens.Official <= 0 || tokens.Reported <= 0 ||
+			(f.Outcome != "normal" && f.Outcome != "abnormal") || f.InputTokens != nil || f.OutputTokens != nil ||
+			f.CacheReadTokens != nil || f.CacheWriteTokens != nil || f.CacheWrite1hTokens != nil || f.ActualCostUSD != nil {
+			return errors.New("invalid token verification fact")
+		}
 	}
 	for _, v := range []string{f.TraceID, f.Stage, f.RequestID, f.AttemptID, f.KeyID, f.Provider, f.Model, f.UpstreamModel, f.Endpoint, f.InstanceID} {
 		if len(v) > 512 {

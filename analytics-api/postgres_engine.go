@@ -112,6 +112,10 @@ func openPostgresEngine(namespace string, cfg Config) (*Engine, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = e.initializeTokenVerificationRollups(ctx); err != nil {
+		db.Close()
+		return nil, err
+	}
 	// These are additive projections, not readiness dependencies. A DDL lock
 	// during a rolling deploy must leave exact reads available.
 	for _, feature := range []struct {

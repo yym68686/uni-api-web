@@ -23,6 +23,9 @@ export interface Distribution {
   p95_ms: number | null;
 }
 export interface Stats {
+  token_verified_count?: number;
+  token_abnormal_count?: number;
+  token_abnormal_mean_ratio?: number | null;
   requests?: number;
   failure_reasons?: Record<string, number> | null;
   input_tokens?: number;

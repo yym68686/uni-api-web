@@ -15,7 +15,8 @@ export type { RouteGroups, RoutingGroup } from "./routeGroupData";
 type Action =
   | {action:"save_group"; id: string; name: string; model: string; channels: string[]; disabled: string[]}
   | {action:"rename_group"; id: string; name: string; model: string}
-  | {action:"set_group_access_programs"; id: string; model: string; enabled: boolean}
+  | {action:"set_group_access_programs"; id: string; model: string; enabled: boolean;
+      token_verification?: {enabled:boolean; api_key?:string}}
   | {action:"remove_group"; id: string}
   | {action:"create_key"; name: string}
   | {action:"rename_key"; id: string; name: string}
@@ -28,7 +29,8 @@ type Edit = {type:"group"; group: RoutingGroup} | {type:"rename"; group: Routing
   | {type:"site"; group:RoutingGroup; account:string; siteGroup:number; models:string[]; keyCount:number}
   | {type:"confirm"; title:string; description:string; action:Action};
 type Assignment = Extract<ModelAction,{action:"assign"}>;
-type Pending = {id:string; create:boolean; rename?:Extract<Action,{action:"rename_key"}>; settings?:Extract<Action,{action:"set_group_access_programs"}>};
+type Pending = {id:string; create:boolean; rename?:Extract<Action,{action:"rename_key"}>;
+  settings?:{id:string; enabled:boolean; tokenEnabled?:boolean; keyConfigured?:boolean}};
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : "无法确认在线配置。";
 const matches = (query: string, ...values: string[]) => values.some(value => value.toLowerCase().includes(query.trim().toLowerCase()));
@@ -112,7 +114,10 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
     const operation: Pending = action ? {
       id:crypto.randomUUID(), create:action.action === "create_key",
       rename:action.action === "rename_key" ? action : undefined,
-      settings:action.action === "set_group_access_programs" ? action : undefined,
+      settings:action.action === "set_group_access_programs" ? {
+        id:action.id, enabled:action.enabled, tokenEnabled:action.token_verification?.enabled,
+        keyConfigured:action.token_verification?.api_key === undefined ? undefined : !!action.token_verification.api_key,
+      } : undefined,
     } : pending!;
     if (action) setSuccess("");
     try {
@@ -127,7 +132,10 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
       if (operation.rename && !result.keys.some(key => key.id === operation.rename?.id && key.name === operation.rename.name)) {
         throw new Error("回执未确认本次重命名。请核对原操作，不要重复提交。");
       }
-      if (operation.settings && !result.groups.some(group => group.id === operation.settings?.id && group.require_access_programs === operation.settings.enabled)) {
+      const settings = operation.settings;
+      if (settings && !result.groups.some(group => group.id === settings.id && group.require_access_programs === settings.enabled
+        && (settings.tokenEnabled === undefined || group.token_verification?.enabled === settings.tokenEnabled)
+        && (settings.keyConfigured === undefined || group.token_verification?.key_configured === settings.keyConfigured))) {
         throw new Error("回执未确认本次分组设置。请核对原操作。");
       }
       await cache.cancelQueries({queryKey:options.queryKey});
@@ -531,6 +539,14 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
   const [channels,setChannels] = useState(initial?.channels || []);
   const [disabled,setDisabled] = useState(initial?.disabled || []);
   const [requireAccessPrograms,setRequireAccessPrograms] = useState(edit.type === "groupSettings" && edit.group.require_access_programs === true);
+  const tokenSettings = edit.type === "groupSettings" ? edit.group.token_verification : undefined;
+  const [verifyTokens,setVerifyTokens] = useState(tokenSettings?.enabled ?? false);
+  const [openAIKey,setOpenAIKey] = useState("");
+  const [clearOpenAIKey,setClearOpenAIKey] = useState(false);
+  const replacementKey = clearOpenAIKey ? "" : openAIKey.trim() || undefined;
+  const tokenUpdate = tokenSettings && (tokenSettings.enabled !== verifyTokens || replacementKey !== undefined)
+    ? {enabled:verifyTokens,api_key:replacementKey} : undefined;
+  const tokenSettingsValid = !verifyTokens || (replacementKey === undefined ? tokenSettings?.key_configured : !!replacementKey);
   const [candidate,setCandidate] = useState("");
   const [upstream,setUpstream] = useState(() => {
     if (edit.type !== "site") return "";
@@ -551,8 +567,8 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
     edit.type === "create" ? (name.trim() ? {action:"create_key",name:name.trim()} : undefined) :
     edit.type === "renameKey" ? (name.trim() && name.trim() !== edit.key.name ? {action:"rename_key",id:edit.key.id,name:name.trim()} : undefined) :
     edit.type === "rename" ? (name.trim() && name.trim() !== initialName ? {action:"rename_group",id:edit.group.id,model:edit.group.model,name:name.trim()} : undefined) :
-    edit.type === "groupSettings" ? (requireAccessPrograms !== edit.group.require_access_programs
-      ? {action:"set_group_access_programs",id:edit.group.id,model:edit.group.model,enabled:requireAccessPrograms} : undefined) :
+    edit.type === "groupSettings" ? (tokenSettingsValid && (requireAccessPrograms !== edit.group.require_access_programs || tokenUpdate)
+      ? {action:"set_group_access_programs",id:edit.group.id,model:edit.group.model,enabled:requireAccessPrograms,token_verification:tokenUpdate} : undefined) :
     edit.type === "group" ? (name.trim() && model ? {action:"save_group",id:edit.group.id,name:name.trim() === initialName ? edit.group.name : name.trim(),model,channels,disabled} : undefined) :
     upstream ? {action:"site_channel", id:edit.group.id, model:edit.group.model, account_id:edit.account, site_group_id:edit.siteGroup, upstream_model:upstream} : undefined;
   function apply(event:FormEvent) {
@@ -565,10 +581,30 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
     setChannels(next);
   }
   let fields:ReactNode;
-  if (edit.type === "groupSettings") fields = <label className="dialog-field-full routing-access-programs">
+  if (edit.type === "groupSettings") fields = <><label className="dialog-field-full routing-access-programs">
     <input type="checkbox" role="switch" checked={requireAccessPrograms} onChange={event => setRequireAccessPrograms(event.target.checked)} />
     首个 SSE 事件的 access_programs 为空时切换渠道
-  </label>;
+  </label>
+    {tokenSettings && <>
+      <label className="dialog-field-full routing-access-programs">
+        <input type="checkbox" role="switch" checked={verifyTokens} onChange={event => {
+          setVerifyTokens(event.target.checked);
+          if (event.target.checked) setClearOpenAIKey(false);
+        }} />
+        OpenAI 输入 Token 核验
+      </label>
+      <label className="dialog-field dialog-field-full">OpenAI API Key
+        <input type="password" autoComplete="new-password" maxLength={512} value={openAIKey}
+          placeholder={tokenSettings.key_configured ? "已配置，留空保留" : "sk-…"} disabled={clearOpenAIKey}
+          required={verifyTokens && !tokenSettings.key_configured}
+          onChange={event => setOpenAIKey(event.target.value)} />
+      </label>
+      {tokenSettings.key_configured && !verifyTokens && <label className="dialog-field-full routing-access-programs">
+        <input type="checkbox" checked={clearOpenAIKey} onChange={event => setClearOpenAIKey(event.target.checked)} />
+        清除已配置的 Key
+      </label>}
+    </>}
+  </>;
   if (edit.type === "site") fields = <>
     <p className="dialog-field-full">对外模型 {edit.group.model} · 加到「{routeGroupDisplayName(edit.group)}」末尾。</p>
     {edit.keyCount > 1 && <p className="dialog-field-full">这会同时影响使用该分组的 {edit.keyCount} 个 Key。</p>}

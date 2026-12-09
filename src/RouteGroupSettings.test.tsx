@@ -53,6 +53,25 @@ it("saves only the selected route group's access programs setting", async () => 
 
 const keyMenuButton = (name = "旧服务") => screen.findByRole("button",{name:`${name} 的操作`});
 
+it("requires a key to enable verification and never caches the submitted secret", async () => {
+  const group = {...base.groups[0],require_access_programs:false,token_verification:{enabled:false,key_configured:false}};
+  const next = {...base,revision:"r2",groups:[{...group,token_verification:{enabled:true,key_configured:true}}]};
+  const {mutations,client} = setup(() => Response.json(next),{...base,groups:[group]}, {}, undefined, "groups");
+  fireEvent.click(await screen.findByRole("button",{name:"设置"}));
+  fireEvent.click(screen.getByRole("switch",{name:"OpenAI 输入 Token 核验"}));
+  expect(screen.getByRole("button",{name:"确认保存"})).toBeDisabled();
+  const password = screen.getByLabelText("OpenAI API Key");
+  expect(password).toHaveAttribute("type","password");
+  fireEvent.change(password,{target:{value:"sk-fixture-verifier"}});
+  fireEvent.click(screen.getByRole("button",{name:"确认保存"}));
+  await screen.findByText("已保存并核对。");
+  expect(mutations[0].token_verification).toEqual({enabled:true,api_key:"sk-fixture-verifier"});
+  expect(JSON.stringify(client.getQueryData(["route-groups","one"]))).not.toContain("sk-fixture-verifier");
+  fireEvent.click(screen.getByRole("button",{name:"设置"}));
+  expect(screen.getByRole("switch",{name:"OpenAI 输入 Token 核验"})).toBeChecked();
+  expect(screen.getByLabelText("OpenAI API Key")).toHaveValue("");
+});
+
 async function openKeyMenu(name?:string) {
   const trigger = await keyMenuButton(name);
   if (trigger.getAttribute("aria-expanded") !== "true") fireEvent.click(trigger);

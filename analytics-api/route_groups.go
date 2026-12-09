@@ -17,23 +17,29 @@ import (
 const routeGroupsPath = "/v1/route-groups"
 
 type routeGroupMutation struct {
-	Revision   string          `json:"revision"`
-	Operation  string          `json:"operation_id"`
-	Action     string          `json:"action"`
-	ID         string          `json:"id,omitempty"`
-	Name       string          `json:"name,omitempty"`
-	Model      string          `json:"model,omitempty"`
-	Channels   *[]string       `json:"channels,omitempty"`
-	Disabled   *[]string       `json:"disabled,omitempty"`
-	Enabled    *bool           `json:"enabled,omitempty"`
-	Group      json.RawMessage `json:"group,omitempty"`
-	Definition json.RawMessage `json:"definition,omitempty"`
-	Account    string          `json:"account_id,omitempty"`
-	SiteGroup  int64           `json:"site_group_id,omitempty"`
-	Upstream   string          `json:"upstream_model,omitempty"`
+	Revision          string                       `json:"revision"`
+	Operation         string                       `json:"operation_id"`
+	Action            string                       `json:"action"`
+	ID                string                       `json:"id,omitempty"`
+	Name              string                       `json:"name,omitempty"`
+	Model             string                       `json:"model,omitempty"`
+	Channels          *[]string                    `json:"channels,omitempty"`
+	Disabled          *[]string                    `json:"disabled,omitempty"`
+	Enabled           *bool                        `json:"enabled,omitempty"`
+	TokenVerification *routeGroupTokenVerification `json:"token_verification,omitempty"`
+	Group             json.RawMessage              `json:"group,omitempty"`
+	Definition        json.RawMessage              `json:"definition,omitempty"`
+	Account           string                       `json:"account_id,omitempty"`
+	SiteGroup         int64                        `json:"site_group_id,omitempty"`
+	Upstream          string                       `json:"upstream_model,omitempty"`
 	// Older clients supplied a calling key. Accept the field during rollout,
 	// but only the selected group and site evidence determine the mutation.
 	CallingKey string `json:"calling_key_id,omitempty"`
+}
+
+type routeGroupTokenVerification struct {
+	Enabled bool    `json:"enabled"`
+	APIKey  *string `json:"api_key,omitempty"`
 }
 
 type targetRouteGroup struct {
