@@ -794,5 +794,5 @@ it("removes Gemini and Codex models with historical Tool use failures", () => {
     buildOptimizationPlan(s, ["tool", "compaction"]).changes.map(
       (c) => c.model,
     ),
-  ).toEqual(["claude-opus-4-8"]);
+  ).toEqual(["gemini-3.1-pro", "codex-auto-review"]);
 });
