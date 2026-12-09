@@ -32,7 +32,7 @@ const items: { kind: Kind; label: string; description: string }[] = [
   {
     kind: "tool-use",
     label: "Tool use 检测",
-    description: "当前模型 · custom exec 调用",
+    description: "当前模型 · 按模型协议检测工具调用",
   },
   {
     kind: "quality",

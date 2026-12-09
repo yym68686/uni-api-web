@@ -472,10 +472,7 @@ func (s *Service) runConfiguredCheck(ctx context.Context, c *configuredCheck, ta
 		if c.Model == "" {
 			return s.expandConfiguredToolChecks(ctx, c, target, run, availableModels, result)
 		}
-		configured := false
-		for _, model := range candidates {
-			configured = configured || model == c.Model
-		}
+		configured := slices.Contains(subToolUseModels(models), c.Model)
 		if !availableModels[c.Model] && !configured {
 			return errors.New("该模型当前没有可用性检测成功记录，请先检测模型")
 		}

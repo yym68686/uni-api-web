@@ -215,16 +215,29 @@ it("does not let Astra quality work disable its independent availability check",
   expect(screen.getByRole("button", { name: "远程压缩检测" })).toBeEnabled();
 });
 
-it.each(["claude-opus-4-8","gemini-3.1-pro","deepseek"])('does not offer Codex capability probes for %s', async model=>{
- const fetcher=vi.fn(async(_input: string, _init?: RequestInit)=>Response.json({data:[]}));vi.stubGlobal('fetch',fetcher);
+it.each(["claude-opus-4-8","gemini-4-neon","deepseek"])('applies model-specific capability checks for %s', async model=>{
+ const writes:any[]=[];
+ const fetcher=vi.fn(async(_input: string, _init?: RequestInit)=>{
+  if(_init?.method==='POST')writes.push(JSON.parse(String(_init.body)));
+  return Response.json(_init?.method==='POST'?{queued:1}:{data:[]});
+ });vi.stubGlobal('fetch',fetcher);
  mount({...row,model});
  const user=userEvent.setup();
- for(const name of ['Tool use 检测','远程压缩检测']) {
-  const button=screen.getByRole('button',{name});expect(button).toBeDisabled();await user.click(button);
+ const toolUse=screen.getByRole('button',{name:'Tool use 检测'});
+ const compaction=screen.getByRole('button',{name:'远程压缩检测'});
+ if(model==='gemini-4-neon') {
+  expect(toolUse).toBeEnabled();
+  expect(compaction).toBeDisabled();
+  await user.click(toolUse);
+  await waitFor(()=>expect(writes).toEqual([{
+   kind:'tool-use',manual:true,targets:[{source_id:'do',provider:row.provider,models:['gemini-4-neon']}],
+  }]));
+ } else {
+  for(const button of [toolUse,compaction]) {expect(button).toBeDisabled();await user.click(button);}
+  await waitFor(() => expect(screen.getAllByText('不适用')).toHaveLength(5));
+  expect(fetcher.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
  }
- await waitFor(() => expect(screen.getAllByText('不适用')).toHaveLength(5));
  expect(screen.getByRole('button',{name:'可用性检测'})).toBeEnabled();
- expect(fetcher.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
 });
 
 it("keeps fingerprint actions and the latest quality summary in the independent check list", async () => {

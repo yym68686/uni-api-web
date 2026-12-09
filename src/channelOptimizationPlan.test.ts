@@ -768,7 +768,7 @@ it.each(["failed", "missing", "running"])(
   },
 );
 
-it("does not remove Claude or Gemini models due to historical Codex capability failures", () => {
+it("removes Gemini and Codex models with historical Tool use failures", () => {
   const s = optimizationFixture(),
     t = s.accounts[0].targets[0];
   const models = ["claude-opus-4-8", "gemini-3.1-pro", "codex-auto-review"];
@@ -794,5 +794,5 @@ it("does not remove Claude or Gemini models due to historical Codex capability f
     buildOptimizationPlan(s, ["tool", "compaction"]).changes.map(
       (c) => c.model,
     ),
-  ).toEqual(["codex-auto-review"]);
+  ).toEqual(["claude-opus-4-8"]);
 });
