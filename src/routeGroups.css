@@ -125,6 +125,7 @@
 .routing-usage { margin: 0; font-variant-numeric: tabular-nums; }
 .routing-usage > span { white-space: nowrap; }
 .routing-group-actions { justify-content: flex-end; }
+.routing-access-programs { display: flex; align-items: start; gap: 8px; overflow-wrap: anywhere; }
 .routing-workspace .routing-empty { margin: 0; padding: 18px var(--routing-gutter); }
 .routing-muted { color: var(--muted); }
 .routing-footer { flex: 0 0 38px; display: grid; align-items: stretch; border-top: 1px solid var(--line); background: var(--bg); }

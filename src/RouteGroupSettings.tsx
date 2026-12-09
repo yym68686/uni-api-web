@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { ApiError, controlRequest } from "./api";
 import { CompactDialogHeader } from "./CompactDialog";
-import { CircleCheck, Copy, KeyRound, Layers, Plus, RefreshCw, Search } from "./icons";
+import { CircleCheck, Copy, KeyRound, Layers, Plus, RefreshCw, Search, Settings } from "./icons";
 import { IntentMenu } from "./IntentMenu";
 import { invalidateModelRoutes, legacyRoute, modelRouteWrites, type ModelAction } from "./modelRouteWrites";
 import { SUB_MODELS } from "./sub2apiModels";
@@ -15,6 +15,7 @@ export type { RouteGroups, RoutingGroup } from "./routeGroupData";
 type Action =
   | {action:"save_group"; id: string; name: string; model: string; channels: string[]; disabled: string[]}
   | {action:"rename_group"; id: string; name: string; model: string}
+  | {action:"set_group_access_programs"; id: string; model: string; enabled: boolean}
   | {action:"remove_group"; id: string}
   | {action:"create_key"; name: string}
   | {action:"rename_key"; id: string; name: string}
@@ -23,10 +24,11 @@ type Action =
   | {action:"site_channel"; id:string; model:string; account_id:string; site_group_id:number; upstream_model:string}
   | Assignment;
 type Edit = {type:"group"; group: RoutingGroup} | {type:"rename"; group: RoutingGroup} | {type:"renameKey"; key: CallingKey} | {type:"create"}
+  | {type:"groupSettings"; group: RoutingGroup}
   | {type:"site"; group:RoutingGroup; account:string; siteGroup:number; models:string[]; keyCount:number}
   | {type:"confirm"; title:string; description:string; action:Action};
 type Assignment = Extract<ModelAction,{action:"assign"}>;
-type Pending = { id: string; create: boolean; rename?: Extract<Action,{action:"rename_key"}> };
+type Pending = {id:string; create:boolean; rename?:Extract<Action,{action:"rename_key"}>; settings?:Extract<Action,{action:"set_group_access_programs"}>};
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : "无法确认在线配置。";
 const matches = (query: string, ...values: string[]) => values.some(value => value.toLowerCase().includes(query.trim().toLowerCase()));
@@ -107,7 +109,11 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
     setBusy(true);
     setFeedback("");
     const checking = !action;
-    const operation: Pending = action ? {id:crypto.randomUUID(), create:action.action === "create_key", rename:action.action === "rename_key" ? action : undefined} : pending!;
+    const operation: Pending = action ? {
+      id:crypto.randomUUID(), create:action.action === "create_key",
+      rename:action.action === "rename_key" ? action : undefined,
+      settings:action.action === "set_group_access_programs" ? action : undefined,
+    } : pending!;
     if (action) setSuccess("");
     try {
       const result = await controlRequest<RouteGroups>(action?.action === "site_channel" ? path + "/site-channel" : path, {
@@ -120,6 +126,9 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
       const {created, persistence_pending, ...view} = result;
       if (operation.rename && !result.keys.some(key => key.id === operation.rename?.id && key.name === operation.rename.name)) {
         throw new Error("回执未确认本次重命名。请核对原操作，不要重复提交。");
+      }
+      if (operation.settings && !result.groups.some(group => group.id === operation.settings?.id && group.require_access_programs === operation.settings.enabled)) {
+        throw new Error("回执未确认本次分组设置。请核对原操作。");
       }
       await cache.cancelQueries({queryKey:options.queryKey});
       cache.setQueryData(options.queryKey, view);
@@ -306,6 +315,9 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
                           : begin({type:"group",group:channel ? {...group,channels:[...group.channels,channel.name]} : group})}>
                         {attached ? "已在分组" : "加入分组"}
                       </button> : <>
+                      <button type="button" className="button small" aria-label="设置" title="分组设置"
+                        disabled={!writable || group.require_access_programs === undefined}
+                        onClick={event => begin({type:"groupSettings",group},event.currentTarget)}><Settings aria-hidden="true" /></button>
                       <button type="button" className="button small" disabled={!writable} onClick={() => begin({type:"rename",group})}>重命名</button>
                       <button type="button" className="button small" disabled={!writable || !!group.legacy_key_id || count > 0}
                         title={count ? "先从调用 Key 解除分组引用" : undefined}
@@ -518,6 +530,7 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
   const [modelQuery,setModelQuery] = useState("");
   const [channels,setChannels] = useState(initial?.channels || []);
   const [disabled,setDisabled] = useState(initial?.disabled || []);
+  const [requireAccessPrograms,setRequireAccessPrograms] = useState(edit.type === "groupSettings" && edit.group.require_access_programs === true);
   const [candidate,setCandidate] = useState("");
   const [upstream,setUpstream] = useState(() => {
     if (edit.type !== "site") return "";
@@ -533,11 +546,13 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
   const visibleAdditional = modelOptions.additional.filter(item => item === model || matches(modelQuery,item));
   const available = Object.entries(current.providers).filter(([,names]) => names.includes(model)).map(([id]) => id).filter(id => !channels.includes(id)).sort();
   const changed = savedRevision !== current.revision;
-  const title = edit.type === "rename" ? "重命名分组" : edit.type === "renameKey" ? "重命名 API Key" : edit.type === "group" ? (initial?.id ? "编辑路由分组" : "创建路由分组") : edit.type === "site" ? "站点渠道加入路由分组" : edit.type === "confirm" ? edit.title : "创建调用 API Key";
+  const title = edit.type === "groupSettings" ? "分组设置" : edit.type === "rename" ? "重命名分组" : edit.type === "renameKey" ? "重命名 API Key" : edit.type === "group" ? (initial?.id ? "编辑路由分组" : "创建路由分组") : edit.type === "site" ? "站点渠道加入路由分组" : edit.type === "confirm" ? edit.title : "创建调用 API Key";
   const action:Action | undefined = edit.type === "confirm" ? edit.action :
     edit.type === "create" ? (name.trim() ? {action:"create_key",name:name.trim()} : undefined) :
     edit.type === "renameKey" ? (name.trim() && name.trim() !== edit.key.name ? {action:"rename_key",id:edit.key.id,name:name.trim()} : undefined) :
     edit.type === "rename" ? (name.trim() && name.trim() !== initialName ? {action:"rename_group",id:edit.group.id,model:edit.group.model,name:name.trim()} : undefined) :
+    edit.type === "groupSettings" ? (requireAccessPrograms !== edit.group.require_access_programs
+      ? {action:"set_group_access_programs",id:edit.group.id,model:edit.group.model,enabled:requireAccessPrograms} : undefined) :
     edit.type === "group" ? (name.trim() && model ? {action:"save_group",id:edit.group.id,name:name.trim() === initialName ? edit.group.name : name.trim(),model,channels,disabled} : undefined) :
     upstream ? {action:"site_channel", id:edit.group.id, model:edit.group.model, account_id:edit.account, site_group_id:edit.siteGroup, upstream_model:upstream} : undefined;
   function apply(event:FormEvent) {
@@ -550,6 +565,10 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
     setChannels(next);
   }
   let fields:ReactNode;
+  if (edit.type === "groupSettings") fields = <label className="dialog-field-full routing-access-programs">
+    <input type="checkbox" role="switch" checked={requireAccessPrograms} onChange={event => setRequireAccessPrograms(event.target.checked)} />
+    首个 SSE 事件的 access_programs 为空时切换渠道
+  </label>;
   if (edit.type === "site") fields = <>
     <p className="dialog-field-full">对外模型 {edit.group.model} · 加到「{routeGroupDisplayName(edit.group)}」末尾。</p>
     {edit.keyCount > 1 && <p className="dialog-field-full">这会同时影响使用该分组的 {edit.keyCount} 个 Key。</p>}
@@ -601,7 +620,7 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
       </ol>
   </>;
   const content = <>
-        <CompactDialogHeader context={edit.type === "renameKey" ? edit.key.name : undefined} busy={busy || !!pending}>{title}</CompactDialogHeader>
+        <CompactDialogHeader context={edit.type === "renameKey" ? edit.key.name : edit.type === "groupSettings" ? routeGroupDisplayName(edit.group) : undefined} busy={busy || !!pending}>{title}</CompactDialogHeader>
         <form className="compact-dialog-form" onSubmit={apply}>
           <div className="compact-dialog-scroll">
             <fieldset className="dialog-field-grid" disabled={busy || !!pending}>{fields}</fieldset>

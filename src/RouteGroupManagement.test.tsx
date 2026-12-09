@@ -99,7 +99,8 @@ it("puts all filters outside the table and sends a metadata-only rename for an i
   expect(within(toolbar as HTMLElement).getByRole("searchbox")).toBeVisible();
   expect(screen.queryByRole("heading",{name:"分组管理"})).toBeNull();
   const actions = within(row.lastElementChild as HTMLElement);
-  expect(actions.getAllByRole("button").map(button => button.textContent)).toEqual(["重命名","删除"]);
+  expect(actions.getByRole("button",{name:"设置"})).toBeDisabled();
+  expect(actions.getAllByRole("button").map(button => button.getAttribute("aria-label") || button.textContent)).toEqual(["设置","重命名","删除"]);
   expect(actions.getByRole("button",{name:"删除"})).toBeDisabled();
   fireEvent.click(actions.getByRole("button",{name:"重命名"}));
   const dialog = within(screen.getByRole("dialog",{name:"重命名分组"}));

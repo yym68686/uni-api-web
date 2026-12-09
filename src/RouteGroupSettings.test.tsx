@@ -13,7 +13,7 @@ const overview: RouteGroups = {...base,
 
 afterEach(() => vi.unstubAllGlobals());
 
-function setup(reply:(body:Record<string,unknown>)=>Response|Promise<Response>, view=base, props:Partial<Pick<Parameters<typeof RouteGroupSettings>[0],"channel"|"site">>={}, readKey?:(id:string|null)=>Response|Promise<Response>) {
+function setup(reply:(body:Record<string,unknown>)=>Response|Promise<Response>, view=base, props:Partial<Pick<Parameters<typeof RouteGroupSettings>[0],"channel"|"site">>={}, readKey?:(id:string|null)=>Response|Promise<Response>, page:"keys"|"groups"="keys") {
   const mutations:Record<string,unknown>[] = [];
   const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
   vi.stubGlobal("fetch",vi.fn(async (_url:string, init:RequestInit) => {
@@ -27,10 +27,29 @@ function setup(reply:(body:Record<string,unknown>)=>Response|Promise<Response>, 
   }));
   render(<QueryClientProvider client={client}>{props.channel || props.site
     ? <RouteGroupSettings source="one" sourceName="来源" close={() => {}} {...props} />
-    : <RouteGroupSettings source="one" sourceName="来源" page="keys" />}
+    : <RouteGroupSettings source="one" sourceName="来源" page={page} />}
   </QueryClientProvider>);
   return {mutations,client};
 }
+
+it("saves only the selected route group's access programs setting", async () => {
+  const group = {...base.groups[0],require_access_programs:false};
+  const next = {...base,revision:"r2",groups:[{...group,require_access_programs:true}]};
+  const {mutations} = setup(() => Response.json(next),{...base,groups:[group]}, {}, undefined, "groups");
+  fireEvent.click(await screen.findByRole("button",{name:"设置"}));
+  const toggle = screen.getByRole("switch");
+  expect(toggle).not.toBeChecked();
+  expect(screen.getByRole("button",{name:"确认保存"})).toBeDisabled();
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole("button",{name:"确认保存"}));
+  await screen.findByText("已保存并核对。");
+  expect(mutations).toEqual([{
+    action:"set_group_access_programs",revision:"r1",operation_id:expect.any(String),
+    id:group.id,model:group.model,enabled:true,
+  }]);
+  fireEvent.click(screen.getByRole("button",{name:"设置"}));
+  expect(screen.getByRole("switch")).toBeChecked();
+});
 
 const keyMenuButton = (name = "旧服务") => screen.findByRole("button",{name:`${name} 的操作`});
 

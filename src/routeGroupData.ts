@@ -4,6 +4,7 @@ import type { Channel } from "./types";
 export type RoutingGroup = {
   id: string; name: string; model: string; channels: string[]; disabled: string[]; legacy_key_id?: string;
   source_key_id?: string;
+  require_access_programs?: boolean;
 };
 export type CallingKey = {
   id: string; name: string; prefix: string; enabled: boolean; protected: boolean; models: Record<string, string | null>;
