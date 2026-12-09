@@ -138,8 +138,8 @@ func TestSubSyncSelectedModelsReachEveryProbeStage(t *testing.T) {
 				gotCalls[k] = v
 			}
 			mu.Unlock()
-			if !test.disabled && len(selected) > 0 && gotCalls["gemini-4-argon"] != 1 {
-				t.Fatal("missing Gemini availability", gotCalls)
+			if !test.disabled && len(selected) > 0 && gotCalls["gemini-4-argon"] != 2 {
+				t.Fatal("Gemini availability/tool-use probes were not both scoped", gotCalls)
 			}
 			if !test.disabled && len(selected) > 1 && (gotCalls["gpt-6.1-sol"] != 3+subFixtureTierProbeCountForModel("gpt-6.1-sol") || gotCalls["extra-selected"] != 1) {
 				t.Fatal("availability/compression/tools not scoped", gotCalls)
