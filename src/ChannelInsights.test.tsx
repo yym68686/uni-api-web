@@ -20,7 +20,7 @@ const row = { source_id: "source-two", provider: "same", model: "gpt-6-astra", u
 const installed = { source_id: row.source_id!, provider: row.provider, account_id: "account", group_id: 7, api_key_id: "key-scope", source_name: "来源二", key_position: 2, key_prefix: "masked", models: [row.model], manageable: true, revision: "r2" } as InstalledChannel;
 function setup(children: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return { ...render(<QueryClientProvider client={client}><Tooltip.Provider>{children}</Tooltip.Provider></QueryClientProvider>), user: userEvent.setup() };
+  return { ...render(<QueryClientProvider client={client}><Tooltip.Provider>{children}</Tooltip.Provider></QueryClientProvider>), user: userEvent.setup(), client };
 }
 
 it("combines successful detection counts once and keeps the latest outcome across both paths", () => {
@@ -67,6 +67,7 @@ it("loads secrets only on demand and removes the exact imported binding after co
   vi.stubGlobal("fetch", fetchMock);
   const removed = vi.fn();
   const app = setup(<ChannelAccess row={target} imports={{ data: { data: [installed, binding] } } as SubImportsQuery} onRemoved={removed} />);
+  app.client.setQueryData(["route-groups", target.source_id], { groups: [] });
   expect(fetchMock).not.toHaveBeenCalled();
   await app.user.click(screen.getByRole("button", { name: "显示" }));
   expect(await screen.findByText("fixture-business-key")).toBeVisible();
@@ -79,6 +80,7 @@ it("loads secrets only on demand and removes the exact imported binding after co
   expect(fetchMock).toHaveBeenCalledTimes(1);
   await app.user.click(screen.getByRole("button", { name: "确认移除" }));
   await waitFor(() => expect(removed).toHaveBeenCalledOnce());
+  expect(app.client.getQueryState(["route-groups", target.source_id])?.isInvalidated).toBe(true);
   const mutation = fetchMock.mock.calls.find(([, init]) => init?.method === "PATCH");
   expect(JSON.parse(String(mutation?.[1]?.body))).toEqual({ action: "delete", account_id: "account", group_id: 7, source_id: "source-two", api_key_id: "key-scope", provider: target.provider, revision: "r2" });
 });

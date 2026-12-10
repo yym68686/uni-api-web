@@ -108,6 +108,8 @@ func subGateway(ctx context.Context, src controlSource, method, path string, bod
 				return nil, 400, errors.New("来源路由引用的渠道或模型已变化；未提交本来源修改，请重新核对")
 			case "Group contains an invalid or unavailable channel or model":
 				return nil, 400, errors.New("路由分组仍引用无效渠道或模型；配置未更改，请核对分组成员")
+			case "Edit the routing group before editing its channels here":
+				return nil, 400, errors.New("该渠道属于路由分组，当前网关不支持直接删除；请更新 uni-api 后重试")
 			case "Model protocol requires a standard HTTP API-key provider and base path":
 				return nil, 400, errors.New("此渠道不支持所选上游端点。请选择一个可用端点，或沿用渠道默认端点。配置未更改")
 			case "Invalid Gemini upstream model path":

@@ -165,6 +165,7 @@ function RemoveChannel({
       onRemoved();
       for (const name of [
         "sub2api-imports",
+        "route-groups",
         "catalog",
         "channel-controls",
         "control-catalog",
