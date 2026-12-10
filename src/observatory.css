@@ -232,7 +232,6 @@
 }
 .workspace .request-log-table .trace-status {max-width:100%}
 .workspace .request-log-id {margin-top:3px;color:var(--accent);font-size:12px;overflow-wrap:anywhere}
-.workspace .request-logs-panel .workbench-popover .search-field {min-width:0;margin:0 0 7px}
 .workspace .request-log-window {padding:8px 0}
 .sources-settings .source-item {display:grid;grid-template-columns:auto minmax(0,1fr) repeat(3,auto);padding:11px 9px;gap:8px;background:var(--surface)}
 .sources-settings .source-item > svg {color:var(--muted)}

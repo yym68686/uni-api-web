@@ -1,8 +1,31 @@
 .request-logs-panel {
   min-width: 0;
 }
+.request-logs-panel .request-log-toolbar {
+  flex-basis: 25rem;
+  flex-wrap: nowrap;
+}
+.request-logs-panel .data-heading .request-log-id-search {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+  height: 40px;
+  gap: 4px;
+  padding-inline: 8px 4px;
+}
+.request-log-id-search .icon-button {
+  flex: none;
+  width: 32px;
+  height: 32px;
+}
+.request-log-id-search .icon-button:disabled {
+  visibility: hidden;
+}
 .request-log-filters .request-log-tools { display:none; }
 @media (max-width: 780px) {
+  .request-logs-panel .request-log-toolbar {
+    flex-basis: 100%;
+  }
   .request-log-filters .request-log-tools { display:inline-flex; min-height:36px; }
   .request-logs-panel[data-tools="compact"] .request-log-filters > :not(.time-select,.log-time-button,.request-log-tools),
   .request-logs-panel[data-tools="compact"] :is(.log-extra-column,.request-log-explainer) { display:none; }

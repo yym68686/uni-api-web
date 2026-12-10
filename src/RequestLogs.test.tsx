@@ -83,15 +83,35 @@ it("ignores a previously saved ID and exposes a one-click way to clear an active
   });
   await screen.findByRole("button", { name: row.request_id });
   expect(reads).toEqual([""]);
-  await user.click(screen.getByLabelText("定位 ID", { selector: "summary" }));
+  expect(screen.getByRole("textbox", { name: "搜索请求" })).toBeVisible();
+  expect(screen.queryByLabelText("定位 ID", { selector: "summary" })).not.toBeInTheDocument();
   await user.type(screen.getByRole("textbox", { name: "搜索请求" }), "missing-id");
   expect(await screen.findByText("当前 ID 搜索没有匹配记录。")).toBeVisible();
-  expect(screen.getByLabelText("定位 ID · 已用", { selector: "summary" })).toBeVisible();
   expect(loadFilters(storage, "requests").search).toBe("");
   await user.click(screen.getByRole("button", { name: "清除 ID 搜索" }));
   expect(await screen.findByRole("button", { name: row.request_id })).toBeVisible();
-  expect(screen.getByLabelText("定位 ID", { selector: "summary" })).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "搜索请求" })).toHaveValue("");
   expect(reads).toContain("missing-id");
+});
+
+it("opens a full request trace from the inline ID search", async () => {
+  const calls: URL[] = [];
+  const user = setup(async input => {
+    const url = new URL(input, location.origin);
+    calls.push(url);
+    if (url.pathname.endsWith("/request-trace")) return Response.json(traceResult());
+    if (url.pathname.endsWith("/request-logs")) return Response.json({ data: [row], models: [] });
+    return Response.json({ data: [] });
+  });
+  await screen.findByRole("button", { name: row.request_id });
+  await user.click(screen.getByText("筛选", { selector: "summary" }));
+  await user.selectOptions(screen.getByLabelText("uni-api 来源"), "fugue");
+  await user.type(screen.getByRole("textbox", { name: "搜索请求" }), row.request_id);
+  await user.click(screen.getByRole("button", { name: "按此 ID 查看完整追踪" }));
+  await screen.findByRole("dialog", { name: "请求详情" });
+  const trace = calls.find(url => url.pathname.endsWith("/request-trace"));
+  expect(trace?.searchParams.get("request_id")).toBe(row.request_id);
+  expect(trace?.searchParams.get("source_id")).toBe("fugue");
 });
 
 it("can retry an initial log request failure without opening the filters", async () => {
@@ -318,7 +338,6 @@ it("loads logs immediately, filters on the server and can jump to the newest pag
   await user.selectOptions(screen.getByLabelText("端点筛选"), "/v1/messages");
   await user.selectOptions(screen.getByLabelText("流式状态筛选"), "false");
   await user.selectOptions(screen.getByLabelText("请求状态筛选"), "failed");
-  await user.click(document.querySelector<HTMLElement>(".request-logs-panel .workbench-disclosure:first-child summary")!);
   await user.type(screen.getByLabelText("搜索请求"), "exact-id");
   await waitFor(() =>
     expect(calls.at(-1)?.searchParams.get("search")).toBe("exact-id"),

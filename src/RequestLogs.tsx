@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowUpRight,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -193,6 +194,7 @@ export function RequestLogsPage({
   const [auto, setAuto] = useState(false);
   const [search, setSearch] = useState(filters.search.trim());
   const [composing, setComposing] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
   const intent = useRef<number | null>(null);
   const autoActive = auto && page === 0 && !exact;
   function leavePage() {
@@ -517,10 +519,11 @@ export function RequestLogsPage({
           ]} />
           <WorkbenchNotice urgent label="请求日志读取失败" messages={[error && `${refreshError && data ? "刷新失败，保留当前日志。" : ""}${error.message}`]} />
         </div>
-        <div className="workbench-tools">
-          <WorkbenchDisclosure label="定位 ID" active={!!search} icon={<Search size={14} aria-hidden="true" />}>
+        <div className="workbench-tools request-log-toolbar">
           <form
-            className="search-field"
+            className="search-field request-log-id-search"
+            role="search"
+            aria-label="请求日志"
             onSubmit={(e) => {
               e.preventDefault();
               if (!composing && search !== filters.search.trim()) {
@@ -529,30 +532,44 @@ export function RequestLogsPage({
               }
             }}
           >
-            <Search size={17} />
+            <Search size={17} aria-hidden="true" />
             <input
+              ref={searchInput}
               aria-label="搜索请求"
               placeholder="搜索 Request ID / Trace ID…"
+              autoComplete="off"
+              enterKeyHint="search"
+              spellCheck={false}
               value={filters.search}
               maxLength={512}
               onChange={(e) => change("search", e.target.value)}
               onCompositionStart={() => setComposing(true)}
               onCompositionEnd={() => setComposing(false)}
             />
-            {!!filters.search && (
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="清除搜索"
-                onClick={clearSearch}
-              >
-                <X size={14} />
-              </button>
-            )}
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="清除搜索"
+              title="清除搜索"
+              disabled={!filters.search}
+              onClick={() => {
+                clearSearch();
+                searchInput.current?.focus();
+              }}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="按此 ID 查看完整追踪"
+              title="按此 ID 查看完整追踪，不限时间"
+              disabled={!filters.search.trim() || composing}
+              onClick={() => showTrace({ id: filters.search.trim(), source: traceSource })}
+            >
+              <ArrowUpRight size={16} aria-hidden="true" />
+            </button>
           </form>
-          {!!filters.search.trim() && <button type="button" className="button small" onClick={() =>
-            showTrace({ id: filters.search.trim(), source: traceSource })}>按此 ID 查看完整追踪（不限时间）</button>}
-          </WorkbenchDisclosure>
           <WorkbenchDisclosure label={hasFilters || exact ? "筛选 · 已用" : "筛选"} icon={<Filter size={14} aria-hidden="true" />}>
       <div id="request-log-filters" className="filters request-log-filters" aria-label="日志筛选">
           <button
