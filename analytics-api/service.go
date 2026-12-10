@@ -105,6 +105,7 @@ func (s *Service) Handler() http.Handler {
 	mux.Handle("/v1/automations", control)
 	mux.Handle("/v1/automations/", control)
 	mux.Handle("/v1/channel-sites", control)
+	mux.Handle("/v1/channel-remarks", control)
 	mux.Handle("/v1/model-fingerprints", control)
 	mux.Handle("/v1/model-fingerprints/settings", control)
 	mux.Handle("/v1/channel-management", control)

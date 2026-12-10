@@ -35,6 +35,7 @@ Only the selected filter key's opaque ID is stored, never the access credential.
 - Provider configuration order by default; API key selection keeps its configured
   channel set and order. Search, model/status/balance filters, explicit sorting
   and pagination compose without changing routing.
+- 登录控制台后，可在「渠道观测」的「备注」列填写、修改或清空备注。同一来源下同一渠道的各模型行共享备注。已自定义表格的用户可在「数据列」中启用该列。
 - Remember API key, model, endpoint, streaming mode, time window, search, status, balance and sort filters
   across reloads. Reset filters in one click; deleted keys/models require an
   explicit new selection. Reopening starts on the first page.

@@ -318,6 +318,7 @@
   font-size:13px;box-shadow:0 4px 18px #0003;pointer-events:none;
 }
 .route-order-toast svg {flex:none;color:var(--green)}
+.route-order-toast + .channel-remark-toast {inset-block-end:60px}
 .route-order-feedback {overflow-wrap:anywhere;white-space:pre-wrap}
 .workspace .observation-table .channel-row-identity {display:flex;align-items:center;gap:4px;min-width:0}
 .workspace .observation-table .channel-row-identity .channel-link {flex:1;text-align:left}
@@ -405,6 +406,15 @@
 .workspace .channel-browser .table-scroll[data-group-order-editing] {overflow-anchor:none}
 .workspace .observation-table[data-columns="run"] {min-width:100%;table-layout:fixed}
 .workspace .observation-table .channel-identity {width:clamp(9rem,21vw,17rem);min-width:8.5rem;max-width:17rem}
+.workspace .observation-table .column-remark {width:clamp(8rem,16vw,14rem);min-width:8rem;max-width:14rem;text-align:start}
+.workspace .observation-table .channel-remark-button {display:flex;align-items:center;gap:6px;width:100%;min-width:0;min-height:28px;padding:0;border:0;background:none;color:inherit;text-align:start;cursor:pointer}
+.workspace .observation-table .channel-remark-button svg {flex:none;color:var(--muted)}
+.workspace .observation-table .channel-remark-button span {flex:1;width:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.workspace .observation-table .channel-remark-button:hover span,.workspace .observation-table .channel-remark-button:focus-visible span {text-decoration:underline;text-underline-offset:3px}
+.channel-remark-dialog form {display:flex;flex-direction:column;min-height:0}
+.channel-remark-dialog .compact-dialog-scroll {overflow-wrap:anywhere}
+.channel-remark-dialog textarea {display:block;width:100%;min-width:0;margin-block:6px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit;resize:vertical}
+.channel-remark-dialog .channel-remark-review > p {white-space:pre-wrap}
 .workspace .observation-table .observation-multiplier {width:112px}
 .workspace .observation-table .observation-multiplier > span {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .workspace .observation-table .observation-multiplier > .observation-rate-value {display:flex;align-items:baseline;justify-content:flex-end;gap:.25em}
@@ -412,6 +422,8 @@
 .observation-rate-value > small {color:var(--muted);flex:none;font-size:.8em}
 .workspace .observation-table[data-columns="run"][data-compact] {min-width:max(100%,440px)}
 .workspace .observation-table[data-columns="run"][data-compact][data-editing] {min-width:max(100%,512px)}
+.workspace .observation-table[data-columns="run"][data-compact]:has(.column-remark) {min-width:max(100%,568px)}
+.workspace .observation-table[data-columns="run"][data-compact][data-editing]:has(.column-remark) {min-width:max(100%,640px)}
 .workspace .observation-table[data-compact] .observation-status {width:72px}
 .workspace .observation-table[data-compact] .observation-multiplier {width:84px;font-size:11px}
 .workspace .observation-table[data-compact] :is(th,td):not(.channel-identity) {white-space:normal}

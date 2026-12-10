@@ -178,6 +178,7 @@ function managementWriteImpact(path: string, method: string, backgroundChannelAd
  const endpoint = path.split("?", 1)[0];
  if (endpoint.includes("/recharge/") ||
      endpoint === "/v1/model-quality-checks" ||
+     endpoint === "/v1/channel-remarks" ||
      endpoint === "/v1/sub2api/channel-tier-options" ||
      /^\/v1\/sub2api\/accounts(?:\/[^/]+)?\/(?:sync|sync-selected|sync-only)$/.test(endpoint) ||
      /^\/v1\/(?:sub2api\/check-curl|channel-management\/detection-settings|channel-setting-templates)$/.test(endpoint) ||

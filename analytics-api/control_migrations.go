@@ -178,6 +178,9 @@ var modelQualityHistorySQL string
 //go:embed migrations/0046_site_pending_tiers.sql
 var sitePendingTiersSQL string
 
+//go:embed migrations/0047_channel_remarks.sql
+var channelRemarksSQL string
+
 var managementRevisionTables = []string{"console_sub_models", "console_management_model_signal", "console_sub_usage", "console_management_receipt_signal", "console_management_revision_state"}
 
 type controlMigration struct {
@@ -235,6 +238,7 @@ func controlMigrations() []controlMigration {
 		{"0044_site_probe_tuning", siteProbeTuningSQL, []string{"console_site_detection_limits"}},
 		{"0045_model_quality_history", modelQualityHistorySQL, []string{"console_sources", "console_model_quality_history"}},
 		{"0046_site_pending_tiers", sitePendingTiersSQL, []string{"console_sub_models"}},
+		{"0047_channel_remarks", channelRemarksSQL, []string{"console_sources", "console_channel_remarks"}},
 	}
 }
 
@@ -243,6 +247,9 @@ func (m controlMigration) checksum() string {
 }
 
 func (m controlMigration) lockMode(table string) string {
+	if m.Version == "0047_channel_remarks" && table == "console_sources" {
+		return "SHARE ROW EXCLUSIVE"
+	}
 	if m.Version == "0045_model_quality_history" && table == "console_sources" {
 		return "SHARE ROW EXCLUSIVE"
 	}

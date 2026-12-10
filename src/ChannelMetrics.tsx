@@ -203,6 +203,7 @@ export function ChannelMetricHeaders({
 }) {
   function header(id: ObservationColumn) {
     switch (id) {
+      case "remark": return <th scope="col" className="column-remark">备注</th>;
       case "multiplier": return <th scope="col" className="observation-multiplier">倍率</th>;
       case "status": return <th className="observation-status">路由状态</th>;
       case "inflight": return <th className="column-run observation-inflight">
@@ -263,6 +264,7 @@ export function ChannelMetricCells({
   compact = false,
   columns = observationPreset(layout, compact),
   renderDetection,
+  remarkCell,
   upstreamGroup,
 }: MetricColumnsProps & {
   row: Channel;
@@ -276,10 +278,12 @@ export function ChannelMetricCells({
   importedChannel?: boolean;
   stale?: boolean;
   metricsUnavailable?: boolean;
+  remarkCell?: ReactNode;
   upstreamGroup?: GroupRejection;
 }) {
   function cell(id: ObservationColumn) {
     switch (id) {
+      case "remark": return remarkCell;
       case "multiplier": {
         const value = row.billing_multiplier;
         return <td className="observation-multiplier mono">

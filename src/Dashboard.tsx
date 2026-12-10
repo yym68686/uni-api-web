@@ -85,6 +85,7 @@ import { useRouteSorting } from "./routeSorting";
 
 import { SiteLink, useChannelSites, dashboardURL } from "./ChannelSite";
 import { ChannelAccess } from "./ChannelAccess";
+import { ChannelRemarkCell, ChannelRemarkEditor, ChannelRemarkToast, useChannelRemarks, type EditorTarget } from "./ChannelRemarks";
 import { ChannelSettings } from "./ChannelSettings";
 import { TrendDataTable, TrendViewSwitch, type TrendMode } from "./TrendView";
 import { ChannelDetailTrends } from "./ChannelDetailTrends";
@@ -857,6 +858,8 @@ export default function Dashboard({
     [guide, setGuide] = useState(false),
     [menu, setMenu] = useState(false),
     [refresh, setRefresh] = useState(0);
+  const [remarkEditor, setRemarkEditor] = useState<EditorTarget | null>(null);
+  const [remarkSaved, setRemarkSaved] = useState<number>();
 
   const [auto, setAuto] = useState(false);
   const [columnView, setColumnView] = useState<ChannelMetricLayout>("run");
@@ -864,7 +867,7 @@ export default function Dashboard({
     { key: "uni-console:channel-columns:v1", prepend: ["multiplier"] });
   const compactViewport = useCompactWorkbench();
   const compactObservation = compactViewport && !customColumns && columnView === "run";
-  const columnChoices = baseConnection.account ? observationColumns : observationColumns.filter(({ id }) => id !== "quality" && id !== "fingerprint" && !isServiceTier(id));
+  const columnChoices = baseConnection.account ? observationColumns : observationColumns.filter(({ id }) => id !== "remark" && id !== "quality" && id !== "fingerprint" && !isServiceTier(id));
   const visibleColumns = customColumns ? customColumns.filter(id => columnChoices.some(choice => choice.id === id)) : observationPreset(columnView, compactObservation, !!baseConnection.account);
   const observationLayout = customColumns ? "custom" : columnView;
   const showBalanceColumn = visibleColumns.includes("balance");
@@ -1031,6 +1034,8 @@ export default function Dashboard({
     [liveMetrics.data, view, model],
   );
   const queryClient = useQueryClient();
+  const remarksVisible = !!baseConnection.account && channelView && visibleColumns.includes("remark");
+  const channelRemarks = useChannelRemarks(baseConnection.session, remarksVisible);
   const cachedDashboardAt = restoredDashboardAt(queryClient, metricsKey);
   const snapshotScope = JSON.stringify(metricsKey);
   useEffect(() => {
@@ -1466,6 +1471,7 @@ export default function Dashboard({
     if (view === "channels" && baseConnection.account) void queryClient.invalidateQueries({queryKey:["route-groups"]});
     if (baseConnection.account && channelView) {
       void checks.refetch();
+      if (remarksVisible) void channelRemarks.refetch();
       void subQuality.refetch();
       if (rows.some(isAstraQualityRow)) void astra.refetch();
     }
@@ -1765,6 +1771,9 @@ export default function Dashboard({
   return (
     <div className="app-shell">
       {channelView && groupOrder.saved && <div className="route-order-toast" role="status"><Check size={15} aria-hidden="true" />分组顺序已保存</div>}
+      {remarkSaved !== undefined && <ChannelRemarkToast key={remarkSaved} dismiss={() => setRemarkSaved(undefined)} />}
+      {remarkEditor && <ChannelRemarkEditor target={remarkEditor} query={channelRemarks} close={() => setRemarkEditor(null)}
+        saved={() => { setRemarkEditor(null); setRemarkSaved(performance.now()); }} />}
       {groupOrder.feedback && <Dialog.Root open onOpenChange={open => { if (!open) groupOrder.dismiss(); }}>
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay" />
@@ -2410,6 +2419,9 @@ export default function Dashboard({
                               stale={staleSources.has(row.source_id || "")}
                               metricsUnavailable={!metrics.data}
                               columns={visibleColumns}
+                              remarkCell={remarksVisible && <ChannelRemarkCell target={row.source_id ? { source_id: row.source_id, provider: row.provider } : undefined}
+                                label={routeLabel} remark={channelRemarks.data?.get(providerId(row))?.remark} unavailable={channelRemarks.isError}
+                                edit={setRemarkEditor} />}
                               renderDetection={id => id === "quality" ? <LatestChannelCheck row={row} checks={checks} /> : id === "fingerprint" ? <td className="column-quality column-fingerprint"><FingerprintCell
                                 entries={observedFingerprints(row, fingerprints.index, fingerprints.members.get(providerId(row)), fingerprints.supportedModels)}
                                 error={fingerprints.error} loading={fingerprints.isPending}
