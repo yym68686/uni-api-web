@@ -13,6 +13,11 @@
   gap: 4px;
   padding-inline: 8px 4px;
 }
+@media (forced-colors: none) {
+  .search-field.request-log-id-search > input:focus-visible {
+    outline: none;
+  }
+}
 .request-log-id-search .icon-button {
   flex: none;
   width: 32px;
