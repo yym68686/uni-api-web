@@ -33,6 +33,19 @@ it("shows a labeled edit action without hover and returns keyboard focus to it o
   await waitFor(() => expect(opener).toHaveFocus());
 });
 
+it("shows GPT 6.3 Astra Standard and Fast prices without an Ultrafast price", () => {
+  const model = "gpt-6.3-astra";
+  render(<PriceSettings prices={[]} loading={false} connection={{ base: "", key: "", session: "test", account: true }} onSaved={vi.fn()} />);
+  const row = screen.getByRole("button", { name: `编辑 ${model}` }).closest("tr")!;
+  expect(within(row).getByRole("link", { name: "$16 / $80 / $0.8" })).toBeVisible();
+  expect(within(row).getByRole("cell", { name: "—" })).toBeVisible();
+  openEditor(model);
+  expect(screen.getByLabelText(model + " 输入价格")).toHaveValue(8);
+  expect(screen.getByLabelText(model + " 输出价格")).toHaveValue(40);
+  expect(screen.getByLabelText(model + " 缓存读取价格")).toHaveValue(.4);
+  expect(screen.getByRole("checkbox", { name: model + " 超过272k加价" })).toBeChecked();
+});
+
 it("shows official GPT 6.2 Standard prices and explains cache retention limits", async () => {
  render(<PriceSettings prices={[]} loading={false} connection={{base:'',key:'',session:'test',account:true}} onSaved={vi.fn()}/>);
  const user=userEvent.setup();

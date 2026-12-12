@@ -10,6 +10,11 @@ it("shows only published tier prices with independent cash rates", () => {
   expect(serviceTierPrice("claude-opus-5-5", "fast", now)!.rate).toEqual([8,40,.4,10,16]);
 });
 
+it("shows the GPT-6.3 Astra Fast rate with no Ultrafast reference", () => {
+  expect(serviceTierPrice("gpt-6.3-astra", "fast")?.rate).toEqual([16, 80, .8, 20, 40]);
+  expect(serviceTierPrice("gpt-6.3-astra", "ultrafast")).toBeUndefined();
+});
+
 it("transitions the GPT-6.2 Ultrafast promotion at Pacific midnight", () => {
   expect(serviceTierPrice("gpt-6.2-astra", "ultrafast", Date.parse("2027-03-01T07:59:59Z"))!.rate).toEqual([24,120,1.2,30,60]);
   expect(serviceTierPrice("gpt-6.2-astra", "ultrafast", Date.parse("2027-03-01T08:00:00Z"))!.rate).toEqual([48,240,2.4,60,120]);

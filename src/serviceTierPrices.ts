@@ -16,6 +16,7 @@ type TierReference = {
 };
 
 const references: Record<string, TierReference> = {
+  "gpt-6.3-astra": { fast: [16, 80, .8, 20, 40], source: openAI },
   "gpt-6.2-astra": { fast: [16, 80, .8, 20, 40], ultrafast: [48, 240, 2.4, 60, 120], promoted: [24, 120, 1.2, 30, 60], source: openAI },
   "gpt-6.2-sol": { fast: [4, 20, .2, 5, 10], ultrafast: [12, 60, .6, 15, 30], promoted: [6, 30, .3, 7.5, 15], source: openAI },
   "gpt-6-astra": { fast: [20, 100, 2, 25, 50], ultrafast: [60, 300, 6, 75, 150], source: openAI },

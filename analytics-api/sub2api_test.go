@@ -367,7 +367,7 @@ func TestSubAccountLifecycleIsolationAndIdempotency(t *testing.T) {
 			if !subTierModel(model) {
 				continue
 			}
-			for _, tier := range []string{"fast", "ultrafast"} {
+			for _, tier := range subSiteProbeTiers(model) {
 				if speedProbesByKey[fmt.Sprintf("Bearer key-secret-%d/%s/%s", group, model, tier)] != 1 {
 					t.Errorf("initial site sync did not probe selected %s tier for group %d model %s", tier, group, model)
 				}
@@ -430,7 +430,7 @@ func TestSubAccountLifecycleIsolationAndIdempotency(t *testing.T) {
 			if !subTierModel(model) {
 				continue
 			}
-			for _, tier := range []string{"fast", "ultrafast"} {
+			for _, tier := range subSiteProbeTiers(model) {
 				if got := speedProbesByKey[fmt.Sprintf("Bearer key-secret-%d/%s/%s", group, model, tier)]; got != want {
 					t.Errorf("unexpected tier probes after refresh for group %d model %s tier %s: got %d want %d", group, model, tier, got, want)
 				}
@@ -465,8 +465,8 @@ func TestSubAccountLifecycleIsolationAndIdempotency(t *testing.T) {
 			wantCompaction++
 		}
 		if subTierModel(model) {
-			wantSpeed += 2
-			for _, tier := range []string{"fast", "ultrafast"} {
+			wantSpeed += int32(subFixtureTierProbeCountForModel(model))
+			for _, tier := range subSiteProbeTiers(model) {
 				if speedProbes[model+"/"+tier] != 6 {
 					t.Errorf("expected six %s probes for %s across five syncs and one explicit check", tier, model)
 				}
@@ -474,12 +474,15 @@ func TestSubAccountLifecycleIsolationAndIdempotency(t *testing.T) {
 		}
 	}
 	gotSpeed := 0
+	if speedProbes["gpt-6.3-astra/ultrafast"] != 0 {
+		t.Error("unsupported Ultrafast tier reached the upstream")
+	}
 	for _, count := range speedProbes {
 		gotSpeed += count
 	}
 	mu.Unlock()
 	// Account sync tries one viable model for remote compaction. The
-	// explicit selection compacts every applicable model and tests two tiers.
+	// explicit selection compacts every applicable model and tests eligible tiers.
 	// Initial and follow-up sync probe selected speed tiers for five group runs;
 	// the explicit group check above adds one more run.
 	wantProbes := int32(6*subFixtureSyncProbeCount()) - 1 + wantCompaction + int32(5*tierProbeCount) + wantSpeed

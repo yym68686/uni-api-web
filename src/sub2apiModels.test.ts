@@ -1,8 +1,8 @@
 import {expect,it,vi,afterEach} from 'vitest';
 import {initializeSubModels,loadSubModels,saveSubModels,SUB_MODELS,subModelProtocolLabel,subModelSelectionNeedsReview} from './sub2apiModels';
 afterEach(()=>vi.unstubAllGlobals());
-it('offers GPT 6.2 models independently through Responses without expanding saved paid detection selections',()=>{
- const models=['gpt-6.2-astra','gpt-6.2-sol'],user='gpt-62-catalog-upgrade';
+it('offers GPT 6.2 and 6.3 models independently through Responses without expanding saved paid detection selections',()=>{
+ const models=['gpt-6.2-astra','gpt-6.3-astra','gpt-6.2-sol'],user='gpt-catalog-upgrade';
  const previous=SUB_MODELS.filter(m=>!models.includes(m));
  saveSubModels(user,['gpt-6-astra','gpt-6.1-sol'],previous);
  for(const model of models){

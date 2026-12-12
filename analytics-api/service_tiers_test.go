@@ -249,6 +249,44 @@ func TestServiceTierRoutingReadsOnlyCurrentModelAndScope(t *testing.T) {
 	read(fastOnly)
 }
 
+func TestGPT63AstraTierProbeDoesNotSendUltrafast(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	if !reflect.DeepEqual(subSiteProbeTiers(model), []string{"fast"}) || !supportsServiceTierProbe("gpt-6.2-astra", "ultrafast") {
+		t.Fatal("incorrect service tier selection")
+	}
+	if got := probeSiteTier(context.Background(), nil, "", "", model+"-high", "ultrafast"); got.Status != "unsupported" {
+		t.Fatal("unexpected site tier result", got)
+	}
+	scope, binding := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/observability/runtime" {
+			writeJSON(w, 200, map[string]int{"service_tier_probe_version": 1})
+			return
+		}
+		var req struct {
+			Model  string `json:"model"`
+			Tier   string `json:"tier"`
+			Verify bool   `json:"verify_only"`
+		}
+		if r.URL.Path != serviceTierProbePath || json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "public-alias" || req.Tier != "ultrafast" || !req.Verify {
+			t.Error("only a read-only alias preflight is allowed")
+			http.Error(w, "unexpected request", 500)
+			return
+		}
+		writeJSON(w, 200, serviceTierResult{Status: "ready", Scope: scope, Binding: binding, UpstreamModel: model})
+	}))
+	defer upstream.Close()
+	src := controlSource{sourceView: sourceView{ID: "s", Base: upstream.URL}, ConfigKey: "fixture-key"}
+	job := configuredCheck{Source: "s", Provider: "p", Model: "public-alias", Kind: "ultrafast"}
+	var result any
+	if err := (&Service{}).runServiceTierCheck(context.Background(), src, &job, &result); err != nil {
+		t.Fatal(err)
+	}
+	if got := result.(serviceTierResult); got.Status != "not_applicable" || got.UpstreamModel != model || job.Fingerprint != serviceTierScope(src, scope) {
+		t.Fatal("missing scoped unsupported result", got, job.Fingerprint)
+	}
+}
+
 func TestServiceTierProbeNegotiationDoesNotRepeatOrImportVerification(t *testing.T) {
 	binding, scope := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	version, realCalls, checks := 0, 0, 0

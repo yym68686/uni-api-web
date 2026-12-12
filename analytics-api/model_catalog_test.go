@@ -10,12 +10,13 @@ import (
 	"time"
 )
 
-func TestGPT62OfficialPricesAndManagementScope(t *testing.T) {
+func TestGPTAstraAndSolOfficialPricesAndManagementScope(t *testing.T) {
 	for _, tc := range []struct {
 		model, inherited           string
 		input, output, read, write float64
 	}{
 		{"gpt-6.2-astra", "gpt-6-astra", 8, 40, .4, 10},
+		{"gpt-6.3-astra", "gpt-6.2-astra", 8, 40, .4, 10},
 		{"gpt-6.2-sol", "gpt-6.1-sol", 2, 10, .1, 2.5},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
@@ -68,7 +69,7 @@ func TestGPT62OfficialPricesAndManagementScope(t *testing.T) {
 	}
 }
 
-func TestGPT62OfficialCostsAtContextBoundaryAndCachedInput(t *testing.T) {
+func TestGPTAstraAndSolOfficialCostsAtContextBoundaryAndCachedInput(t *testing.T) {
 	e := stateTestEngine(t)
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -76,6 +77,7 @@ func TestGPT62OfficialCostsAtContextBoundaryAndCachedInput(t *testing.T) {
 		costs []float64
 	}{
 		{"gpt-6.2-astra", []float64{2.216, 4.412016, 1.82}},
+		{"gpt-6.3-astra", []float64{2.216, 4.412016, 1.82}},
 		{"gpt-6.2-sol", []float64{.554, 1.103004, .455}},
 	} {
 		for _, price := range withCatalogPrices(nil) {

@@ -145,6 +145,14 @@ func (s *Service) runServiceTierCheck(ctx context.Context, src controlSource, c 
 	if target.Status != "ready" {
 		return errors.New("无法确认待检测渠道")
 	}
+	model := target.UpstreamModel
+	if model == "" {
+		model = c.Model
+	}
+	if !supportsServiceTierProbe(model, c.Kind) {
+		*result = serviceTierResult{Status: "not_applicable", CheckedAt: time.Now().Unix(), UpstreamModel: model}
+		return nil
+	}
 	out, err := serviceTierGateway(ctx, admin, c.Provider, c.Model, c.Kind, target.Scope, false)
 	if err != nil {
 		return err

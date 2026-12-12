@@ -36,7 +36,7 @@ func subFixtureProbeModel(r *http.Request) string {
 
 func TestSubAllModelsUseRequestedProtocol(t *testing.T) {
 	expected := []string{
-		"gpt-6-astra", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna",
+		"gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna",
 		"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "codex-auto-review", "glm-5.4", "glm-5.3", "glm-5.3-flash",
 		"kimi-k3.1-pro", "kimi-k3", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash", "deepseek-v4-pro", "grok-4.7", "grok-4.6",
 		"gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon",
@@ -238,6 +238,9 @@ func subFixtureTierProbeCount() int {
 }
 
 func subFixtureTierProbeCountForModel(model string) int {
+	if model == "gpt-6.3-astra" {
+		return 1
+	}
 	if subTierModel(model) {
 		return 2
 	}

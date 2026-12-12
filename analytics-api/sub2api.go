@@ -1457,13 +1457,16 @@ func (s *Service) subTestTargets(ctx context.Context, id, base, job string, qual
 				return
 			}
 			raw, _ := json.Marshal(result)
-			queueTiers := !qualityOnly && subTierProbeSelected(ctx, t.id, t.model) && subTierModel(t.model) &&
-				result.Availability.Status == "success" && result.Availability.Protocol == "responses"
+			pendingTiers := []string{}
+			if !qualityOnly && subTierProbeSelected(ctx, t.id, t.model) &&
+				result.Availability.Status == "success" && result.Availability.Protocol == "responses" {
+				pendingTiers = append(pendingTiers, subSiteProbeTiers(t.model)...)
+			}
 			n, e = s.subProbeWrite(ctx, `UPDATE console_sub_models SET state='done',
  result=$4::jsonb || CASE WHEN jsonb_typeof(result->'service_tiers')='object' THEN jsonb_build_object('service_tiers',result->'service_tiers') ELSE '{}'::jsonb END,
- pending_tiers=CASE WHEN $6 THEN ARRAY['fast','ultrafast']::text[] ELSE '{}'::text[] END,
+ pending_tiers=$6::text[],
  running_tiers='{}',
- message='' WHERE account_id=$1 AND group_id=$2 AND model=$3 AND state='running' AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$5 AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()) FOR SHARE)`, id, t.id, t.model, string(raw), job, queueTiers)
+ message='' WHERE account_id=$1 AND group_id=$2 AND model=$3 AND state='running' AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$5 AND (sync_lease_until IS NULL OR sync_lease_until>clock_timestamp()) FOR SHARE)`, id, t.id, t.model, string(raw), job, pendingTiers)
 			if e != nil {
 				log.Printf("sub_sync_write_failed stage=save_result class=%s", databaseErrorClass(e))
 				errs <- errors.New("检测结果保存失败")

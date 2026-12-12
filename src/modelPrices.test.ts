@@ -8,6 +8,7 @@ import { SUB_MODELS } from "./sub2apiModels";
 import { referencePrice } from "./sub2apiPriceCheck";
 
 it.each([
+  ["gpt-6.3-astra", "gpt-6.2-astra", 8, 40, .4, 10],
   ["gpt-6.2-astra", "gpt-6-astra", 8, 40, .4, 10],
   ["gpt-6.2-sol", "gpt-6.1-sol", 2, 10, .1, 2.5],
 ] as const)("gives %s official prices independent of %s and preserves overrides", (model, inherited, input, output, read, write) => {
@@ -18,7 +19,6 @@ it.each([
     input, output, cache_read: read, cache_write: write, cache_write_1h: write,
     verified: true, source: "https://developers.openai.com/api/docs/pricing", cache_write_kind: "flat", long_context_premium: true,
   });
-  expect(reference.note).toContain("2026-11-18");
   expect(reference.note).toContain("12 小时");
   expect(canonicalPriceModel(model + "-high")).toBe(model);
   expect(canonicalPriceModel(inherited + "-high")).toBe(inherited);

@@ -18,6 +18,20 @@ func subTierModel(model string) bool {
 	return subCapabilityModel(model) && subModelProtocol(model) == "responses"
 }
 
+func supportsServiceTierProbe(model, tier string) bool {
+	return tier != "ultrafast" || canonicalPriceModel(model) != "gpt-6.3-astra"
+}
+
+func subSiteProbeTiers(model string) []string {
+	if !subTierModel(model) {
+		return nil
+	}
+	if !supportsServiceTierProbe(model, "ultrafast") {
+		return []string{"fast"}
+	}
+	return []string{"fast", "ultrafast"}
+}
+
 // Site probes record the observed tier for a specific group and upstream
 // model. An import can bind that result to the group's installed channel.
 type subTierProbe struct {
@@ -122,6 +136,10 @@ func (s *Service) subTestSiteTiers(ctx context.Context, id, base, job, run strin
 
 func probeSiteTier(ctx context.Context, client *http.Client, base, key, model, tier string) subTierProbe {
 	out := subTierProbe{Status: "inconclusive", CheckedAt: time.Now().Unix()}
+	if !supportsServiceTierProbe(model, tier) {
+		out.Status = "unsupported"
+		return out
+	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	body := mustJSON(map[string]any{"model": model, "input": []map[string]string{{"role": "user", "content": "Reply OK."}},
