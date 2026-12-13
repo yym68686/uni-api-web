@@ -50,7 +50,7 @@ function setup(
     body: any,
   ) => Promise<Response | undefined> | Response | undefined,
   checkFixture: CheckFixture = { data: [] },
-  catalogFixture: { providers?: string[]; models?: string[]; detection?: boolean; rejections?: boolean; sorting?: boolean; routeGroups?: RouteGroups } = {},
+  catalogFixture: { providers?: string[]; models?: string[]; detection?: boolean; rejections?: boolean; sorting?: boolean; routeGroups?: RouteGroups; reasons?: Record<string, string> } = {},
 ) {
   const states: Record<string, ControlState> = {
     one: { revision: "one:0", instance_id: "one", rules: [] },
@@ -63,6 +63,8 @@ function setup(
   const sortCalls: { action: string; models?: { model: string; providers: string[] }[] }[] = [];
   const groupWrites: { action: string; channels: string[]; operation_id: string }[] = [];
   let routeGroups = catalogFixture.routeGroups;
+  const reasonFor = (provider: string) => catalogFixture.reasons?.[provider] ??
+    (catalogFixture.rejections && provider === "temp-off" ? "temporarily_disabled" : "eligible");
   let sortedOrder: string[] = [];
   vi.stubGlobal(
     "fetch",
@@ -92,8 +94,8 @@ function setup(
             upstream_model: model,
             endpoint: u.searchParams.get("endpoint") || "all",
             stream: u.searchParams.get("stream") === "true" ? true : null,
-            eligible: !(catalogFixture.rejections && provider === "temp-off"),
-            reason: catalogFixture.rejections && provider === "temp-off" ? "temporarily_disabled" : "eligible",
+            eligible: reasonFor(provider) === "eligible",
+            reason: reasonFor(provider),
             stats: {
               ...emptyStats(),
               success: 7,
@@ -1383,6 +1385,112 @@ it("moves a channel to the true source-first position while retaining hidden cha
  expect(app.writes[0].source).toBe("one");
  expect(app.writes[0].body.order).toEqual(["visible-second","visible-first","hidden"]);
  app.unmount();app.client.clear();
+});
+
+it("shows inherited stops in a group without saving them as group disables or blocking a local re-enable", async () => {
+  const providers = ["inherited", "local", "cooling", "no-key", "available"];
+  const reasons: Record<string, string> = {
+    inherited: "temporarily_disabled", local: "temporarily_disabled",
+    cooling: "channel_cooldown", "no-key": "no_provider_key",
+  };
+  history.replaceState(null, "", "#" + new URLSearchParams({view:"channels", scope:"1", routeGroup: JSON.stringify(["one","g"])}));
+  const app = setup(false, undefined, {data:[]}, {
+    providers, reasons,
+    routeGroups: {
+      revision:"r1", writable:true, keys:[],
+      groups:[{id:"g", name:"固定分组", model:"m", channels:providers, disabled:["local"]}],
+      providers:Object.fromEntries(providers.map(provider => [provider,["m"]])),
+    },
+  });
+  await screen.findByRole("button", {name:"查看 inherited m 详情"}, {timeout:5000});
+  await app.user.click(tool("调整顺序"));
+  const box = (name: string) => screen.getByLabelText(`组内停用 One ${name} m`);
+  expect(box("inherited").closest("tr")).toHaveTextContent("临时停用");
+  expect(box("inherited")).toBeChecked();
+  expect(box("inherited")).toBeDisabled();
+  expect(box("inherited")).toHaveAccessibleDescription(/路由规则/);
+  for (const name of ["cooling", "no-key", "available"]) {
+    expect(box(name)).not.toBeChecked();
+    expect(box(name)).toBeEnabled();
+  }
+  expect(box("local")).toBeChecked();
+  expect(box("local")).toBeEnabled();
+  fireEvent.click(box("inherited"));
+  expect(screen.getByRole("button", {name:"完成调整"})).toBeEnabled();
+  await app.user.click(box("local"));
+  expect(box("local")).not.toBeChecked();
+  await app.user.click(screen.getByRole("button", {name:"取消调整"}));
+  await app.user.click(tool("调整顺序"));
+  expect(box("local")).toBeChecked();
+  expect(app.groupWrites).toHaveLength(0);
+  await app.user.click(screen.getByLabelText("置顶 One available m"));
+  await app.user.click(screen.getByRole("button", {name:"应用分组顺序"}));
+  await screen.findByText("分组顺序已保存");
+  expect(app.groupWrites).toMatchObject([{ disabled:["local"] }]);
+  expect(box("inherited")).toBeChecked();
+  await app.user.click(box("local"));
+  await app.user.click(box("available"));
+  delete reasons.local;
+  await app.user.click(screen.getByRole("button", {name:"应用分组顺序"}));
+  await waitFor(() => expect(app.groupWrites[1]).toMatchObject({ disabled:["available"] }));
+  await waitFor(() => expect(box("local")).not.toBeChecked());
+  expect(box("available")).toBeChecked();
+  expect(box("inherited")).toBeChecked();
+  delete reasons.inherited;
+  await act(async () => { await app.client.invalidateQueries({queryKey:["catalog"]}); });
+  await waitFor(() => expect(box("inherited")).not.toBeChecked());
+  expect(box("inherited")).toBeEnabled();
+  expect(app.writes).toHaveLength(0);
+  app.unmount();
+  app.client.clear();
+}, 10_000);
+
+it("keeps a Key's group stops separate from the current temporary controls", async () => {
+  history.replaceState(null, "", "#" + new URLSearchParams({view:"routing", scope:"1", keyId:"one::key", model:"m"}));
+  const reasons = {"visible-second":"temporarily_disabled", hidden:"temporarily_disabled"};
+  const app = setup(false, undefined, {data:[]}, {reasons});
+  app.states.one.rules = [{api_key_id:"key", model:"m", order:[], disabled:["hidden"]}];
+  await screen.findByRole("table");
+  await enterRoute(app);
+  const group = screen.getByLabelText("临时停用 One visible-second m");
+  const local = screen.getByLabelText("临时停用 One hidden m");
+  await waitFor(() => expect(local).toBeEnabled());
+  expect(group).toBeChecked();
+  expect(group).toBeDisabled();
+  expect(local).toBeChecked();
+  await app.user.click(local);
+  expect(local).not.toBeChecked();
+  await app.user.click(screen.getByLabelText("应用全部临时修改"));
+  await waitFor(() => expect(app.writes).toMatchObject([{source:"one",body:{api_key_id:"key",model:"m",disabled:[]}}]));
+  expect(group).toBeChecked();
+  expect(app.groupWrites).toHaveLength(0);
+  app.unmount();
+  app.client.clear();
+});
+
+it("resolves model stops per row in the all-model view and allows editing in the owning scope", async () => {
+  history.replaceState(null, "", "#view=routing");
+  const app = setup(false, undefined, {data:[]}, {models:["m", "other"]});
+  app.states.one.rules = [
+    {api_key_id:"", model:"m", order:[], disabled:["visible-second", "hidden"]},
+    {api_key_id:"", model:"", order:[], disabled:["hidden"]},
+  ];
+  await openControls(app);
+  const box = () => screen.getByLabelText("临时停用 One visible-second m");
+  expect(box()).toBeChecked();
+  expect(box()).toBeDisabled();
+  expect(screen.getByLabelText("临时停用 One visible-second other")).not.toBeChecked();
+  expect(screen.getByLabelText("临时停用 Two visible-second m")).not.toBeChecked();
+  expect(screen.getByLabelText("临时停用 One hidden m")).toBeEnabled();
+  await app.user.selectOptions(condition("模型筛选"), "m");
+  expect(box()).toBeChecked();
+  expect(box()).toBeEnabled();
+  await app.user.click(box());
+  expect(box()).not.toBeChecked();
+  await app.user.click(screen.getByLabelText("应用全部临时修改"));
+  await waitFor(() => expect(app.writes).toMatchObject([{source:"one",body:{model:"m", disabled:["hidden"]}}]));
+  app.unmount();
+  app.client.clear();
 });
 
 it("pins group channels from later pages by button or Home without leaving the page", async () => {

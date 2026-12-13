@@ -22,7 +22,7 @@ export interface ControlState {
   instance_id: string;
   rules: ControlRule[];
 }
-type ControlTarget = Pick<Channel, "source_id" | "provider">;
+type ControlTarget = Pick<Channel, "source_id" | "provider"> & Partial<Pick<Channel, "model" | "reason">>;
 interface Draft {
   source: string;
   revision: string;
@@ -53,15 +53,26 @@ export function inheritedDisabled(
   key: string,
   model: string,
   provider: string,
+  rowModel = model,
 ) {
+  // Evaluate the displayed model even when the draft covers all models.
   return rules.some(
     (r) =>
       (!r.api_key_id || r.api_key_id === key) &&
-      (!r.model || r.model === model) &&
+      (!r.model || r.model === rowModel) &&
       !(r.api_key_id === key && r.model === model) &&
       r.disabled.includes(provider),
   );
 }
+// The catalog also includes stops from assigned groups. Compare with the saved
+// scope, never the draft, or clearing a local checkbox immediately rechecks it.
+export function stoppedOutsideScope(
+  row: Pick<ControlTarget, "provider" | "reason">,
+  savedDisabled: readonly string[] = [],
+) {
+  return row.reason === "temporarily_disabled" && !savedDisabled.includes(row.provider);
+}
+
 export function useChannelControls({
   connection,
   rows,
@@ -152,6 +163,9 @@ export function useChannelControls({
     const rule = draft?.rule ||
       current || { api_key_id: rawKey, model, order: [], disabled: [] };
     const order = orderedProviders(providers, rule.order);
+    // Keep an all-model stop editable even when some individual models also
+    // have stops. Clearing it must leave those model-specific rules intact.
+    const checkModel = current?.disabled.includes(row.provider) ? model : row.model;
     return {
       source,
       id,
@@ -162,11 +176,8 @@ export function useChannelControls({
       rule,
       order,
       providers,
-      inherited: inheritedDisabled(
-        state?.data?.rules || [],
-        rawKey,
-        model,
-        row.provider,
+      inherited: stoppedOutsideScope(row, current?.disabled) || inheritedDisabled(
+        state?.data?.rules || [], rawKey, model, row.provider, checkModel,
       ),
       stale: !!draft && draft.revision !== state?.data?.revision,
       ready:
@@ -326,6 +337,7 @@ export function useChannelControls({
     } finally {
       void Promise.all([
         client.invalidateQueries({ queryKey: ["catalog"] }),
+        ...[...groups.keys()].map(source => client.invalidateQueries({ queryKey: ["route-groups", source] })),
         client.invalidateQueries({ queryKey: ["live-metrics"] }),
         client.invalidateQueries({ queryKey: ["control-catalog"] }),
         client.invalidateQueries({ queryKey: ["control-persistence"] }),
@@ -424,6 +436,24 @@ export function RoutePinButton({label, title, disabled, onClick}:{
   </button>;
 }
 
+export function RouteDisableCheckbox({ label, checked, inherited, disabled, onChange, group = false }: {
+  label: string;
+  checked: boolean;
+  inherited: boolean;
+  disabled: boolean;
+  onChange: (checked: boolean) => void;
+  group?: boolean;
+}) {
+  const hint = group
+    ? "此渠道由其他路由规则停用。请到「渠道管理 → 路由顺序」检查该模型和全部模型的停用设置。"
+    : "此渠道由其他路由规则停用。请检查对应模型、API Key 和分组的停用设置。";
+  return <label className="route-disable" title={inherited ? hint : group ? "仅在当前分组停用" : "临时停用"}>
+    <input type="checkbox" aria-label={`${group ? "组内停用" : "临时停用"} ${label}`}
+      aria-description={inherited ? hint : undefined} checked={checked || inherited}
+      disabled={disabled || inherited} onChange={event => onChange(event.target.checked)} />
+  </label>;
+}
+
 export function ChannelRowActions({ row, controls, state, disabled }: {
   row: Channel;
   controls: ChannelControls;
@@ -431,14 +461,11 @@ export function ChannelRowActions({ row, controls, state, disabled }: {
   disabled: boolean;
 }) {
   const label = `${row.source_name || row.source_id || ""} ${channelName(row)} ${row.model}`.trim();
-  const stopped = state.rule.disabled.includes(row.provider) || state.inherited;
   return <div className="route-row-actions">
     <RoutePinButton label={label} title="置顶到此来源的第一位"
       disabled={disabled || state.order[0] === row.provider} onClick={() => controls.moveToTop(row)} />
-    <label className="route-disable" title={state.inherited ? "从上级路由规则继承停用" : "临时停用"}>
-      <input type="checkbox" aria-label={`临时停用 ${label}`} checked={stopped} disabled={disabled || state.inherited}
-        onChange={event => controls.toggle(row, event.target.checked)} />
-    </label>
+    <RouteDisableCheckbox label={label} checked={state.rule.disabled.includes(row.provider)}
+      inherited={state.inherited} disabled={disabled} onChange={checked => controls.toggle(row, checked)} />
   </div>;
 }
 

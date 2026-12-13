@@ -70,7 +70,9 @@ import {
   useChannelControls,
   ChannelControlReset,
   ChannelRowActions,
+  RouteDisableCheckbox,
   RoutePinButton,
+  stoppedOutsideScope,
 } from "./ChannelControls";
 import { useChannelRouteDrag } from "./ChannelRouteDrag";
 import { useRouteGroupOrder } from "./useRouteGroupOrder";
@@ -2396,10 +2398,10 @@ export default function Dashboard({
                               {groupOrder.active && <div className="route-row-actions">
                                 <RoutePinButton label={routeLabel} title="置顶到当前分组的第一位"
                                   disabled={routeDisabled || groupOrder.channels?.[0] === row.provider} onClick={() => pinGroupChannel(row, index)} />
-                                <label className="route-disable" title="仅在当前分组停用">
-                                  <input type="checkbox" aria-label={`组内停用 ${routeLabel}`} checked={groupOrder.disabled?.includes(row.provider) ?? false}
-                                    disabled={routeDisabled} onChange={event => groupOrder.toggle(row.provider, event.target.checked)} />
-                                </label>
+                                <RouteDisableCheckbox group label={routeLabel} disabled={routeDisabled}
+                                  checked={groupOrder.active.disabled.includes(row.provider)}
+                                  inherited={stoppedOutsideScope(row, groupOrder.active.group.disabled)}
+                                  onChange={checked => groupOrder.toggle(row.provider, checked)} />
                               </div>}
                             </div></td>
                             {checkingChannels && (observedDetection.project === "quality"
