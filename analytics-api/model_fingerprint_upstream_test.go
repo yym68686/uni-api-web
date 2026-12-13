@@ -32,7 +32,7 @@ func TestFingerprintUpstreamRefreshKeepsKnownGoodOnContractChange(t *testing.T) 
 	// The fallback simulates a legacy catalog at the very same upstream SHA.
 	commit := base.commit
 	client := &http.Client{Transport: fingerprintHeadTransport(func(r *http.Request) (*http.Response, error) {
-		if r.URL.String() != fingerprintUpstreamHeadURL || r.Header.Get("Accept") != "application/vnd.github.sha" {
+		if r.URL.String() != "https://api.github.com/repositories/1368475153/commits/main" || r.Header.Get("Accept") != "application/vnd.github.sha" {
 			t.Fatalf("incorrect upstream request: %v", r)
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(commit))}, nil

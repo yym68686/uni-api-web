@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { collect, detect, loadReference, models, score, scoreCollected } from './runner.mjs';
+import { parseNumbers } from './upstream/fingerprint-core.js';
 import { analyzeSharedOutputs } from './upstream/shared-detector.ts';
 import { provisionalProbabilities } from './provisional-probabilities.ts';
 import { generateChallenges } from './upstream/challenge-browser.js';
@@ -231,7 +232,10 @@ test('partial rounds retain only valid numeric evidence and request only missing
   const c=scoreCollected(third,reference,true);
   assert.equal(calls,1);assert.equal(c.used_outputs,3);assert.equal(c.status,'match');assert.equal(new Set(c._resume.entries.map(e=>e.expected_count)).size,3);
   assert.equal(c.decision,'scored');assert.ok(c.probability>0);
-  assert.deepEqual(c.candidates,score('gpt-6-astra',fixture['gpt-6-astra'],reference).candidates);
+  const uninterrupted=fixture['gpt-6-astra'].map(({text},index)=>({text,expected_count:third.outputs[index].expected_count}));
+  for (const bank of [reference,{...reference,limitToRequestedCount:true}]) {
+    assert.deepEqual(scoreCollected(third,bank,true).candidates,score('gpt-6-astra',uninterrupted,bank).candidates);
+  }
   calls=0;
   await collect({...config,resume:c._resume},async()=>{calls++;return response(fixture['gpt-6-astra'][0].text)});
   assert.equal(calls,3,'a completed round must start over on the next explicit detection');
@@ -251,6 +255,24 @@ test('resume rejects incompatible or invalid evidence and checkpoint failure nev
   assert.equal(calls,1);
   const failed=await collect({...config,resume:initial},async()=>Response.json({error:{}},{status:429}));
   assert.deepEqual(scoreCollected(failed,reference,true)._resume.entries,initial.entries);
+});
+
+test('only new catalogs cap ranking at each requested count and still report all parsed numbers', () => {
+  const model = 'gpt-6-astra';
+  const current = {...reference, limitToRequestedCount:true};
+  const examples = fixture[model].map(({text}) => {
+    const numbers = parseNumbers(text).slice(0,292);
+    return {text:numbers.join(' '), expected_count:numbers.length};
+  });
+  for (const count of [1,2,3]) {
+    const exact = examples.slice(0,count);
+    const extra = exact.map(sample => ({...sample, text:sample.text+' 31 23 71 13 9 49 65 91'}));
+    const result = score(model,extra,current);
+    assert.equal(result.decision,count===3 ? 'scored' : 'partial');
+    assert.deepEqual(result.candidates,score(model,exact,current).candidates);
+    assert.notDeepEqual(result.candidates,score(model,extra,reference).candidates);
+    assert.deepEqual(result.diagnostics.map(item=>item.parsed_numbers),exact.map(item=>item.expected_count+8));
+  }
 });
 
 test('full reference bank, original scoring and the merged Astra/Sol class are preserved', () => {

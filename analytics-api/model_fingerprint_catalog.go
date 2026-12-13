@@ -27,7 +27,7 @@ import (
 // either the updater or the analytics service.
 const fingerprintCatalogURL = "https://raw.githubusercontent.com/yym68686/uni-api-web/fingerprint-data-v1/bundle.json"
 const fingerprintCatalogLimit = 16 << 20
-const fingerprintCatalogBuilderVersion = 3
+const fingerprintCatalogBuilderVersion = 4
 
 //go:embed fingerprint/publisher.pub
 var fingerprintPublisherKey string

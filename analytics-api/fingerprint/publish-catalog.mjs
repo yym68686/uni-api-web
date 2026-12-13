@@ -13,7 +13,7 @@ const here = name => new URL(name, import.meta.url);
 const read = name => JSON.parse(readFileSync(here(name)));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const id = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
-const catalogBuilderVersion = 3; // Keep in sync with fingerprintCatalogBuilderVersion in Go.
+const catalogBuilderVersion = 4; // Keep in sync with fingerprintCatalogBuilderVersion in Go.
 const knownFormats = {responses:'responses',openai:'chat',chat_completions:'chat',gemini:'gemini',messages:'messages',anthropic:'messages'};
 const publisher = {gpt:'openai', gemini:'google', glm:'z-ai', claude:'anthropic', grok:'x-ai', kimi:'moonshotai',
   hunyuan:'tencent', mimo:'xiaomi', muse:'meta', seed:'bytedance-seed'};
@@ -24,10 +24,11 @@ const consoleAliases = new Map([
   ['claude-opus-5.5','claude-opus-5-5'], ['claude-sonnet-5.5','claude-sonnet-5-5'],
 ]);
 const requestFields = new Set(['model','format','stream','reasoning_effort','response_models','service_tier','max_tokens','temperature']);
+const upstreamRepository = 'Ikaleio/dubias';
 const baseModels = read('models.json'), baseProtocols = read('protocols.json');
 
 async function upstream(commit, path, limit) {
-  const response = await fetch(`https://raw.githubusercontent.com/Ikaleio/lm-detector/${commit}/${path}`, {redirect:'error', signal:AbortSignal.timeout(45_000)});
+  const response = await fetch(`https://raw.githubusercontent.com/${upstreamRepository}/${commit}/${path}`, {redirect:'error', signal:AbortSignal.timeout(45_000)});
   if (!response.ok || !response.body) throw Error(`${path}: HTTP ${response.status}`);
   const chunks = [];
   let n = 0;
@@ -166,7 +167,7 @@ async function buildCatalog(commit, previous) {
     protocols:JSON.parse(Buffer.from(previous.files['protocols.json'],'base64')),
   } : previous;
   const {models,protocols,fixtures,held,deferred} = deriveCatalog(bank,detector,runs,(classId,examples)=>{
-    const scored = analyzeSharedOutputs(examples,bank,detector,{allowPartial:true});
+    const scored = analyzeSharedOutputs(examples,bank,detector,{allowPartial:true,limitToRequestedCount:true});
     const decision = scored.decision ?? (scored.results.length ? 'scored' : 'unscorable');
     return scored.used_outputs===3 && decision==='scored' && scored.prediction===classId;
   },existing);
@@ -180,7 +181,7 @@ async function buildCatalog(commit, previous) {
   const files = {
     'models.json':Buffer.from(JSON.stringify(models)),
     'protocols.json':Buffer.from(JSON.stringify(protocols)),
-    'manifest.json':Buffer.from(JSON.stringify({repository:'https://github.com/Ikaleio/lm-detector',commit,catalog_builder_version:catalogBuilderVersion,deferred,files:{
+    'manifest.json':Buffer.from(JSON.stringify({repository:`https://github.com/${upstreamRepository}`,commit,catalog_builder_version:catalogBuilderVersion,deferred,files:{
       ...sourceFiles,'data/unified_bank.json':sha(bankBytes),'data/shared_detector.bin':sha(detectorBytes),
     }})),
     'data/unified_bank.json.gz':gzipSync(bankBytes),

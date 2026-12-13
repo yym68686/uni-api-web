@@ -36,11 +36,13 @@ export function loadReference() {
   for (const entry of Object.values(modelClasses)) {
     if (!detector.model_ids.includes(entry.class_id)) throw Error('missing_reference_class');
   }
-  return { bank, detector };
+  return { bank, detector, limitToRequestedCount: manifest.catalog_builder_version >= 4 };
 }
 export function score(model, outputs, reference = loadReference()) {
   if (!models.includes(model)) throw Error('unsupported_model');
-  const analysis = analyzeSharedOutputs(outputs, reference.bank, reference.detector, { allowPartial: true });
+  const analysis = analyzeSharedOutputs(outputs, reference.bank, reference.detector, {
+    allowPartial: true, limitToRequestedCount: reference.limitToRequestedCount,
+  });
   const decision = analysis.decision ?? (analysis.results.length ? 'scored' : 'unscorable');
   // The probability is for the requested class, even when another ranks first.
   const target = modelClasses[model];

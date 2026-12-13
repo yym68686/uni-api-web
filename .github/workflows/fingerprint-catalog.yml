@@ -59,7 +59,7 @@ jobs:
             node analytics-api/fingerprint/publish-catalog.mjs --restore "$stage/next.json" "$stage/key" "$stage/branch/bundle.json" "$stage/restore.json"
             touch "$stage/branch/hold"
           else
-            upstream=$(gh api repos/Ikaleio/lm-detector/commits/main --jq .sha)
+            upstream=$(gh api repositories/1368475153/commits/main --jq .sha)
             node analytics-api/fingerprint/publish-catalog.mjs "$upstream" "$stage/next.json" "$stage/key" "$stage/branch/bundle.json"
             if test "$RESUME_UPDATES" = true && test -f "$stage/branch/hold"; then
               git -C "$stage/branch" rm -- hold

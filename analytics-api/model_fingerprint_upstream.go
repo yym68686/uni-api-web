@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const fingerprintUpstreamHeadURL = "https://api.github.com/repos/Ikaleio/lm-detector/commits/main"
+const fingerprintUpstreamHeadURL = "https://api.github.com/repositories/1368475153/commits/main"
 
 func upstreamFingerprintHead(ctx context.Context, client *http.Client) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fingerprintUpstreamHeadURL, nil)

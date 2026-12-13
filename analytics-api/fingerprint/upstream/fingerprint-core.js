@@ -21,6 +21,10 @@ export function parseNumbers(text) {
   return runs.reduce((best, run) => run.length > best.length ? run : best, []);
 }
 
+export function requestedNumbers(numbers, expectedCount) {
+  return expectedCount > 0 ? numbers.slice(0, expectedCount) : numbers;
+}
+
 export function countNumbers(numbers) {
   const counts = Array(DIMENSION).fill(0);
   numbers.forEach((number) => { counts[number - VALUE_MIN] += 1; });

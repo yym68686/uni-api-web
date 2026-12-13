@@ -1,9 +1,12 @@
 # Model fingerprints
 
-Vendored from [Ikaleio/lm-detector](https://github.com/Ikaleio/lm-detector) under
+Vendored from [Ikaleio/dubias](https://github.com/Ikaleio/dubias) (formerly lm-detector) under
 the included MIT license. `manifest.json` describes the bundled fallback data;
 `scorer-sources.json` pins the compatible upstream source digests, including the
-scoring correction from `33fb43f26670be0ed7817ab13e5c4c4731ccb76a`. Relative
+requested-count scoring rule reviewed at `dbd87fdc57e20a7f4409e54f24009154968ee680`.
+Builder v4 limits ranking and sequence checks to each challenge's requested
+count, but reports the original parsed count. Bundled and older saved catalogs
+keep their original scoring behavior. Relative
 TypeScript imports have explicit `.ts` extensions for Node 24. The full bank
 and binary detector are gzip-compressed without changing their decoded contents.
 

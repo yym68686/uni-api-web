@@ -20,7 +20,7 @@ The bundled and dynamically verified catalogs include these references:
 | `gemini-4-hydrogen` | `gemini-4-hydrogen` |
 | `deepseek-v4.1-flash-1017` | `deepseek-v4.1-flash-1017` |
 
-Scoring uses the full lm-detector bank for the active generation; unsupported
+Scoring uses the full Dubias bank for the active generation; unsupported
 models are not probed. The first signed catalog includes separate `gpt-6.2-sol`
 and `gpt-6.2-astra` classes, both using Responses with low effort.
 DeepSeek 1017 uses its existing independent low-effort class, not the older
@@ -196,8 +196,11 @@ behavior; newly supported models require opt-in. An empty saved list disables
 automatic fingerprinting. Saving settings does not start new probes or backfill
 old checks. Manual fingerprint checks and jobs already submitted are unaffected.
 
-The analytics service checks lm-detector at startup and every 15 minutes
-(`FINGERPRINT_CATALOG_SYNC=1`). It reads data at an immutable upstream commit
+The analytics service checks [Dubias](https://github.com/Ikaleio/dubias) (formerly lm-detector)
+at startup and every 15 minutes
+(`FINGERPRINT_CATALOG_SYNC=1`). It looks up the main commit using GitHub's
+stable repository ID (`1368475153`) without following redirects. It reads
+data at that immutable commit
 and runs the bundled validator against the pinned scorer and request logic.
 New IDs need a supported streaming request contract and three independently
 scorable reference examples from that contract. The builder prefers three
