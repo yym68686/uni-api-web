@@ -319,6 +319,10 @@
 .route-order-toast svg {flex:none;color:var(--green)}
 .route-order-toast + .channel-remark-toast {inset-block-end:60px}
 .route-order-feedback {overflow-wrap:anywhere;white-space:pre-wrap}
+.route-stop-scopes {display:grid;gap:8px;margin:0;padding:0;min-width:0;border:0}
+.route-stop-scopes legend {padding:0 0 8px}
+.route-stop-scopes label {display:flex;gap:8px;align-items:center;cursor:pointer}
+.route-stop-scopes input {flex:none;margin:0;accent-color:var(--accent-fill)}
 .workspace .observation-table .channel-row-identity {display:flex;align-items:center;gap:4px;min-width:0}
 .workspace .observation-table .channel-row-identity .channel-link {flex:1;text-align:left}
 .route-row-actions {display:flex;align-items:center;gap:2px}
@@ -331,7 +335,7 @@
 .observation-table .route-grip:disabled {cursor:not-allowed}
 .observation-table .route-grip svg {pointer-events:none}
 .observation-table .route-disable {cursor:pointer}
-.observation-table .route-disable input {margin:0;accent-color:var(--accent-fill)}
+.observation-table .route-disable input {cursor:inherit;margin:0;accent-color:var(--accent-fill)}
 .observation-table .route-disable:has(input:disabled) {cursor:not-allowed}
 .observation-table .route-disable input:disabled {pointer-events:none}
 .workspace .observation-table tr[data-route-dragging] > td {background:var(--selection)}

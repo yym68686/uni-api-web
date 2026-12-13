@@ -74,6 +74,7 @@ import {
   RoutePinButton,
   stoppedOutsideScope,
 } from "./ChannelControls";
+import { ChannelStopDialog, type StopTarget } from "./ChannelStopDialog";
 import { useChannelRouteDrag } from "./ChannelRouteDrag";
 import { useRouteGroupOrder } from "./useRouteGroupOrder";
 import { useSubImports } from "./sub2apiImports";
@@ -1689,6 +1690,22 @@ export default function Dashboard({
   const hasRouteDrafts = controls.drafts.size > 0;
   const routeDirty = groupOrder.active ? groupOrder.dirty : hasRouteDrafts;
   const routeSaving = groupOrder.active ? groupOrder.busy : controls.draftsPending;
+  const [stopTarget, setStopTarget] = useState<StopTarget>();
+  const [stopNotice, setStopNotice] = useState<string>();
+  useEffect(() => {
+    if (!stopNotice) return;
+    if (groupOrder.busy) {
+      setStopNotice(undefined);
+      return;
+    }
+    const timer = setTimeout(() => setStopNotice(undefined), 3000);
+    return () => clearTimeout(timer);
+  }, [stopNotice, groupOrder.busy]);
+  function inspectStop(row: Channel) {
+    if (!row.source_id) return;
+    setStopTarget({row, source:row.source_id, key:keyId.split("::").at(-1) || "",
+      group:groupOrder.active?.group, opener:document.activeElement});
+  }
   const routeActions = <div className="route-editor-actions" role="group" aria-label="请求顺序编辑">
     <button type="button" className={`button small ${routeDirty ? "primary" : ""}`}
       aria-label={routeDirty ? groupOrder.active ? "应用分组顺序" : "应用全部临时修改" : "完成调整"}
@@ -1772,7 +1789,23 @@ export default function Dashboard({
   </>;
   return (
     <div className="app-shell">
-      {channelView && groupOrder.saved && <div className="route-order-toast" role="status"><Check size={15} aria-hidden="true" />分组顺序已保存</div>}
+      {channelView && (stopNotice || groupOrder.saved) && <div className="route-order-toast" role="status"><Check size={15} aria-hidden="true" />{stopNotice || "分组顺序已保存"}</div>}
+      {stopTarget && <ChannelStopDialog target={stopTarget} session={baseConnection.session}
+        blocked={routeDirty || controls.pending || groupOrder.busy || routingSort.busy}
+        close={() => setStopTarget(undefined)}
+        saved={message => { setStopTarget(undefined); setStopNotice(message); }}
+        stopInGroup={stopTarget.group && groupOrder.active?.scope === observationGroupID(stopTarget.source, stopTarget.group.id) && !groupOrder.locked ? () => {
+          groupOrder.toggle(stopTarget.row.provider, true);
+          setStopTarget(undefined);
+        } : undefined}
+        openGroup={group => {
+          const next = {...defaultFilters, sourceId:stopTarget.source, keyId, window, provider:stopTarget.row.provider,
+            routeGroup:observationGroupID(stopTarget.source, group.id)};
+          setStopTarget(undefined);
+          setPageFilters(current => ({...current, channels:next}));
+          setEditingRoutes(null);
+          selectView("channels", next);
+        }} />}
       {remarkSaved !== undefined && <ChannelRemarkToast key={remarkSaved} dismiss={() => setRemarkSaved(undefined)} />}
       {remarkEditor && <ChannelRemarkEditor target={remarkEditor} query={channelRemarks} close={() => setRemarkEditor(null)}
         saved={() => { setRemarkEditor(null); setRemarkSaved(performance.now()); }} />}
@@ -2394,13 +2427,14 @@ export default function Dashboard({
                                   {(!model || rowSource) && <small>{!model && row.model}{!model && rowSource && " · "}{rowSource && <span className="source-label">{rowSource}</span>}</small>}
                                 </span>
                               </button>
-                              {control && <ChannelRowActions row={row} controls={controls} state={control} disabled={routeDisabled} />}
+                              {control && <ChannelRowActions row={row} controls={controls} state={control} disabled={routeDisabled} onInspect={() => inspectStop(row)} />}
                               {groupOrder.active && <div className="route-row-actions">
                                 <RoutePinButton label={routeLabel} title="置顶到当前分组的第一位"
                                   disabled={routeDisabled || groupOrder.channels?.[0] === row.provider} onClick={() => pinGroupChannel(row, index)} />
                                 <RouteDisableCheckbox group label={routeLabel} disabled={routeDisabled}
                                   checked={groupOrder.active.disabled.includes(row.provider)}
                                   inherited={stoppedOutsideScope(row, groupOrder.active.group.disabled)}
+                                  onInspect={() => inspectStop(row)}
                                   onChange={checked => groupOrder.toggle(row.provider, checked)} />
                               </div>}
                             </div></td>

@@ -39,6 +39,16 @@ export function useRouteGroupOrder(selection: Selection | undefined, editable: b
       setFeedback(null);
     }
   }, [active,busy,draft,feedback]);
+  // Temporary controls and route groups share a revision. A clean editor can
+  // follow a refreshed directory, but never rebase pending edits or conflicts.
+  useEffect(() => {
+    if (!active || !selection || dirty || busy || feedback || active.conflicted || !editable ||
+        active.revision === selection.directory.revision) return;
+    const {group, directory} = selection;
+    setDraft(current => current !== active ? current : {
+      ...current, revision:directory.revision, group, channels:group.channels, disabled:group.disabled,
+    });
+  }, [active, selection, dirty, busy, feedback, editable]);
   useEffect(() => {
     if (!saved) return;
     const timer = window.setTimeout(() => setSaved(false), 3000);
@@ -88,6 +98,7 @@ export function useRouteGroupOrder(selection: Selection | undefined, editable: b
     inFlight.current = true;
     setBusy(true);
     if (!checking) setFeedback(null);
+    setSaved(false);
     const options = routeGroupsOptions(target.source);
     try {
       const {group, channels, disabled, revision} = target;

@@ -191,6 +191,7 @@ function setup(
           if (failure) return failure;
           if (v.revision !== states[source].revision)
             return new Response("规则版本冲突，请刷新核对", { status: 409 });
+          if (routeGroups) routeGroups = {...routeGroups, revision:source + ":" + writes.length};
           states[source] = {
             ...states[source],
             revision: source + ":" + writes.length,
@@ -1407,7 +1408,7 @@ it("shows inherited stops in a group without saving them as group disables or bl
   const box = (name: string) => screen.getByLabelText(`组内停用 One ${name} m`);
   expect(box("inherited").closest("tr")).toHaveTextContent("临时停用");
   expect(box("inherited")).toBeChecked();
-  expect(box("inherited")).toBeDisabled();
+  expect(box("inherited")).toBeEnabled();
   expect(box("inherited")).toHaveAccessibleDescription(/路由规则/);
   for (const name of ["cooling", "no-key", "available"]) {
     expect(box(name)).not.toBeChecked();
@@ -1415,7 +1416,10 @@ it("shows inherited stops in a group without saving them as group disables or bl
   }
   expect(box("local")).toBeChecked();
   expect(box("local")).toBeEnabled();
-  fireEvent.click(box("inherited"));
+  await app.user.click(box("inherited"));
+  const dialog = await screen.findByRole("dialog", {name:"管理临时停用"});
+  await app.user.click(within(dialog).getByRole("button", {name:"取消"}));
+  expect(box("inherited")).toBeChecked();
   expect(screen.getByRole("button", {name:"完成调整"})).toBeEnabled();
   await app.user.click(box("local"));
   expect(box("local")).not.toBeChecked();
@@ -1456,7 +1460,7 @@ it("keeps a Key's group stops separate from the current temporary controls", asy
   const local = screen.getByLabelText("临时停用 One hidden m");
   await waitFor(() => expect(local).toBeEnabled());
   expect(group).toBeChecked();
-  expect(group).toBeDisabled();
+  expect(group).toBeEnabled();
   expect(local).toBeChecked();
   await app.user.click(local);
   expect(local).not.toBeChecked();
@@ -1478,7 +1482,7 @@ it("resolves model stops per row in the all-model view and allows editing in the
   await openControls(app);
   const box = () => screen.getByLabelText("临时停用 One visible-second m");
   expect(box()).toBeChecked();
-  expect(box()).toBeDisabled();
+  expect(box()).toBeEnabled();
   expect(screen.getByLabelText("临时停用 One visible-second other")).not.toBeChecked();
   expect(screen.getByLabelText("临时停用 Two visible-second m")).not.toBeChecked();
   expect(screen.getByLabelText("临时停用 One hidden m")).toBeEnabled();
@@ -1533,3 +1537,131 @@ it("pins group channels from later pages by button or Home without leaving the p
   app.unmount();
   app.client.clear();
 });
+
+function reviewFixture(beforeWrite?: Parameters<typeof setup>[1]) {
+  const providers = ["target", "other", "hidden"];
+  const reasons: Record<string, string> = {target:"temporarily_disabled"};
+  history.replaceState(null, "", "#" + new URLSearchParams({view:"channels", scope:"1", keyId:"one::key", routeGroup:JSON.stringify(["one","g"])}));
+  const app = setup(false, beforeWrite, {data:[]}, {providers, reasons, routeGroups:{
+    revision:"one:0", writable:true, providers:Object.fromEntries(providers.map(provider => [provider,["m"]])),
+    keys:[{id:"key", name:"Caller", prefix:"masked", models:{m:"g"}, protected:false, enabled:true}],
+    groups:[{id:"g", name:"固定分组", model:"m", channels:providers, disabled:["hidden"]}],
+  }});
+  app.states.one.rules = [
+    {api_key_id:"", model:"m", order:["other","hidden","target"], disabled:["target","other"]},
+    {api_key_id:"key", model:"", order:[], disabled:["target"]},
+    {api_key_id:"", model:"other-model", order:[], disabled:["target"]},
+  ];
+  const box = (provider = "target") => screen.getByLabelText(`组内停用 One ${provider} m`);
+  async function open() {
+    await screen.findByRole("button", {name:"查看 target m 详情"}, {timeout:5000});
+    await app.user.click(tool("调整顺序"));
+    await app.user.click(box());
+    return screen.findByRole("dialog", {name:"管理临时停用"});
+  }
+  return {...app, box, open, reasons};
+}
+
+it("restores only the selected provider in the inherited model rule and keeps group editing usable", async () => {
+  const app = reviewFixture();
+  const dialog = await app.open();
+  const apply = await within(dialog).findByRole("button", {name:"解除停用并应用"});
+  expect(dialog).toHaveTextContent("全部 API Key · m");
+  expect(within(dialog).queryByRole("radio")).not.toBeInTheDocument();
+  expect(app.writes).toHaveLength(0);
+  delete app.reasons.target;
+  await app.user.click(apply);
+  await screen.findByText("已解除所选规则中的停用");
+  expect(app.writes).toEqual([{source:"one",body:{action:"set", revision:"one:0", api_key_id:"", model:"m",
+    order:["other","hidden","target"], disabled:["other"]}}]);
+  expect(app.groupWrites).toHaveLength(0);
+  await waitFor(() => expect(app.box()).not.toBeChecked());
+  expect(app.box()).toBeEnabled();
+  await app.user.click(app.box());
+  await app.user.click(screen.getByLabelText("应用分组顺序"));
+  await screen.findByText("分组顺序已保存");
+  expect(screen.queryByText("已解除所选规则中的停用")).toBeNull();
+  expect(app.groupWrites).toMatchObject([{revision:"one:1", disabled:["hidden","target"]}]);
+  app.unmount(); app.client.clear();
+}, 10_000);
+
+it("lets the operator explicitly keep an inherited stop in this group as a cancellable local draft", async () => {
+  const app = reviewFixture();
+  const dialog = await app.open();
+  await app.user.click(within(dialog).getByRole("button", {name:"本组也停用"}));
+  expect(app.box()).toBeChecked();
+  expect(screen.getByLabelText("应用分组顺序")).toBeEnabled();
+  await app.user.click(app.box());
+  expect(app.box()).toBeChecked();
+  expect(screen.getByLabelText("完成调整")).toBeEnabled();
+  await app.user.click(app.box("other"));
+  await app.user.click(app.box());
+  expect(await screen.findByRole("button", {name:"解除停用并应用"})).toBeDisabled();
+  await app.user.click(screen.getByRole("button", {name:"本组也停用"}));
+  await app.user.click(screen.getByLabelText("应用分组顺序"));
+  await waitFor(() => expect(app.groupWrites).toMatchObject([{disabled:["hidden","other","target"]}]));
+  expect(app.writes).toHaveLength(0);
+  app.unmount(); app.client.clear();
+}, 10_000);
+
+it("requires an explicit choice for overlapping stops and clears only the selected rule", async () => {
+  const app = reviewFixture();
+  app.states.one.rules.push({api_key_id:"",model:"",order:[],disabled:["target"]});
+  const dialog = await app.open();
+  const apply = await within(dialog).findByRole("button", {name:"解除停用并应用"});
+  expect(apply).toBeDisabled();
+  expect(within(dialog).getAllByRole("radio")).toHaveLength(2);
+  await app.user.click(within(dialog).getByLabelText("全部 API Key · 全部模型"));
+  await app.user.click(apply);
+  await screen.findByText("已解除所选规则，其他停用仍生效");
+  expect(app.writes).toMatchObject([{body:{action:"set",model:"",api_key_id:"",disabled:[]}}]);
+  expect(app.box()).toBeChecked();
+  expect(app.groupWrites).toHaveLength(0);
+  app.unmount(); app.client.clear();
+}, 10_000);
+
+it.each([409, 502, 503])("re-reads the rule without replaying an unconfirmed or conflicting write (%i)", async status => {
+  const app = reviewFixture(() => status === 503
+    ? Response.json({code:"channel_applied_incomplete", message:"修改已应用，但保存恢复配置失败"}, {status})
+    : new Response("版本已变化", {status}));
+  const dialog = await app.open();
+  await app.user.click(await within(dialog).findByRole("button", {name:"解除停用并应用"}));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(status === 409 ? "未能解除停用" : status === 503 ? "修改已应用，但保存恢复配置失败" : "保存结果尚未确认");
+  expect(within(dialog).queryByRole("button", {name:"解除停用并应用"})).toBeNull();
+  app.states.one = {...app.states.one, revision:"one:2", rules:[]};
+  delete app.reasons.target;
+  await app.user.click(within(dialog).getByRole("button", {name:"重新读取"}));
+  await within(dialog).findByText(/当前未查到适用/);
+  await app.user.click(within(dialog).getByRole("button", {name:"取消"}));
+  await waitFor(() => expect(app.box()).not.toBeChecked());
+  expect(app.writes).toHaveLength(1);
+  expect(app.groupWrites).toHaveLength(0);
+  app.unmount(); app.client.clear();
+}, 10_000);
+
+it("opens the owning group from the Key view without editing an ignored Key-wide stop", async () => {
+  history.replaceState(null, "", "#" + new URLSearchParams({view:"routing", scope:"1", keyId:"one::key",model:"m"}));
+  const app = setup(false, undefined, {data:[]}, {
+    providers:["target","other"], reasons:{target:"temporarily_disabled"},
+    routeGroups:{revision:"one:0", writable:true, providers:{target:["m"],other:["m"]},
+      keys:[{id:"key", name:"Caller", prefix:"masked", models:{m:"g"}, protected:false, enabled:true}],
+      groups:[{id:"g", name:"固定分组", model:"m", channels:["other","target"], disabled:["target","other"]}]},
+  });
+  app.states.one.rules = [{api_key_id:"key", model:"", order:[], disabled:["target"]}];
+  await screen.findByRole("table");
+  await enterRoute(app);
+  const box = screen.getByLabelText("临时停用 One target m");
+  await waitFor(() => expect(box).toBeEnabled());
+  await app.user.click(box);
+  const open = await screen.findByRole("button", {name:"前往分组"});
+  expect(screen.queryByRole("button", {name:"解除停用并应用"})).toBeNull();
+  await app.user.click(open);
+  await screen.findByRole("button", {name:"查看 target m 详情"});
+  await app.user.click(tool("调整顺序"));
+  await app.user.click(await screen.findByLabelText("组内停用 One target m"));
+  await app.user.click(screen.getByLabelText("应用分组顺序"));
+  await screen.findByText("分组顺序已保存");
+  expect(app.groupWrites).toMatchObject([{disabled:["other"],channels:["other","target"]}]);
+  expect(app.writes).toHaveLength(0);
+  app.unmount(); app.client.clear();
+}, 10_000);
