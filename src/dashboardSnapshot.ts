@@ -12,7 +12,7 @@ const prefix = "uni-console-dashboard:v1:";
 const ttl = 30 * 60_000;
 const maxBytes = 3_000_000;
 type Entry = { key: QueryKey; data: unknown; at: number };
-type Snapshot = { version: 1; user: string; at: number; metricsKey: QueryKey; entries: Entry[] };
+type Snapshot = { version: 2; user: string; at: number; metricsKey: QueryKey; entries: Entry[] };
 const restored = new WeakMap<QueryClient, Map<string, number>>();
 const lastWrite = new WeakMap<QueryClient,string>();
 const key = (user: string) => prefix + JSON.stringify([location.origin, user]);
@@ -42,7 +42,7 @@ export function restoreDashboardSnapshot(client: QueryClient, user: string) {
     const raw = localStorage.getItem(key(user));
     if (!raw || raw.length > maxBytes) return;
     const saved: Snapshot = JSON.parse(raw);
-    if (saved.version !== 1 || saved.user !== user || !Number.isFinite(saved.at) || saved.at > Date.now() || Date.now() - saved.at > ttl || !validKey(saved.metricsKey) || saved.metricsKey[0] !== "metrics" || !Array.isArray(saved.entries) || saved.entries.length > 512) return;
+    if (saved.version !== 2 || saved.user !== user || !Number.isFinite(saved.at) || saved.at > Date.now() || Date.now() - saved.at > ttl || !validKey(saved.metricsKey) || saved.metricsKey[0] !== "metrics" || !Array.isArray(saved.entries) || saved.entries.length > 512) return;
     if (!saved.entries.every(e => validKey(e.key) && e.data && Number.isFinite(e.at) && e.at > 0 && e.at <= saved.at)) return;
     if (!saved.entries.some(e => JSON.stringify(e.key) === JSON.stringify(saved.metricsKey))) return;
     const restoredKeys = new Map<string, number>();
@@ -74,7 +74,7 @@ export function saveDashboardSnapshot(client: QueryClient, user: string, metrics
   try {
     const budget = {left:maxBytes};
     const entries: Entry[] = selected.map(q => ({ key: q.queryKey, data: projection(q.state.data,budget), at: q.state.dataUpdatedAt }));
-    const snapshot: Snapshot = { version: 1, user, at: Date.now(), metricsKey, entries };
+    const snapshot: Snapshot = { version: 2, user, at: Date.now(), metricsKey, entries };
     const raw = JSON.stringify(snapshot);
     if (raw.length <= maxBytes) {
       localStorage.setItem(key(user), raw);

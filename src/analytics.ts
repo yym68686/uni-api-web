@@ -25,7 +25,8 @@ export function emptyStats(): Stats {
     last_success_at: null,
   };
 }
-const identity = (
+// Analytics and bills aggregate the selected endpoints and stream modes together.
+export const channelIdentity = (
   row: Pick<Channel, "provider" | "model" | "upstream_model" | "source_id">,
 ) =>
   JSON.stringify([
@@ -41,10 +42,10 @@ export function catalogMetrics(
   metrics: Metrics | undefined,
 ): Channel[] {
   if (!metrics || !catalog) return [];
-  const stats = new Map(metrics.data.map((row) => [identity(row), row.stats]));
+  const stats = new Map(metrics.data.map((row) => [channelIdentity(row), row.stats]));
   return catalog.data.map((row) => ({
     ...row,
-    stats: stats.get(identity(row)) || emptyStats(),
+    stats: stats.get(channelIdentity(row)) || emptyStats(),
   }));
 }
 export const usd = (value?: number | null) =>

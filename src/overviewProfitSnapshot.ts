@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { OverviewChannelProfit, OverviewProfitSummary } from "./overviewProfit";
 
-const prefix = "uni-console-overview-profit:v1:";
+const prefix = "uni-console-overview-profit:";
 const ttl = 30 * 60_000;
 const maxEntries = 8;
 const maxBytes = 128_000;
@@ -14,7 +14,7 @@ type Snapshot = {
   profit: OverviewProfitSummary & { amount: number };
 };
 
-const storageKey = (account: string) => prefix + JSON.stringify([location.origin, account]);
+const storageKey = (account: string) => prefix + "v2:" + JSON.stringify([location.origin, account]);
 const isNumber = (value: unknown) => typeof value === "number" && Number.isFinite(value);
 const validRank = (value: OverviewChannelProfit) => value && typeof value.id === "string" &&
   isNumber(value.amount) && typeof value.provisional === "boolean" && value.row &&

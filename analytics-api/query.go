@@ -16,39 +16,60 @@ type QueryFilter struct {
 	Timeseries                                                               bool
 	To                                                                       int64
 }
+
+// Keep usage together so request and attempt rollups can never be added
+// together when combining their independent counters and timings.
+type usageSummary struct {
+	Input             int64   `json:"input_tokens"`
+	Output            int64   `json:"output_tokens"`
+	CacheRead         int64   `json:"cache_read_tokens"`
+	CacheWrite        int64   `json:"cache_write_tokens"`
+	CacheWrite1h      int64   `json:"cache_write_1h_tokens"`
+	UsageSamples      int64   `json:"usage_samples"`
+	CacheSamples      int64   `json:"cache_samples"`
+	KnownEstimatedUSD float64 `json:"known_estimated_usd"`
+	PricedSamples     int64   `json:"priced_samples"`
+	ActualUSD         float64 `json:"actual_cost_usd"`
+	ActualSamples     int64   `json:"actual_cost_samples"`
+}
+
+func (s *usageSummary) merge(x usageSummary) {
+	s.Input += x.Input
+	s.Output += x.Output
+	s.CacheRead += x.CacheRead
+	s.CacheWrite += x.CacheWrite
+	s.CacheWrite1h += x.CacheWrite1h
+	s.UsageSamples += x.UsageSamples
+	s.CacheSamples += x.CacheSamples
+	s.KnownEstimatedUSD += x.KnownEstimatedUSD
+	s.PricedSamples += x.PricedSamples
+	s.ActualUSD += x.ActualUSD
+	s.ActualSamples += x.ActualSamples
+}
+
 type Summary struct {
-	TokenVerified             int64            `json:"token_verified_count"`
-	TokenAbnormal             int64            `json:"token_abnormal_count"`
-	TokenRatioSum             float64          `json:"-"`
-	FailureReasons            map[string]int64 `json:"failure_reasons"`
-	Attempts                  int64            `json:"attempts"`
-	Requests                  int64            `json:"requests"`
-	Success                   int64            `json:"success"`
-	Failed                    int64            `json:"failed"`
-	Cancelled                 int64            `json:"cancelled"`
-	Skipped                   int64            `json:"skipped"`
-	Input                     int64            `json:"input_tokens"`
-	Output                    int64            `json:"output_tokens"`
-	CacheRead                 int64            `json:"cache_read_tokens"`
-	CacheWrite                int64            `json:"cache_write_tokens"`
-	CacheWrite1h              int64            `json:"cache_write_1h_tokens"`
-	UsageSamples              int64            `json:"usage_samples"`
-	CacheSamples              int64            `json:"cache_samples"`
-	KnownEstimatedUSD         float64          `json:"known_estimated_usd"`
-	PricedSamples             int64            `json:"priced_samples"`
-	ActualUSD                 float64          `json:"actual_cost_usd"`
-	ActualSamples             int64            `json:"actual_cost_samples"`
-	FirstBins                 []int64          `json:"-"`
-	DispatchBins              []int64          `json:"-"`
-	FirstCount, DispatchCount int64            `json:"-"`
-	FirstSum, DispatchSum     float64          `json:"-"`
-	LastMS                    int64            `json:"-"`
-	LastFirst, LastDispatch   *float64         `json:"-"`
-	CreatedBins, TextBins     []int64          `json:"-"`
-	CreatedCount, TextCount   int64            `json:"-"`
-	CreatedSum, TextSum       float64          `json:"-"`
-	LastCreated, LastText     *float64         `json:"-"`
-	LastCreatedMS, LastTextMS int64            `json:"-"`
+	TokenVerified  int64            `json:"token_verified_count"`
+	TokenAbnormal  int64            `json:"token_abnormal_count"`
+	TokenRatioSum  float64          `json:"-"`
+	FailureReasons map[string]int64 `json:"failure_reasons"`
+	Attempts       int64            `json:"attempts"`
+	Requests       int64            `json:"requests"`
+	Success        int64            `json:"success"`
+	Failed         int64            `json:"failed"`
+	Cancelled      int64            `json:"cancelled"`
+	Skipped        int64            `json:"skipped"`
+	usageSummary
+	FirstBins                 []int64  `json:"-"`
+	DispatchBins              []int64  `json:"-"`
+	FirstCount, DispatchCount int64    `json:"-"`
+	FirstSum, DispatchSum     float64  `json:"-"`
+	LastMS                    int64    `json:"-"`
+	LastFirst, LastDispatch   *float64 `json:"-"`
+	CreatedBins, TextBins     []int64  `json:"-"`
+	CreatedCount, TextCount   int64    `json:"-"`
+	CreatedSum, TextSum       float64  `json:"-"`
+	LastCreated, LastText     *float64 `json:"-"`
+	LastCreatedMS, LastTextMS int64    `json:"-"`
 
 	SuccessCreated, FailedCreated, SuccessText, SuccessDuration timingSamples `json:"-"`
 }
@@ -102,17 +123,7 @@ func (s *Summary) merge(x Summary) {
 	s.Failed += x.Failed
 	s.Cancelled += x.Cancelled
 	s.Skipped += x.Skipped
-	s.Input += x.Input
-	s.Output += x.Output
-	s.CacheRead += x.CacheRead
-	s.CacheWrite += x.CacheWrite
-	s.CacheWrite1h += x.CacheWrite1h
-	s.UsageSamples += x.UsageSamples
-	s.CacheSamples += x.CacheSamples
-	s.KnownEstimatedUSD += x.KnownEstimatedUSD
-	s.PricedSamples += x.PricedSamples
-	s.ActualUSD += x.ActualUSD
-	s.ActualSamples += x.ActualSamples
+	s.usageSummary.merge(x.usageSummary)
 	s.FirstCount += x.FirstCount
 	s.DispatchCount += x.DispatchCount
 	s.FirstSum += x.FirstSum
@@ -371,7 +382,11 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 	for _, p := range prices {
 		priceMap[p.Model] = p
 	}
-	channels := map[string]*Summary{}
+	type channelSummary struct {
+		Summary
+		attemptUsage usageSummary
+	}
+	channels := map[string]*channelSummary{}
 	identities := map[string][4]string{}
 	models := map[string]*Summary{}
 	var total Summary
@@ -387,16 +402,17 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 		if err = rows.Scan(&sourceID, &kind, &provider, &model, &upstream, &endpoint, &stream, &outcome, &n, &s.Input, &s.Output, &s.CacheRead, &s.CacheWrite, &s.CacheWrite1h, &s.UsageSamples, &s.CacheSamples, &s.ActualUSD, &s.ActualSamples, &firstValue, &dispatchValue, &s.FirstCount, &s.DispatchCount, &s.FirstSum, &s.DispatchSum, &s.LastMS, &s.LastFirst, &s.LastDispatch, &createdValue, &s.CreatedCount, &s.CreatedSum, &s.LastCreated, &textValue, &s.TextCount, &s.TextSum, &s.LastText, &s.LastCreatedMS, &s.LastTextMS, &duration.n, &duration.sum, &durationValue, &duration.last, &duration.lastAt, &tokenRatioSum, &longInput, &longOutput, &longCacheRead, &longCacheWrite, &longCacheWrite1h); err != nil {
 			return QueryResult{}, err
 		}
+		key := sourceID + "\x00" + provider + "\x00" + model + "\x00" + upstream
+		if channels[key] == nil {
+			channels[key] = &channelSummary{}
+			identities[key] = [4]string{sourceID, provider, model, upstream}
+		}
+		channel := channels[key]
 		if kind == "token_verification" {
-			key := sourceID + "\x00" + provider + "\x00" + model + "\x00" + upstream
-			if channels[key] == nil {
-				channels[key] = &Summary{}
-				identities[key] = [4]string{sourceID, provider, model, upstream}
-			}
-			channels[key].TokenVerified += n
+			channel.TokenVerified += n
 			if outcome == "abnormal" {
-				channels[key].TokenAbnormal += n
-				channels[key].TokenRatioSum += tokenRatioSum
+				channel.TokenAbnormal += n
+				channel.TokenRatioSum += tokenRatioSum
 			}
 			continue
 		}
@@ -434,16 +450,9 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 			default:
 				s.Failed = n
 			}
-			// A request fact is attributed to the winning channel. Keep it on the
-			// channel row so token, cache and cost fields remain actionable while
-			// attempts continue to count retries independently.
-			key := sourceID + "\x00" + provider + "\x00" + model + "\x00" + upstream
-			if channels[key] == nil {
-				channels[key] = &Summary{}
-				identities[key] = [4]string{sourceID, provider, model, upstream}
-			}
-			channelSummary := Summary{Requests: n, Input: s.Input, Output: s.Output, CacheRead: s.CacheRead, CacheWrite: s.CacheWrite, CacheWrite1h: s.CacheWrite1h, UsageSamples: s.UsageSamples, CacheSamples: s.CacheSamples, ActualUSD: s.ActualUSD, ActualSamples: s.ActualSamples, KnownEstimatedUSD: s.KnownEstimatedUSD, PricedSamples: s.PricedSamples}
-			channels[key].merge(channelSummary)
+			// Attribute client usage to the winning channel, just as for model and grand totals.
+			channel.Requests += n
+			channel.usageSummary.merge(s.usageSummary)
 			total.merge(s)
 			if models[model] == nil {
 				models[model] = &Summary{}
@@ -451,12 +460,8 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 			models[model].merge(s)
 			continue
 		}
-		key := sourceID + "\x00" + provider + "\x00" + model + "\x00" + upstream
-		if channels[key] == nil {
-			channels[key] = &Summary{}
-			identities[key] = [4]string{sourceID, provider, model, upstream}
-		}
 		if kind == "attempt" {
+			channel.attemptUsage.merge(s.usageSummary)
 			created := timingSamples{bins: s.CreatedBins, n: s.CreatedCount, sum: s.CreatedSum, last: s.LastCreated, lastAt: s.LastCreatedMS}
 			switch outcome {
 			case "success", "completed":
@@ -478,7 +483,9 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 				s.FailureReasons = map[string]int64{failureReasonKey(outcome): n}
 			}
 		}
-		channels[key].merge(s)
+		// Only the operational metrics of attempts and dispatches belong here.
+		s.usageSummary = usageSummary{}
+		channel.merge(s)
 	}
 	if err = rows.Err(); err != nil {
 		return QueryResult{}, err
@@ -501,12 +508,21 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 		if endpoint == "" {
 			endpoint = "all"
 		}
-		stats := channels[k].JSON()
+		channel := channels[k]
+		// Keep attempt-only usage visible for diagnostics, never as a substitute
+		// for missing usage on a request. Rollup order is immaterial.
+		if channel.Requests == 0 {
+			channel.usageSummary = channel.attemptUsage
+		} else if channel.ActualSamples == 0 {
+			// Some exporters only report upstream cost on the attempts.
+			channel.ActualUSD, channel.ActualSamples = channel.attemptUsage.ActualUSD, channel.attemptUsage.ActualSamples
+		}
+		stats := channel.JSON()
 		pricingModel, price := lookupUsagePrice(priceMap, id[2], id[3])
 		stats["pricing_model"] = pricingModel
 		stats["sale_percent"] = price.salePercent()
 		out.Data = append(out.Data, AnalyticChannel{SourceID: id[0], Provider: id[1], Model: id[2], UpstreamModel: id[3], Endpoint: endpoint, Stream: channelStream, Stats: stats})
-		attempts.merge(*channels[k])
+		attempts.merge(channel.Summary)
 	}
 	// Usage totals represent client requests; channel attempt totals separately
 	// include failed/hedged upstream work. Never add the two usage populations.

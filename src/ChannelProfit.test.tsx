@@ -161,6 +161,10 @@ it("uses the displayed channel spending source and never falls back to a whole-d
     }),
   );
   expect(profitCell()).not.toHaveTextContent("¥");
+  row.stats = { ...row.stats, requests: 0, usage_samples: 1, priced_samples: 1 };
+  app.rerender(ui(true, true, receipt));
+  expect(profitCell()).toHaveTextContent("¥-5.00");
+  expect(profitCell()).not.toHaveTextContent("%");
 });
 
 it("keeps historical profit provisional, not an upper bound or a proven gain", async () => {

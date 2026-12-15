@@ -25,6 +25,24 @@ function bill(actual: number | null, data: Partial<SubChannelSpend> = {}): SubCh
 }
 const rankIdentity = ({ provider, source_id, model }: Channel) => ({ provider, source_id, model });
 
+it("counts the winning request once and deducts every reconciled attempt without selling its tokens", () => {
+  const winner = row("winner");
+  const retry = row("retry", "a", "gpt-6", { requests: 0 });
+  const hedge = row("hedge", "a", "gpt-6", { requests: 0, priced_samples: 0, estimated_cost_usd: null });
+  const rows = [winner, retry, hedge, { ...winner, endpoint: "/v1/responses" }];
+  const spend = new Map(rows.map(entry => [rowId(entry), bill(5)]));
+  const profit = summarizeOverviewProfit(rows, spend, false);
+  expect(profit).toMatchObject({ amount: 54, counted: 3, omitted: 0 });
+  expect(profit.gains).toMatchObject([{ amount: 64 }]);
+  expect(profit.losses.map(entry => entry.amount)).toEqual([-5, -5]);
+});
+
+it("does not publish a profit from mixed request and attempt samples during rollout", () => {
+  const mixed = row("old", "a", "gpt-6", { requests: 1, usage_samples: 2, priced_samples: 2 });
+  const profit = summarizeOverviewProfit([mixed], new Map([[rowId(mixed), bill(5)]]), false);
+  expect(profit).toMatchObject({ amount: null, omitted: 1, gains: [], losses: [] });
+});
+
 it("nets the total by channel but ranks the top eight channel and model pairs on each side", () => {
   const gains = Array.from({ length: 10 }, (_, i) => row(`gain-${i}`));
   const losses = Array.from({ length: 10 }, (_, i) => row(`loss-${i}`));

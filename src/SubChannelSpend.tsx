@@ -1,6 +1,7 @@
 import { useEffect, useMemo } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { UseQueryResult } from "@tanstack/react-query";
+import { channelIdentity } from "./analytics";
 import { controlRequest, makeLimiter } from "./api";
 import type { Channel, Metrics } from "./types";
 import type { InstalledChannel } from "./sub2apiImports";
@@ -70,8 +71,6 @@ const receiptPending = (row: SubChannelSpend) =>
     (row.ambiguous_attempts || 0) - (row.absent_receipt_attempts || 0),
   )) > 0);
 const receiptError = (row: SubChannelSpend) => row.sync_error || row.status === "error";
-const spendIdentity = (row: Pick<Channel, "source_id" | "provider" | "model" | "upstream_model">) =>
-  JSON.stringify([row.source_id || "", row.provider, row.model, row.upstream_model]);
 
 type PollState = {
   data?: { data: SpendRow[] };
@@ -97,7 +96,7 @@ function spendPollInterval(query: { state: PollState }, overview: boolean, auto:
   // Ignore transport text, check timestamps and response ordering. Reset the
   // delay only for a real change in receipt coverage, status or cost.
   const progress = state.error ? "transport-error" : JSON.stringify(rows.map(row => JSON.stringify([
-    spendIdentity(row), row.status, !!row.sync_error, !!row.refreshing, row.total_attempts, row.matched_attempts,
+    channelIdentity(row), row.status, !!row.sync_error, !!row.refreshing, row.total_attempts, row.matched_attempts,
     row.pending_attempts, row.absent_receipt_attempts, row.confirmed_unbilled_attempts,
     row.missing_identifiers, row.ambiguous_attempts, row.actual_cost_usd, row.observed_cost_usd, row.matched_cost_usd,
   ])).sort());
@@ -200,12 +199,12 @@ export function useScopedChannelSpendResult({
   const isPending = !combined && query.isPending;
   const isError = combined ? snapshotFailed || snapshotError || (overview && query.isError) : query.isError;
   const byRow = useMemo(() => {
-    const found = new Map(data?.map(item => [spendIdentity(item), item]));
+    const found = new Map(data?.map(item => [channelIdentity(item), item]));
     return new Map(rows.map((row) => [
       rowId(row),
       {
         data:
-          found.get(spendIdentity(row)) ||
+          found.get(channelIdentity(row)) ||
           (data
             ? {
                 status: "no_records" as const,

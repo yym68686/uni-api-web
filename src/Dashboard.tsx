@@ -126,7 +126,7 @@ import type {
   ModelPrice,
 } from "./types";
 import { Empty, Spinner, Tip } from "./ui";
-import { catalogMetrics, ranges, staleHistorySources, usd } from "./analytics";
+import { catalogMetrics, channelIdentity, ranges, staleHistorySources, usd } from "./analytics";
 import { readMetrics } from "./metricsApi";
 import { trafficBuckets } from "./trafficBuckets";
 import {
@@ -143,6 +143,7 @@ import { actualCostRange } from "./actualCost";
 import { useScopedChannelSpendResult } from "./SubChannelSpend";
 import { balanceSpend } from "./balanceSpend";
 import { OverviewProfitTable } from "./OverviewProfitTable";
+import { requestEstimate } from "./ChannelProfit";
 import { overviewProfitAmount, summarizeOverviewProfit, type OverviewProfitChannel } from "./overviewProfit";
 import { useOverviewProfitSnapshot, type OverviewProfitSnapshot } from "./overviewProfitSnapshot";
 import { useChannelAccountBalances, walletGroups, type SiteBalanceResult } from "./ChannelAccountBalances";
@@ -237,7 +238,8 @@ function Overview({
     (b.stats?.failed || 0) - (a.stats?.failed || 0));
   const offers = new Map<string, Channel>();
   for (const row of metrics?.data || []) {
-    const cost = number(row.stats?.estimated_cost_usd);
+    if (row.stats?.requests === 0) continue;
+    const cost = requestEstimate(row.stats);
     if (cost == null) continue;
     const existing = offers.get(row.model);
     if (!existing || cost > (existing.stats.estimated_cost_usd ?? -1)) offers.set(row.model, row);
@@ -293,7 +295,7 @@ function Overview({
         value={profit.amount == null ? "—" : overviewProfitAmount(profit.amount)}
         note={profitBasis}
         noteDetail={profitDetail}
-        help={`按所选范围逐请求核对消费，与渠道观测的利润参考使用同一公式。未定价或消费无法核对的渠道不计入总额，缺失账单不按零处理；榜单按渠道与模型分别核对。${profit.omitted ? "所示金额仅为可计算渠道的小计。" : ""}${profit.provisional ? "含历史暂计数据，可能调整。" : ""}${profitDetail ? `${profitDetail}。` : ""}仅供经营参考，不用于结算。`}
+        help={`每笔最终请求只估算一次收入，再扣除已核对的上游消费，含重试费用。自用和赠送额度也会按售卖比例估算收入。未定价或消费无法核对的渠道不计入总额，缺失账单不按零处理；榜单按渠道与模型分别核对。${profit.omitted ? "所示金额仅为可计算渠道的小计。" : ""}${profit.provisional ? "含历史暂计数据，可能调整。" : ""}${profitDetail ? `${profitDetail}。` : ""}仅供经营参考，不用于结算。`}
       />}
       <MetricCard
         label="渠道总并发"
@@ -1309,7 +1311,12 @@ export default function Dashboard({
     >();
     if (!balanceRanks || !balanceDetails) return result;
     const byProvider = new Map<string, Channel[]>();
+    const seen = new Set<string>();
     for (const row of filtered) {
+      // Multiple catalog routes may display the same stats and receipt.
+      const key = channelIdentity(row);
+      if (seen.has(key)) continue;
+      seen.add(key);
       const id = providerId(row);
       const group = byProvider.get(id);
       if (group) group.push(row);
@@ -1319,11 +1326,11 @@ export default function Dashboard({
       const providerRows = byProvider.get(provider)!;
       const missingPrices = providerRows.filter(row => {
         const stats = row.stats;
-        return ((stats?.usage_samples ?? 0) > 0 || (stats?.input_tokens ?? 0) > 0 || (stats?.output_tokens ?? 0) > 0) &&
-          !(typeof stats?.estimated_cost_usd === "number" && Number.isFinite(stats.estimated_cost_usd));
+        return ((stats?.requests ?? 0) > 0 || (stats?.usage_samples ?? 0) > 0 || (stats?.input_tokens ?? 0) > 0 || (stats?.output_tokens ?? 0) > 0) &&
+          requestEstimate(stats) == null;
       }).length;
       const estimatedValues = providerRows
-        .map((row) => row.stats?.estimated_cost_usd)
+        .map((row) => requestEstimate(row.stats))
         .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
       const estimated = estimatedValues.length
         ? estimatedValues.reduce((sum, value) => sum + value, 0)
@@ -1361,7 +1368,7 @@ export default function Dashboard({
       const revenue = estimated == null
         ? null
         : providerRows.reduce((sum, row) => {
-            const value = row.stats?.estimated_cost_usd;
+            const value = requestEstimate(row.stats);
             return typeof value === "number" && Number.isFinite(value)
               ? sum + value * (salePercent({
                   model: row.model,

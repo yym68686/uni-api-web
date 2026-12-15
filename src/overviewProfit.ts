@@ -1,4 +1,5 @@
-import { channelProfit, channelProfitCost } from "./ChannelProfit";
+import { channelProfit, channelProfitCost, requestEstimate } from "./ChannelProfit";
+import { channelIdentity } from "./analytics";
 import { providerId, rowId } from "./format";
 import { salePercent } from "./modelPrices";
 import type { SubChannelSpendResult } from "./SubChannelSpend";
@@ -32,10 +33,10 @@ export function summarizeOverviewProfit(
   let pending = false;
   let failed = false;
   for (const row of rows) {
-    const key = rowId(row);
+    const key = channelIdentity(row);
     if (seen.has(key)) continue;
     seen.add(key);
-    const query = spend.get(key);
+    const query = spend.get(rowId(row));
     const bill = query?.data;
     const stats = row.stats;
     if (!(stats.started > 0 || (stats.requests ?? 0) > 0 ||
@@ -52,12 +53,9 @@ export function summarizeOverviewProfit(
     pending ||= !!(query?.isPending || bill?.refreshing || bill?.status === "pending");
     failed ||= !!(query?.isError || bill?.sync_error || bill?.status === "error");
     const cost = channelProfitCost(bill);
-    const usage = stats.usage_samples ?? 0;
-    const unpriced = stats.priced_samples != null && stats.priced_samples < usage;
-    const noRevenue = stats.requests === 0 && usage === 0;
-    const profit = channelProfit(stats.estimated_cost_usd ?? (noRevenue ? 0 : null), cost?.actual,
+    const profit = channelProfit(requestEstimate(stats), cost?.actual,
       salePercent({ model: row.model, sale_percent: stats.sale_percent }));
-    if (!row.provider || !profit || unpriced || cost?.upperBound) {
+    if (!row.provider || !profit || cost?.upperBound) {
       group.incomplete = true;
     } else {
       group.amount += profit.amount;

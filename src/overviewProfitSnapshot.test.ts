@@ -13,6 +13,9 @@ it("isolates persisted profits by account and all filters, does not cross a cale
   const hook = (account: string, selected: string[], current?: OverviewProfitSnapshot) =>
     renderHook(() => useOverviewProfitSnapshot(account, [JSON.stringify(selected), selected[2]], current));
   try {
+    const oldKey = "uni-console-overview-profit:v1:" + JSON.stringify([location.origin, "alice"]);
+    localStorage.setItem(oldKey, JSON.stringify([[JSON.stringify(scope), snapshot]]));
+    expect(hook("alice", scope).result.current).toBeUndefined();
     hook("alice", scope, snapshot).unmount();
     const reload = hook("alice", scope);
     expect(reload.result.current).toEqual(snapshot);
@@ -25,6 +28,7 @@ it("isolates persisted profits by account and all filters, does not cross a cale
     expect(hook("alice", scope).result.current).toBeUndefined();
     clock.mockReturnValue(checkedAt);
     clearDashboardSnapshots();
+    expect(localStorage.getItem(oldKey)).toBeNull();
     expect(hook("alice", scope).result.current).toBeUndefined();
   } finally {
     clearDashboardSnapshots();

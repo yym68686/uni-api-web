@@ -22,7 +22,7 @@ import type { ActualCostRange } from "./actualCost";
 import { SubChannelSpendValue } from "./SubChannelSpend";
 import type { SubChannelSpendResult } from "./SubChannelSpend";
 import { salePercent } from "./modelPrices";
-import { ChannelProfit, channelProfitCost } from "./ChannelProfit";
+import { ChannelProfit, channelProfitCost, requestEstimate } from "./ChannelProfit";
 import { groupRejectionDetail, type GroupRejection } from "./fingerprintRejections";
 import { observationPreset, type ChannelMetricLayout, type ObservationColumn, type DetectionColumn } from "./observationColumns";
 import { channelBillingHint, channelBillingMarker } from "./channelBilling";
@@ -238,7 +238,7 @@ export function ChannelMetricHeaders({
         </Tip>
       </th>;
       case "profit": return <th className="column-finance">
-        <Tip text="沿用经营参考公式：估算消费 × 售卖比例 × 6.9 − 渠道实际消费数值。成本未进行币种换算，不是财务利润，不能用于对账。覆盖不足时按现有记录标记暂计或上限。">
+        <Tip text="最终请求估算消费 × 售卖比例 × 6.9 − 渠道实际消费数值。只有尝试时，估算消费仅供排查，收入为零。成本未进行币种换算，不是财务利润，不能用于对账。覆盖不足时按现有记录标记暂计或上限。">
           利润参考 <CircleHelp size={12} />
         </Tip>
       </th>;
@@ -360,7 +360,7 @@ export function ChannelMetricCells({
         const profitCost = channelProfitCost(spend?.data);
         return <td className="column-finance">
         <ChannelProfit
-          estimated={row.stats?.estimated_cost_usd}
+          estimated={requestEstimate(row.stats)}
           actual={profitCost?.actual}
           upperBound={profitCost?.upperBound}
           provisional={profitCost?.provisional}

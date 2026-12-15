@@ -30,6 +30,18 @@ it("restores one complete exact-scope dashboard and revalidates without storing 
  expect(fresh.getQueryData([...metricsKey.slice(0,-1),"gemini-3.1-pro"])).toBeUndefined();
  fresh.setQueryData(metricsKey,{live:true});expect(restoredDashboardAt(fresh,metricsKey)).toBeUndefined();done();fresh.clear();
 });
+it("ignores snapshots that combined attempt and request usage", () => {
+ const {client,done}=fixture();
+ saveDashboardSnapshot(client,"alice",metricsKey);
+ const name=Object.keys(localStorage).find(k=>k.startsWith("uni-console-dashboard:"))!;
+ const old={...JSON.parse(localStorage.getItem(name)!),version:1};
+ localStorage.setItem(name,JSON.stringify(old));
+ const fresh=new QueryClient();
+ restoreDashboardSnapshot(fresh,"alice");
+ expect(fresh.getQueryData(metricsKey)).toBeUndefined();
+ clearDashboardSnapshots(client);
+ done();fresh.clear();
+});
 it("does not replace a complete snapshot with an unfinished or failed refresh",()=>{
  const {client,done}=fixture();saveDashboardSnapshot(client,"alice",metricsKey);
  const before=Object.values(localStorage).join("");
