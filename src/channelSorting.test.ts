@@ -254,3 +254,13 @@ it("keeps preview swaps within the source/model and visible slots while retainin
     "x",
   ]);
 });
+
+it("compares 120s silence rates with missing samples last", () => {
+  const rows = [
+    row("unknown"),
+    row("low", { stream_gaps: { samples: 100, transport_120: 2, output_120: 50 } }),
+    row("high", { stream_gaps: { samples: 10, transport_120: 1, output_120: 2 } }),
+  ];
+  expect(names(sortChannels(rows, [{ field: "transportGap", direction: "desc" }], { checks: new Map() }))).toEqual(["high", "low", "unknown"]);
+  expect(names(sortChannels(rows, [{ field: "outputGap", direction: "desc" }], { checks: new Map() }))).toEqual(["low", "high", "unknown"]);
+});

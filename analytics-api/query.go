@@ -48,6 +48,7 @@ func (s *usageSummary) merge(x usageSummary) {
 }
 
 type Summary struct {
+	StreamGaps     streamGapStats   `json:"stream_gaps"`
 	TokenVerified  int64            `json:"token_verified_count"`
 	TokenAbnormal  int64            `json:"token_abnormal_count"`
 	TokenRatioSum  float64          `json:"-"`
@@ -111,6 +112,7 @@ func (s *Summary) merge(x Summary) {
 	s.TokenVerified += x.TokenVerified
 	s.TokenAbnormal += x.TokenAbnormal
 	s.TokenRatioSum += x.TokenRatioSum
+	s.StreamGaps.merge(x.StreamGaps)
 	if len(x.FailureReasons) > 0 && s.FailureReasons == nil {
 		s.FailureReasons = map[string]int64{}
 	}
@@ -360,7 +362,7 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 		args = append(args, f.Stream == "true")
 	}
 	where, args = sourceWhere(where, args, f)
-	q := `SELECT source_id,kind,provider,model,upstream_model,endpoint,stream,outcome,sum(n)::BIGINT,sum(input_tokens)::BIGINT,sum(output_tokens)::BIGINT,sum(cache_read_tokens)::BIGINT,sum(cache_write_tokens)::BIGINT,sum(cache_write_1h_tokens)::BIGINT,sum(usage_samples)::BIGINT,sum(cache_samples)::BIGINT,sum(actual_cost_usd),sum(actual_cost_samples)::BIGINT,to_json(` + mergeHistogramSQL("first_bins") + `),to_json(` + mergeHistogramSQL("dispatch_bins") + `),sum(first_count)::BIGINT,sum(dispatch_count)::BIGINT,sum(first_sum),sum(dispatch_sum),max(last_ms),(max(ARRAY[last_first_ms::DOUBLE PRECISION,last_first]) FILTER(WHERE last_first IS NOT NULL AND last_first_ms IS NOT NULL))[2],(max(ARRAY[last_dispatch_ms::DOUBLE PRECISION,last_dispatch]) FILTER(WHERE last_dispatch IS NOT NULL AND last_dispatch_ms IS NOT NULL))[2],to_json(` + mergeHistogramSQL("created_bins") + `),coalesce(sum(created_count),0)::BIGINT,coalesce(sum(created_sum),0),(max(ARRAY[last_created_ms::DOUBLE PRECISION,last_created]) FILTER(WHERE last_created IS NOT NULL AND last_created_ms IS NOT NULL))[2],to_json(` + mergeHistogramSQL("text_bins") + `),coalesce(sum(text_count),0)::BIGINT,coalesce(sum(text_sum),0),(max(ARRAY[last_text_ms::DOUBLE PRECISION,last_text]) FILTER(WHERE last_text IS NOT NULL AND last_text_ms IS NOT NULL))[2],coalesce(max(last_created_ms),0),coalesce(max(last_text_ms),0),coalesce(sum(duration_count),0)::BIGINT,coalesce(sum(duration_sum),0),to_json(` + mergeHistogramSQL("duration_bins") + `),(max(ARRAY[last_duration_ms::DOUBLE PRECISION,last_duration]) FILTER(WHERE last_duration IS NOT NULL AND last_duration_ms IS NOT NULL))[2],coalesce(max(last_duration_ms),0),coalesce(sum(token_ratio_sum),0) FROM ` + rollupReadSQL(where) + ` GROUP BY source_id,kind,provider,model,upstream_model,endpoint,stream,outcome`
+	q := `SELECT source_id,kind,provider,model,upstream_model,endpoint,stream,outcome,sum(n)::BIGINT,sum(input_tokens)::BIGINT,sum(output_tokens)::BIGINT,sum(cache_read_tokens)::BIGINT,sum(cache_write_tokens)::BIGINT,sum(cache_write_1h_tokens)::BIGINT,sum(usage_samples)::BIGINT,sum(cache_samples)::BIGINT,sum(actual_cost_usd),sum(actual_cost_samples)::BIGINT,to_json(` + mergeHistogramSQL("first_bins") + `),to_json(` + mergeHistogramSQL("dispatch_bins") + `),sum(first_count)::BIGINT,sum(dispatch_count)::BIGINT,sum(first_sum),sum(dispatch_sum),max(last_ms),(max(ARRAY[last_first_ms::DOUBLE PRECISION,last_first]) FILTER(WHERE last_first IS NOT NULL AND last_first_ms IS NOT NULL))[2],(max(ARRAY[last_dispatch_ms::DOUBLE PRECISION,last_dispatch]) FILTER(WHERE last_dispatch IS NOT NULL AND last_dispatch_ms IS NOT NULL))[2],to_json(` + mergeHistogramSQL("created_bins") + `),coalesce(sum(created_count),0)::BIGINT,coalesce(sum(created_sum),0),(max(ARRAY[last_created_ms::DOUBLE PRECISION,last_created]) FILTER(WHERE last_created IS NOT NULL AND last_created_ms IS NOT NULL))[2],to_json(` + mergeHistogramSQL("text_bins") + `),coalesce(sum(text_count),0)::BIGINT,coalesce(sum(text_sum),0),(max(ARRAY[last_text_ms::DOUBLE PRECISION,last_text]) FILTER(WHERE last_text IS NOT NULL AND last_text_ms IS NOT NULL))[2],coalesce(max(last_created_ms),0),coalesce(max(last_text_ms),0),coalesce(sum(duration_count),0)::BIGINT,coalesce(sum(duration_sum),0),to_json(` + mergeHistogramSQL("duration_bins") + `),(max(ARRAY[last_duration_ms::DOUBLE PRECISION,last_duration]) FILTER(WHERE last_duration IS NOT NULL AND last_duration_ms IS NOT NULL))[2],coalesce(max(last_duration_ms),0),coalesce(sum(token_ratio_sum),0),` + gapRollupAggregate + ` FROM ` + rollupReadSQL(where) + ` GROUP BY source_id,kind,provider,model,upstream_model,endpoint,stream,outcome`
 	operation.stage("price_read")
 	// Statistics need configured prices, not an additional DISTINCT scan over
 	// all historical model names. Missing prices remain explicitly unpriced.
@@ -399,7 +401,8 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 		var longInput, longOutput, longCacheRead, longCacheWrite, longCacheWrite1h int64
 		var s Summary
 		var duration timingSamples
-		if err = rows.Scan(&sourceID, &kind, &provider, &model, &upstream, &endpoint, &stream, &outcome, &n, &s.Input, &s.Output, &s.CacheRead, &s.CacheWrite, &s.CacheWrite1h, &s.UsageSamples, &s.CacheSamples, &s.ActualUSD, &s.ActualSamples, &firstValue, &dispatchValue, &s.FirstCount, &s.DispatchCount, &s.FirstSum, &s.DispatchSum, &s.LastMS, &s.LastFirst, &s.LastDispatch, &createdValue, &s.CreatedCount, &s.CreatedSum, &s.LastCreated, &textValue, &s.TextCount, &s.TextSum, &s.LastText, &s.LastCreatedMS, &s.LastTextMS, &duration.n, &duration.sum, &durationValue, &duration.last, &duration.lastAt, &tokenRatioSum, &longInput, &longOutput, &longCacheRead, &longCacheWrite, &longCacheWrite1h); err != nil {
+		g := &s.StreamGaps
+		if err = rows.Scan(&sourceID, &kind, &provider, &model, &upstream, &endpoint, &stream, &outcome, &n, &s.Input, &s.Output, &s.CacheRead, &s.CacheWrite, &s.CacheWrite1h, &s.UsageSamples, &s.CacheSamples, &s.ActualUSD, &s.ActualSamples, &firstValue, &dispatchValue, &s.FirstCount, &s.DispatchCount, &s.FirstSum, &s.DispatchSum, &s.LastMS, &s.LastFirst, &s.LastDispatch, &createdValue, &s.CreatedCount, &s.CreatedSum, &s.LastCreated, &textValue, &s.TextCount, &s.TextSum, &s.LastText, &s.LastCreatedMS, &s.LastTextMS, &duration.n, &duration.sum, &durationValue, &duration.last, &duration.lastAt, &tokenRatioSum, &g.Samples, &g.Transport30, &g.Transport60, &g.Transport120, &g.Output30, &g.Output60, &g.Output120, &g.MaxTransportMS, &g.MaxOutputMS, &longInput, &longOutput, &longCacheRead, &longCacheWrite, &longCacheWrite1h); err != nil {
 			return QueryResult{}, err
 		}
 		key := sourceID + "\x00" + provider + "\x00" + model + "\x00" + upstream
@@ -468,6 +471,7 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 				s.Attempts = n
 				s.Success = n
 				s.SuccessCreated = created
+				g.TransportSuccess120, g.OutputSuccess120 = g.Transport120, g.Output120
 				s.SuccessText = timingSamples{bins: s.TextBins, n: s.TextCount, sum: s.TextSum, last: s.LastText, lastAt: s.LastTextMS}
 				duration.bins = histogramValues(durationValue)
 				s.SuccessDuration = duration

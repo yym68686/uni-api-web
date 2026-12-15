@@ -179,6 +179,8 @@ const fields: Record<string, string> = {
   first_upstream_chunk_ms: "收到上游首块数据",
   public_stream_ready_ms: "流式响应就绪",
   first_wire_prepared_ms: "首个下行数据就绪",
+  max_transport_gap_ms: "最长上游传输静默",
+  max_output_gap_ms: "最长有效输出静默",
   last_upstream_chunk_ms: "收到上游末块数据",
   preflight_decode_ms: "预检解析耗时",
   preflight_read_wait_ms: "预检读取等待",

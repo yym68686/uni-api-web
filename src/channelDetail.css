@@ -46,7 +46,14 @@
 .failure-counts dt { color: var(--muted); }
 .failure-counts dd { margin: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .failure-counts .attempt-counts { margin-bottom: 12px; }
-.tooltip .failure-counts { margin: 0; width: 14rem; max-width: 100%; max-height: min(420px, 65vh); overflow-y: auto; }
+.tooltip .failure-counts { margin: 0; width: min(18rem, calc(100vw - 52px)); max-width: 100%; max-height: min(440px, 70vh, calc(var(--radix-tooltip-content-available-height, 100vh) - 20px)); overflow-y: auto; }
 .tooltip .failure-counts h4, .tooltip .failure-counts p { margin: 0; }
-.tooltip .failure-counts dl > div { padding: 4px 0; border: 0; }
+.tooltip .failure-counts dl > div { padding: 3px 0; border: 0; }
 .tooltip .failure-counts .attempt-counts { margin-bottom: 6px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.stream-gaps { padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
+.stream-gaps table { width: 100%; table-layout: fixed; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: inherit; }
+.stream-gaps th, .stream-gaps td { font-weight: 400; text-align: right; padding: 2px 0; overflow-wrap: anywhere; }
+.stream-gaps th { color: var(--muted); }
+.stream-gaps th:first-child { text-align: left; width: 24%; }
+.stream-gaps tbody tr:nth-child(3) > * { color: var(--ink); font-weight: 600; }
+.stream-gaps p { font-size: 11px; line-height: 1.45; }

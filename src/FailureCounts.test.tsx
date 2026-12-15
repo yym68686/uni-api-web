@@ -59,3 +59,22 @@ it("names compaction failures separately from successful fallback attempts", () 
   expect(screen.getByText("渠道不支持压缩")).toBeVisible();
   expect(screen.getByText("7 次")).toBeVisible();
 });
+
+it("weights silence by measured attempts and separates missing history", () => {
+  const legacy = { stats: { success: 200 } } as Channel;
+  const { rerender } = render(<FailureCounts channels={[legacy]} summary />);
+  expect(screen.getByText("暂无样本")).toBeInTheDocument();
+  expect(screen.queryByRole("table")).toBeNull();
+  const row = (samples: number, n: number) => ({
+    stats: { success: samples, stream_gaps: { samples,
+      transport_30: n, transport_60: n, transport_120: n,
+      output_30: samples, output_60: samples, output_120: samples,
+      transport_120_success: n, output_120_success: samples,
+      max_transport_ms: n * 120000, max_output_ms: n * 120000 + 120000 } },
+  }) as Channel;
+  rerender(<FailureCounts channels={[row(1,1), row(9,0), legacy]} summary />);
+  const table = within(screen.getByRole("table"));
+  expect(table.getByRole("row", { name: /≥120 秒/ })).toHaveTextContent("1 次 (10.0%)10 次 (100.0%)");
+  expect(table.getByRole("row", { name: /其中成功/ })).toHaveTextContent("1 次10 次");
+  expect(table.getByRole("row", { name: /最长/ })).toHaveTextContent("120.00 s240.00 s");
+});

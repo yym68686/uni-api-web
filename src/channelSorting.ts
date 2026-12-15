@@ -11,6 +11,8 @@ export const channelSortFields = [
   { value: "latency", label: "成功尝试首字 P50", direction: "asc" },
   { value: "cache", label: "缓存率", direction: "desc" },
   { value: "success", label: "成功率", direction: "desc" },
+  { value: "transportGap", label: "传输静默 ≥120 秒占比", direction: "desc" },
+  { value: "outputGap", label: "输出静默 ≥120 秒占比", direction: "desc" },
   { value: "wait", label: "请求前等待 P50", direction: "asc" },
   { value: "status", label: "状态", direction: "asc" },
 ] as const;
@@ -98,6 +100,12 @@ function sortValue(
       return row.stats?.request_to_dispatch?.p50_ms ?? null;
     case "cache":
       return row.stats?.cache_rate ?? null;
+    case "transportGap":
+    case "outputGap": {
+      const gaps = row.stats?.stream_gaps;
+      if (!gaps?.samples) return null;
+      return (field === "transportGap" ? gaps.transport_120 : gaps.output_120) / gaps.samples;
+    }
     case "success":
       return row.stats?.success_rate ?? null;
   }

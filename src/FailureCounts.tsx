@@ -1,4 +1,5 @@
 import type { Channel } from "./types";
+import { StreamGapCounts } from "./StreamGapCounts";
 import { count } from "./format";
 
 export const failureReasonLabels: Record<string, string> = {
@@ -80,6 +81,7 @@ export function FailureCounts({
           <div><dt>异常平均倍数</dt><dd>{abnormal ? `${(ratioSum / abnormal).toFixed(2)}×` : "—"}</dd></div>
         </dl>
       )}
+      <StreamGapCounts channels={channels} />
       <h4>
         失败原因{" "}
         <span className="muted">

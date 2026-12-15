@@ -22,7 +22,21 @@ export interface Distribution {
   p50_ms: number | null;
   p95_ms: number | null;
 }
+export interface StreamGapStats {
+  samples: number;
+  transport_30: number;
+  transport_60: number;
+  transport_120: number;
+  output_30: number;
+  output_60: number;
+  output_120: number;
+  transport_120_success: number;
+  output_120_success: number;
+  max_transport_ms: number;
+  max_output_ms: number;
+}
 export interface Stats {
+  stream_gaps?: StreamGapStats;
   token_verified_count?: number;
   token_abnormal_count?: number;
   token_abnormal_mean_ratio?: number | null;

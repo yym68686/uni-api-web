@@ -1,0 +1,91 @@
+package main
+
+import (
+	"context"
+	"strings"
+)
+
+// Gap counts are cumulative and per attempt. Existing rollups have no samples.
+const gapCounts = "stream_gap_samples,transport_gap_30,transport_gap_60,transport_gap_120,output_gap_30,output_gap_60,output_gap_120"
+const gapColumns = gapCounts + ",max_transport_gap_ms,max_output_gap_ms"
+
+func (e *Engine) initializeStreamGapRollups(ctx context.Context) error {
+	tx, err := e.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(8395014)"); err != nil {
+		return err
+	}
+	var exists bool
+	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM schema_versions WHERE version='stream_gaps_1')").Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		var add []string
+		for _, name := range strings.Split(gapColumns, ",") {
+			add = append(add, "ADD COLUMN "+name+" BIGINT NOT NULL DEFAULT 0")
+		}
+		if _, err = tx.ExecContext(ctx, "ALTER TABLE rollups "+strings.Join(add, ",")); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO schema_versions(version,checksum) VALUES('stream_gaps_1','attempt_gap_ms')"); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Project the timing once before expanding into the three periods. Both clocks
+// must be valid: partial/legacy data must never improve a channel's rate.
+func gapSource(source string) string {
+	return `(SELECT *,CASE WHEN transport_ms>=0 AND output_ms>=transport_ms AND output_ms<=9223372036854775807
+        AND trunc(transport_ms)=transport_ms AND trunc(output_ms)=output_ms THEN true ELSE false END AS measured
+        FROM (SELECT *,
+          CASE WHEN jsonb_typeof(timing->'max_transport_gap_ms')='number' THEN (timing->>'max_transport_gap_ms')::numeric END AS transport_ms,
+          CASE WHEN jsonb_typeof(timing->'max_output_gap_ms')='number' THEN (timing->>'max_output_gap_ms')::numeric END AS output_ms
+          FROM (SELECT *,CASE WHEN kind='attempt' AND stream AND outcome IS DISTINCT FROM 'skipped'
+            THEN transport_timing::jsonb END AS timing FROM ` + source + ` OFFSET 0) timings OFFSET 0) gaps OFFSET 0) observed`
+}
+
+const gapFactAggregate = `count(*) FILTER(WHERE measured),
+    count(*) FILTER(WHERE measured AND transport_ms>=30000),
+    count(*) FILTER(WHERE measured AND transport_ms>=60000),
+    count(*) FILTER(WHERE measured AND transport_ms>=120000),
+    count(*) FILTER(WHERE measured AND output_ms>=30000),
+    count(*) FILTER(WHERE measured AND output_ms>=60000),
+    count(*) FILTER(WHERE measured AND output_ms>=120000),
+    coalesce(max(transport_ms) FILTER(WHERE measured),0)::bigint,
+    coalesce(max(output_ms) FILTER(WHERE measured),0)::bigint`
+
+const gapRollupAggregate = `sum(stream_gap_samples),sum(transport_gap_30),sum(transport_gap_60),sum(transport_gap_120),
+    sum(output_gap_30),sum(output_gap_60),sum(output_gap_120),max(max_transport_gap_ms),max(max_output_gap_ms)`
+
+type streamGapStats struct {
+	Samples             int64 `json:"samples"`
+	Transport30         int64 `json:"transport_30"`
+	Transport60         int64 `json:"transport_60"`
+	Transport120        int64 `json:"transport_120"`
+	Output30            int64 `json:"output_30"`
+	Output60            int64 `json:"output_60"`
+	Output120           int64 `json:"output_120"`
+	TransportSuccess120 int64 `json:"transport_120_success"`
+	OutputSuccess120    int64 `json:"output_120_success"`
+	MaxTransportMS      int64 `json:"max_transport_ms"`
+	MaxOutputMS         int64 `json:"max_output_ms"`
+}
+
+func (s *streamGapStats) merge(x streamGapStats) {
+	s.Samples += x.Samples
+	s.Transport30 += x.Transport30
+	s.Transport60 += x.Transport60
+	s.Transport120 += x.Transport120
+	s.Output30 += x.Output30
+	s.Output60 += x.Output60
+	s.Output120 += x.Output120
+	s.TransportSuccess120 += x.TransportSuccess120
+	s.OutputSuccess120 += x.OutputSuccess120
+	s.MaxTransportMS = max(s.MaxTransportMS, x.MaxTransportMS)
+	s.MaxOutputMS = max(s.MaxOutputMS, x.MaxOutputMS)
+}
