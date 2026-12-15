@@ -61,14 +61,17 @@ it('offers Kimi K3.1 Pro independently while preserving previous model exclusion
  expect(loadSubModels(user)).not.toContain('kimi-k3');
  expect(subModelProtocolLabel(model)).toBe('Responses');
 });
-it('offers DeepSeek Flash 1017 as an independent Responses model while preserving saved exclusions',()=>{
- const model='deepseek-v4.1-flash-1017',user='deepseek-1017-catalog-upgrade';
+it.each(['1017','1214'])('offers DeepSeek Flash %s as an independent Responses model while preserving saved exclusions',version=>{
+ const model=`deepseek-v4.1-flash-${version}`,user=`deepseek-${version}-catalog-upgrade`;
  const previous=SUB_MODELS.filter(m=>m!==model);
- saveSubModels(user,previous.filter(m=>m!=='deepseek-v4.1-flash'),previous);
+ const excluded=version==='1214'?'deepseek-v4.1-flash-1017':'deepseek-v4.1-flash';
+ saveSubModels(user,previous.filter(m=>m!==excluded),previous);
  expect(SUB_MODELS.filter(m=>m===model)).toHaveLength(1);
  expect(loadSubModels(user)).not.toContain(model);
- expect(loadSubModels(user)).not.toContain('deepseek-v4.1-flash');
+ expect(loadSubModels(user)).not.toContain(excluded);
  expect(subModelProtocolLabel(model)).toBe('Responses');
+ saveSubModels(user,[model]);
+ expect(loadSubModels(user)).toEqual([model]);
 });
 it('preserves extra-model choices across scopes, reloads and catalog additions',()=>{
  const user='scope-models',extra='private-custom';

@@ -479,6 +479,29 @@ func TestDeepSeekFlash1017CatalogAndOperatorPrices(t *testing.T) {
 	}
 }
 
+func TestDeepSeekFlash1214DoesNotInheritOtherVersionPrices(t *testing.T) {
+	const model = "deepseek-v4.1-flash-1214"
+	const previous = "deepseek-v4.1-flash-1017"
+	rates := func(old, current Price) map[string]Price {
+		prices := make(map[string]Price)
+		for _, p := range withCatalogPrices([]Price{old, current}) {
+			prices[p.Model] = p
+		}
+		return prices
+	}
+	old := Price{Model: previous, Input: 9, Source: "manual", Verified: true}
+	prices := rates(old, Price{Model: model, Source: "fact-discovered"})
+	name, p := lookupUsagePrice(prices, previous, model+"-thinking")
+	if name != model || p.Input != .3 || p.Output != 1.2 || p.CacheRead != .006 || p.CacheWrite != .3 || p.CacheWrite1h != .3 || !p.Verified {
+		t.Fatalf("usage did not use the 1214 reference: %q %+v", name, p)
+	}
+	manual := Price{Model: model, Input: 7, Source: "manual"}
+	prices = rates(old, manual)
+	if p := prices[model]; p.Input != 7 || p.Verified || p.Source != "manual" || prices[previous].Input != 9 {
+		t.Fatalf("operator override changed: 1214=%+v 1017=%+v", p, prices[previous])
+	}
+}
+
 func TestJevInputOnlyPriceAndNativeProtocol(t *testing.T) {
 	for _, model := range []string{"jev-latest", "jev-preview", "jev-1.13.0"} {
 		var found bool
