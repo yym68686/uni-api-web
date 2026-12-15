@@ -65,7 +65,7 @@ import {
   withSubQuality,
   useSubQualitySummary,
 } from "./ChannelChecks";
-import { isAstraQualityRow, useAstraQuality, type AstraQuality } from "./modelQuality";
+import { astraQualityModel, astraQualityModel63, isAstraQualityRow, useAstraQuality, type AstraQuality } from "./modelQuality";
 import {
   useChannelControls,
   ChannelControlReset,
@@ -558,7 +558,7 @@ function Detail({
   session: string;
   site?: string;
   check?: ChannelCheck;
-  astra: AstraQuality;
+  astra?: AstraQuality;
   trend: Omit<ChannelTimeseriesProps, "row">;
   row: Channel | null;
   onClose: () => void;
@@ -1103,7 +1103,12 @@ export default function Dashboard({
           .map(row => channelBilling(row, imported.data)),
     [catalog.data, metrics.data, model, error, imported.data, keyRemoved, modelRemoved, sourceRemoved, observationGroup, selectedGroup],
   );
-  const astra = useAstraQuality(baseConnection.session, !!baseConnection.account && channelView && rows.some(isAstraQualityRow));
+  const canReadQuality = !!baseConnection.account && channelView;
+  const hasAstra62 = rows.some(row => row.model === astraQualityModel);
+  const hasAstra63 = rows.some(row => row.model === astraQualityModel63);
+  const astra62 = useAstraQuality(baseConnection.session, canReadQuality && hasAstra62, astraQualityModel);
+  const astra63 = useAstraQuality(baseConnection.session, canReadQuality && hasAstra63, astraQualityModel63);
+  const astra = { [astraQualityModel]: astra62, [astraQualityModel63]: astra63 };
   const checks = { ...legacyChecks, astra };
   const controls = useChannelControls({
     connection: baseConnection,
@@ -1483,7 +1488,8 @@ export default function Dashboard({
       void checks.refetch();
       if (remarksVisible) void channelRemarks.refetch();
       void subQuality.refetch();
-      if (rows.some(isAstraQualityRow)) void astra.refetch();
+      if (hasAstra62) void astra62.refetch();
+      if (hasAstra63) void astra63.refetch();
     }
     if (baseConnection.account && balanceEnabled) void imported.refetch({ cancelRefetch: false });
     void keys.refetch();
@@ -1790,7 +1796,7 @@ export default function Dashboard({
     <th className="channel-identity">渠道</th>
     {checkingChannels && <th className="observation-detection-actions">检测操作</th>}
     <ChannelMetricHeaders keySelected={!!keyId} channels={filtered} columns={visibleColumns} renderDetection={id => id === "quality"
-      ? <th className="column-quality"><Tip text="按来源和渠道显示最近结果。gpt-6.2-astra 使用自身结果，其他行沿用 gpt-6-astra 的渠道结果。检测与指标时间范围无关。">是否降智 <CircleHelp size={12} /></Tip></th>
+      ? <th className="column-quality"><Tip text="按来源和渠道显示最近结果。gpt-6.2-astra 和 gpt-6.3-astra 各自显示本型号结果，其他行沿用 gpt-6-astra 的渠道结果。检测与指标时间范围无关。">是否降智 <CircleHelp size={12} /></Tip></th>
       : id === "fingerprint" ? <th className="column-quality column-fingerprint"><FingerprintColumnHeader help={`显示此来源、此渠道、当前模型的最新指纹结果，与渠道管理和详情共享数据，与指标时间范围无关。${fingerprintNote}`}/></th>
       : <th className="column-quality">{serviceTierName[id]}</th>} />
   </>;
@@ -2214,7 +2220,7 @@ export default function Dashboard({
                     </div>
                     <div className="channel-filter-field"><span>排序</span>
                   {channelView && <ChannelSortDialog key={channelScope} rules={sortRules}
-                    previewRows={rules=>{const visible=new Set(filtered.map(rowId));return sortChannels(rows.filter(row=>visible.has(rowId(row))),rules,{checks:checks.results,astraChecks:astra.results,multipliers:imported.data?.multipliers});}}
+                    previewRows={rules=>{const visible=new Set(filtered.map(rowId));return sortChannels(rows.filter(row=>visible.has(rowId(row))),rules,{checks:checks.results,astraChecks:{[astraQualityModel]:astra62.results,[astraQualityModel63]:astra63.results},multipliers:imported.data?.multipliers});}}
                     onPreview={preview=>{setSortPreview(preview?{scope:channelScope,rows:preview}:null);setPage(0);}}
                     previewActionsTarget={canApplySort ? sortPreviewActions : undefined}
                     labelRows={rows}
@@ -2645,7 +2651,7 @@ export default function Dashboard({
         upstreamGroup={channelView ? fingerprints.groupRejections.get(providerId(detail)) : undefined}
         site={siteFor(detail) || dashboardURL(sourceList.find((source) => source.id === detail?.source_id)?.base)}
         check={detail ? qualityForRow(detail, checks) : undefined}
-        astra={astra}
+        astra={isAstraQualityRow(detail) ? astra[detail.model] : undefined}
         trend={{ connection, keyId, window, endpoint, stream, refresh }}
         catalog={catalog.data?.data || []}
         imports={baseConnection.account ? imported : undefined}

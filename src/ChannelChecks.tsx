@@ -10,7 +10,7 @@ import { boundGroups } from "./sub2apiImports";
 import { Spinner, Tip } from "./ui";
 import { QualityProbability, qualityTooltip } from "./QualityHistory";
 import type { QualitySummary } from "./QualityHistory";
-import { isAstraQualityRow, type AstraQuality } from "./modelQuality";
+import { isAstraQualityRow, type AstraQuality, type AstraQualityModel } from "./modelQuality";
 
 export interface ChannelCheck {
   curl_token?: string;
@@ -178,9 +178,9 @@ export function useChannelChecks(session: string, enabled: boolean) {
     refetch: query.refetch,
   };
 }
-export type Checks = ReturnType<typeof useChannelChecks> & { astra?: AstraQuality };
+export type Checks = ReturnType<typeof useChannelChecks> & { astra?: Partial<Record<AstraQualityModel, AstraQuality>> };
 export function qualityForRow(row: Channel, checks: Checks) {
-  return (isAstraQualityRow(row) ? checks.astra?.results : checks.results)?.get(providerId(row));
+  return (isAstraQualityRow(row) ? checks.astra?.[row.model]?.results : checks.results)?.get(providerId(row));
 }
 // A sub2api group may be installed into several caller keys. Its checks are
 // counted once per channel view, alongside checks sent through this gateway.
@@ -264,16 +264,16 @@ export function LatestChannelCheck({
   row: Channel;
   checks: Checks;
 }) {
-  const id = providerId(row), astra = isAstraQualityRow(row),
+  const id = providerId(row), astra = isAstraQualityRow(row), modelQuality = astra ? checks.astra?.[row.model] : undefined,
     result = qualityForRow(row, checks),
-    pending = astra ? checks.astra?.pending(row) : checks.pending.has(id) ? "检测中" : "",
-    error = astra ? checks.astra?.error : checks.error,
-    loading = astra ? checks.astra?.loading : checks.loading;
+    pending = astra ? modelQuality?.pending(row) : checks.pending.has(id) ? "检测中" : "",
+    error = astra ? modelQuality?.error : checks.error,
+    loading = astra ? modelQuality?.loading : checks.loading;
   return (
     <td className="latest-channel-check column-quality">
       <div className="quality-status-stack">
         {result ? <>
-          <Tip text={<QualityEvidence result={result} reference={astra ? checks.astra?.reference : undefined} />}>
+          <Tip text={<QualityEvidence result={result} reference={modelQuality?.reference} />}>
             <CheckVerdict result={result} />
           </Tip>
           <QualityProbability history={result.history} checkedAt={result.checked_at} origin={result.origin} />
@@ -293,7 +293,7 @@ export function ChannelCheckAction({
   row: Channel;
   checks: Checks;
 }) {
-  const astra = isAstraQualityRow(row), modelQuality = checks.astra;
+  const astra = isAstraQualityRow(row), modelQuality = astra ? checks.astra?.[row.model] : undefined;
   const pending = astra ? modelQuality?.pending(row) : checks.pending.has(providerId(row)) ? "检测中" : "";
   return (
     <td className="observation-detection-actions">

@@ -4,7 +4,8 @@ import * as Tooltip from "@radix-ui/react-tooltip";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LatestChannelCheck, qualityForRow, type ChannelCheck, type Checks } from "./ChannelChecks";
-import { astraQualityModel, useAstraQuality } from "./modelQuality";
+import { astraQualityModel, astraQualityModel63, useAstraQuality } from "./modelQuality";
+import { useObservedDetection } from "./ObservedDetection";
 import { providerId } from "./format";
 import type { Channel } from "./types";
 
@@ -16,7 +17,7 @@ const fail: ChannelCheck = {
 };
 const legacy = { ...fail, shape: undefined, model: "gpt-6-astra", verdict: "pass" as const, text: "21" };
 const asChecks = (astra: ReturnType<typeof useAstraQuality>) => ({
-  astra, results: new Map([[providerId(row), legacy]]), pending: new Set(), loading: false,
+  astra: { [astraQualityModel]: astra }, results: new Map([[providerId(row), legacy]]), pending: new Set(), loading: false,
 }) as unknown as Checks;
 function setup() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -25,6 +26,39 @@ function setup() {
   return { client, wrapper };
 }
 afterEach(() => vi.unstubAllGlobals());
+
+it("batches 6.3 independently when the same channel serves both versions", async () => {
+  const row63 = { ...row, model: astraQualityModel63 };
+  const posts: { path: string; body: unknown }[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    const endpoint = String(path);
+    const next = endpoint.endsWith(`/${astraQualityModel63}`);
+    if (init?.method === "POST") {
+      posts.push({ path: endpoint, body: JSON.parse(String(init.body)) });
+      return Response.json({ queued: 1, skipped: 0 });
+    }
+    return Response.json({ data: next ? [] : [{ source_id: "source", provider: "p", state: "queued", result: fail, history }] });
+  }));
+  const { wrapper, client } = setup();
+  const { result, unmount } = renderHook(() => {
+    const earlier = useAstraQuality("user", true);
+    const latest = useAstraQuality("user", true, astraQualityModel63);
+    const checks = { ...asChecks(earlier), astra: { [astraQualityModel]: earlier, [astraQualityModel63]: latest } };
+    const detection = useObservedDetection("user", true, [row, row63], checks, {} as Parameters<typeof useObservedDetection>[4]);
+    return { detection, checks, earlier };
+  }, { wrapper });
+  await waitFor(() => expect(result.current.earlier.pending(row)).toBe("已排队"));
+  expect(qualityForRow(row63, result.current.checks)).toBeUndefined();
+  expect(qualityForRow(row, result.current.checks)?.verdict).toBe("fail");
+  act(() => result.current.detection.setQualityPreference(astraQualityModel63));
+  await waitFor(() => expect(result.current.detection.batchIssue).toBe(""));
+  expect(result.current.detection.qualityChoices).toEqual([astraQualityModel, astraQualityModel63]);
+  expect(result.current.detection.total).toBe(1);
+  await act(async () => { await result.current.detection.runAll(); });
+  expect(posts).toEqual([{ path: expect.stringMatching(/\/v1\/model-quality-checks\/gpt-6\.3-astra$/), body: { targets: [{ source_id: "source", provider: "p" }], manual: false } }]);
+  unmount();
+  client.clear();
+});
 
 it("uses the same column, never borrows the legacy verdict, and restores durable pending on remount", async () => {
   let state = "queued";

@@ -177,7 +177,7 @@ export const currentBlockingControlWriteGeneration = () => blockingControlWriteG
 function managementWriteImpact(path: string, method: string, backgroundChannelAdd: boolean) {
  const endpoint = path.split("?", 1)[0];
  if (endpoint.includes("/recharge/") ||
-     endpoint === "/v1/model-quality-checks" ||
+     (endpoint === "/v1/model-quality-checks" || endpoint === "/v1/model-quality-checks/gpt-6.3-astra") ||
      endpoint === "/v1/channel-remarks" ||
      endpoint === "/v1/sub2api/channel-tier-options" ||
      /^\/v1\/sub2api\/accounts(?:\/[^/]+)?\/(?:sync|sync-selected|sync-only)$/.test(endpoint) ||

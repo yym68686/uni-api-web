@@ -110,7 +110,8 @@ func (s *Service) Handler() http.Handler {
 	mux.Handle("/v1/model-fingerprints/settings", control)
 	mux.Handle("/v1/channel-management", control)
 	mux.Handle("/v1/channel-management/", control)
-	mux.Handle("/v1/model-quality-checks", control)
+	mux.Handle(astraQualityPath, control)
+	mux.Handle(astraQualityPath63, control)
 	mux.Handle("/v1/channel-spend", control)
 	mux.Handle("/v1/channel-setting-templates", control)
 

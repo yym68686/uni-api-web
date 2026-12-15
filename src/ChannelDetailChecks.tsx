@@ -20,7 +20,7 @@ import { isServiceTier, serviceTierFilterLabels, serviceTierFresh, serviceTierVe
 import { refreshTierViews, submitTierChecks } from "./serviceTierTable";
 import { QualityEvidence, qualityVerdictLabels, type ChannelCheck } from "./ChannelChecks";
 import { QualityHistory, QualityProbability } from "./QualityHistory";
-import { astraQualityModel, isAstraQualityRow, type AstraQuality } from "./modelQuality";
+import { isAstraQualityRow, type AstraQuality } from "./modelQuality";
 
 type Kind = "availability" | "quality" | "tool-use" | "compaction" | ServiceTier;
 const items: { kind: Kind; label: string; description: string }[] = [
@@ -276,7 +276,7 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
               <button
                 className="button small"
                 aria-label={label}
-                title={newQuality ? astraQualityModel : applicable(kind) || isServiceTier(kind) ? description : kind === "tool-use" ? toolUseCheckScope : capabilityCheckScope}
+                title={newQuality ? row.model : applicable(kind) || isServiceTier(kind) ? description : kind === "tool-use" ? toolUseCheckScope : capabilityCheckScope}
                 aria-busy={busy}
                 disabled={!applicable(kind) || busy || !row.source_id || isServiceTier(kind) && tierBlocked || newQuality && (!astra || astra.error || astra.loading)}
                 onClick={() => void run(kind)}
@@ -308,7 +308,7 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
         {row.source_id && <FingerprintPanel inline targets={[{source_id:row.source_id,provider:row.provider,model:row.model}]}/>}
       </div>
       {modelQuality && row.source_id && <QualityHistory path={`/v1/sources/${encodeURIComponent(row.source_id)}/channel-checks/history?` +
-        new URLSearchParams({ provider: row.provider, model: astraQualityModel })} revision={quality?.history?.total} />}
+        new URLSearchParams({ provider: row.provider, model: row.model })} revision={quality?.history?.total} />}
     </section>
   );
 }

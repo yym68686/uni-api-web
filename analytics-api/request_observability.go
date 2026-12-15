@@ -26,8 +26,8 @@ func consoleAlwaysObservedRead(method, path string) string {
 	if path == "/v1/channel-management/query" {
 		return "GET /v1/channel-management/query"
 	}
-	if path == "/v1/model-quality-checks" {
-		return "GET /v1/model-quality-checks"
+	if path == astraQualityPath || path == astraQualityPath63 {
+		return "GET " + path
 	}
 	if path == "/v1/channel-management/optimization-preview" {
 		return "GET /v1/channel-management/optimization-preview"
@@ -57,7 +57,7 @@ func consoleChannelWriteRoute(method, path string) string {
 		if method == http.MethodPost || method == http.MethodPatch {
 			return method + " " + path
 		}
-	case "/v1/sub2api/channels/ultrafast-compaction", ultrafastOnlyImportPath, acceleratedOnlyImportPath, "/v1/channel-management", "/v1/model-quality-checks":
+	case "/v1/sub2api/channels/ultrafast-compaction", ultrafastOnlyImportPath, acceleratedOnlyImportPath, "/v1/channel-management", astraQualityPath, astraQualityPath63:
 		if method == http.MethodPost {
 			return method + " " + path
 		}

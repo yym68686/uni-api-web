@@ -48,137 +48,155 @@ func TestAstraQualityRequestAndTerminal(t *testing.T) {
 	must(len(fixture.Input[0].Tools) == 3 && tools == 11, "not the full tool fixture")
 	must(!bytes.Contains(astraQualityBody, []byte("/Users/")) &&
 		!bytes.Contains(astraQualityBody, []byte("codex://threads/")), "local context leaked")
+	var original, next map[string]json.RawMessage
+	must(json.Unmarshal(astraQualityBody, &original) == nil && json.Unmarshal(astraQualityBody63, &next) == nil, "invalid versioned fixture")
+	must(string(next["model"]) == `"`+astraQualityModel63+`"`, "wrong model in 6.3 fixture")
+	delete(original, "model")
+	delete(next, "model")
+	var a, b map[string]any
+	_ = json.Unmarshal([]byte(mustJSON(original)), &a)
+	_ = json.Unmarshal([]byte(mustJSON(next)), &b)
+	must(mustJSON(a) == mustJSON(b), "6.3 fixture changed more than model")
 
 	art := "```\n" + astraShapeReference + "\n```"
-	for _, tc := range []struct {
-		name, verdict string
-		mode          string
-		send          bool
-	}{
-		{"reference", "pass", "success", true},
-		{"shift", "pass", "shift", true},
-		{"vertical", "pass", "vertical", true},
-		{"complete but wrong", "fail", "wrong", true},
-		{"decorated wrong ink", "fail", "other-ink", true},
-		{"complete with tool call", "fail", "tool", true},
-		{"done message fallback", "pass", "item", true},
-		{"text done fallback", "pass", "textdone", true},
-		{"delta only despite completion", "error", "delta-only", true},
-		{"empty final", "error", "empty", true},
-		{"missing end", "error", "missing", true},
-		{"terminal error", "error", "error", true},
-		{"missing correlation", "inconclusive", "unrelated", true},
-		{"gateway route restriction", "not_applicable", "route", true},
-		{"compaction only", "not_applicable", "compaction", false},
-		{"accelerated only", "not_applicable", "accelerated", false},
-		{"upstream 404", "error", "upstream", true},
-		{"unsupported gateway", "error", "old", false},
-		{"unsupported model", "not_applicable", "unsupported", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var calls atomic.Int32
-			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("Authorization") != "Bearer admin-test-secret" {
-					t.Error("did not use dedicated admin credential")
-				}
-				switch r.URL.Path {
-				case "/v1/observability/runtime":
-					writeJSON(w, 200, map[string]any{"capabilities": map[string]bool{"targeted_responses": tc.mode != "old"}})
-				case "/v1/model-channels":
-					if r.URL.Query().Get("scope") != "internal" || r.URL.Query().Get("model") != astraQualityModel {
-						t.Error("preflight inventory was not scoped")
+	for _, model := range []string{astraQualityModel, astraQualityModel63} {
+		fixture := astraQualityBody
+		if model == astraQualityModel63 {
+			fixture = astraQualityBody63
+		}
+		for _, tc := range []struct {
+			name, verdict string
+			mode          string
+			send          bool
+		}{
+			{"reference", "pass", "success", true},
+			{"shift", "pass", "shift", true},
+			{"vertical", "pass", "vertical", true},
+			{"complete but wrong", "fail", "wrong", true},
+			{"decorated wrong ink", "fail", "other-ink", true},
+			{"complete with tool call", "fail", "tool", true},
+			{"done message fallback", "pass", "item", true},
+			{"text done fallback", "pass", "textdone", true},
+			{"delta only despite completion", "error", "delta-only", true},
+			{"empty final", "error", "empty", true},
+			{"missing end", "error", "missing", true},
+			{"terminal error", "error", "error", true},
+			{"missing correlation", "inconclusive", "unrelated", true},
+			{"gateway route restriction", "not_applicable", "route", true},
+			{"route miss for another model", "error", "other-route", true},
+			{"compaction only", "not_applicable", "compaction", false},
+			{"accelerated only", "not_applicable", "accelerated", false},
+			{"upstream 404", "error", "upstream", true},
+			{"unsupported gateway", "error", "old", false},
+			{"unsupported model", "not_applicable", "unsupported", false},
+		} {
+			t.Run(model+"/"+tc.name, func(t *testing.T) {
+				var calls atomic.Int32
+				gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Header.Get("Authorization") != "Bearer admin-test-secret" {
+						t.Error("did not use dedicated admin credential")
 					}
-					rows := []map[string]string{{"provider": "selected", "model": astraQualityModel}}
-					if tc.mode == "unsupported" {
-						rows[0]["model"] = checkModel
-					}
-					writeJSON(w, 200, map[string]any{"data": rows})
-				case "/v1/channel-settings":
-					effective := map[string]any{}
-					if tc.mode == "compaction" {
-						effective["only_request_types"] = []string{"compaction"}
-					}
-					if tc.mode == "accelerated" {
-						effective["preferences"] = map[string]bool{"ultrafast_only": true}
-					}
-					writeJSON(w, 200, map[string]any{"provider": r.URL.Query().Get("provider"), "effective": effective})
-				case "/v1/responses":
-					calls.Add(1)
-					body, _ := io.ReadAll(r.Body)
-					if r.Method != "POST" || r.Header.Get("X-Uni-API-Provider") != "selected" ||
-						r.Header.Get("X-Uni-API-Probe-Unconfigured-Model") != "" || !bytes.Equal(body, astraQualityBody) {
-						t.Error("expected exactly the fixed, targeted request")
-					}
-					if tc.mode == "route" || tc.mode == "upstream" {
-						message := "upstream 404"
-						if tc.mode == "route" {
-							message = "No available providers at the moment: " + astraQualityModel
+					switch r.URL.Path {
+					case "/v1/observability/runtime":
+						writeJSON(w, 200, map[string]any{"capabilities": map[string]bool{"targeted_responses": tc.mode != "old"}})
+					case "/v1/model-channels":
+						if r.URL.Query().Get("scope") != "internal" || r.URL.Query().Get("model") != model {
+							t.Error("preflight inventory was not scoped")
 						}
-						writeJSON(w, 404, map[string]any{"error": map[string]string{"message": message}})
-						return
+						rows := []map[string]string{{"provider": "selected", "model": model}}
+						if tc.mode == "unsupported" {
+							rows[0]["model"] = checkModel
+						}
+						writeJSON(w, 200, map[string]any{"data": rows})
+					case "/v1/channel-settings":
+						effective := map[string]any{}
+						if tc.mode == "compaction" {
+							effective["only_request_types"] = []string{"compaction"}
+						}
+						if tc.mode == "accelerated" {
+							effective["preferences"] = map[string]bool{"ultrafast_only": true}
+						}
+						writeJSON(w, 200, map[string]any{"provider": r.URL.Query().Get("provider"), "effective": effective})
+					case "/v1/responses":
+						calls.Add(1)
+						body, _ := io.ReadAll(r.Body)
+						if r.Method != "POST" || r.Header.Get("X-Uni-API-Provider") != "selected" ||
+							r.Header.Get("X-Uni-API-Probe-Unconfigured-Model") != "" || !bytes.Equal(body, fixture) {
+							t.Error("expected exactly the fixed, targeted request")
+						}
+						if tc.mode == "route" || tc.mode == "upstream" || tc.mode == "other-route" {
+							message := "upstream 404"
+							if tc.mode == "route" {
+								message = "No available providers at the moment: " + model
+							} else if tc.mode == "other-route" {
+								message = "No available providers at the moment: " + checkModel
+							}
+							writeJSON(w, 404, map[string]any{"error": map[string]string{"message": message}})
+							return
+						}
+						w.Header().Set("Content-Type", "text/event-stream")
+						if tc.mode != "unrelated" {
+							w.Header().Set("X-Request-ID", r.Header.Get("X-Request-ID"))
+						}
+						send := func(event map[string]any) { fmt.Fprintf(w, "data: %s\n\n", mustJSON(event)) }
+						send(map[string]any{"type": "response.output_text.delta", "delta": art})
+						if tc.mode == "missing" {
+							return
+						}
+						if tc.mode == "error" {
+							send(map[string]any{"type": "response.error"})
+							return
+						}
+						reply := art
+						if tc.mode == "shift" {
+							reply = "\n         " + strings.ReplaceAll(astraShapeReference, "\n", "\n         ")
+						} else if tc.mode == "vertical" {
+							lines := strings.Split(astraShapeReference, "\n")
+							reply = strings.Join(shapeSlice(lines, 0, 26), "\n") + "\n\n" + strings.Join(shapeSlice(lines, 26, 80), "\n")
+						} else if tc.mode == "wrong" {
+							reply = "admin-test-secret"
+						} else if tc.mode == "other-ink" {
+							reply = strings.Replace(art, "##", "##x", 1)
+						}
+						item := map[string]any{"type": "message", "role": "assistant", "status": "completed",
+							"content": []any{map[string]any{"type": "output_text", "text": reply}}}
+						output := []any{item}
+						switch tc.mode {
+						case "tool":
+							output = append(output, map[string]string{"type": "function_call", "name": "not-executed"})
+						case "item":
+							send(map[string]any{"type": "response.output_item.done", "item": item})
+							output = nil
+						case "textdone":
+							send(map[string]any{"type": "response.output_text.done", "text": art})
+							output = nil
+						case "delta-only":
+							output = nil
+						case "empty":
+							output = []any{map[string]any{"type": "message", "role": "assistant"}}
+						}
+						send(map[string]any{"type": "response.completed", "response": map[string]any{"status": "completed", "output": output}})
+					default:
+						t.Error("unexpected outbound request")
+						w.WriteHeader(500)
 					}
-					w.Header().Set("Content-Type", "text/event-stream")
-					if tc.mode != "unrelated" {
-						w.Header().Set("X-Request-ID", r.Header.Get("X-Request-ID"))
-					}
-					send := func(event map[string]any) { fmt.Fprintf(w, "data: %s\n\n", mustJSON(event)) }
-					send(map[string]any{"type": "response.output_text.delta", "delta": art})
-					if tc.mode == "missing" {
-						return
-					}
-					if tc.mode == "error" {
-						send(map[string]any{"type": "response.error"})
-						return
-					}
-					reply := art
-					if tc.mode == "shift" {
-						reply = "\n         " + strings.ReplaceAll(astraShapeReference, "\n", "\n         ")
-					} else if tc.mode == "vertical" {
-						lines := strings.Split(astraShapeReference, "\n")
-						reply = strings.Join(shapeSlice(lines, 0, 26), "\n") + "\n\n" + strings.Join(shapeSlice(lines, 26, 80), "\n")
-					} else if tc.mode == "wrong" {
-						reply = "admin-test-secret"
-					} else if tc.mode == "other-ink" {
-						reply = strings.Replace(art, "##", "##x", 1)
-					}
-					item := map[string]any{"type": "message", "role": "assistant", "status": "completed",
-						"content": []any{map[string]any{"type": "output_text", "text": reply}}}
-					output := []any{item}
-					switch tc.mode {
-					case "tool":
-						output = append(output, map[string]string{"type": "function_call", "name": "not-executed"})
-					case "item":
-						send(map[string]any{"type": "response.output_item.done", "item": item})
-						output = nil
-					case "textdone":
-						send(map[string]any{"type": "response.output_text.done", "text": art})
-						output = nil
-					case "delta-only":
-						output = nil
-					case "empty":
-						output = []any{map[string]any{"type": "message", "role": "assistant"}}
-					}
-					send(map[string]any{"type": "response.completed", "response": map[string]any{"status": "completed", "output": output}})
-				default:
-					t.Error("unexpected outbound request")
-					w.WriteHeader(500)
+				}))
+				defer gateway.Close()
+				ctx := context.Background()
+				out := runAstraQuality(ctx, astraQualityTarget{"one", "selected"}, model, func() (astraQualityRoutes, string) {
+					return loadAstraQualityRoutes(ctx, controlSource{sourceView: sourceView{ID: "one", Base: gateway.URL}, Key: "observer", ConfigKey: "admin-test-secret"}, model)
+				})
+				if out.Model != model || out.Verdict != tc.verdict || (calls.Load() == 1) != tc.send {
+					t.Fatalf("got verdict=%s message=%s calls=%d", out.Verdict, out.Message, calls.Load())
 				}
-			}))
-			defer gateway.Close()
-			ctx := context.Background()
-			out := runAstraQuality(ctx, astraQualityTarget{"one", "selected"}, func() (astraQualityRoutes, string) {
-				return loadAstraQualityRoutes(ctx, controlSource{sourceView: sourceView{ID: "one", Base: gateway.URL}, Key: "observer", ConfigKey: "admin-test-secret"})
+				if strings.Contains(mustJSON(out), "admin-test-secret") || strings.Contains(mustJSON(out), "additional_tools") {
+					t.Fatal("unexpected upstream data in evidence")
+				}
+				if (out.Shape != nil) != (out.Verdict == "pass" || out.Verdict == "fail") {
+					t.Fatal("only completed replies have score evidence")
+				}
 			})
-			if out.Verdict != tc.verdict || (calls.Load() == 1) != tc.send {
-				t.Fatalf("got verdict=%s message=%s calls=%d", out.Verdict, out.Message, calls.Load())
-			}
-			if strings.Contains(mustJSON(out), "admin-test-secret") || strings.Contains(mustJSON(out), "additional_tools") {
-				t.Fatal("unexpected upstream data in evidence")
-			}
-			if (out.Shape != nil) != (out.Verdict == "pass" || out.Verdict == "fail") {
-				t.Fatal("only completed replies have score evidence")
-			}
-		})
+		}
 	}
 }
 
@@ -240,12 +258,16 @@ func TestAstraQualityDurableQueueAndHistoryIsolation(t *testing.T) {
 		case "/v1/observability/runtime":
 			writeJSON(w, 200, map[string]any{"capabilities": map[string]bool{"targeted_responses": true}})
 		case "/v1/model-channels":
-			writeJSON(w, 200, map[string]any{"data": []map[string]string{{"provider": "same", "model": astraQualityModel}}})
+			writeJSON(w, 200, map[string]any{"data": []map[string]string{{"provider": "same", "model": r.URL.Query().Get("model")}}})
 		case "/v1/responses":
 			calls.Add(1)
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("X-Request-ID", r.Header.Get("X-Request-ID"))
-			if calls.Load() > 1 {
+			var probe struct{ Model string }
+			if err := json.NewDecoder(r.Body).Decode(&probe); err != nil {
+				t.Error(err)
+			}
+			if probe.Model == astraQualityModel && calls.Load() > 1 {
 				fmt.Fprint(w, "data: {\"type\":\"response.incomplete\"}\n\n")
 				return
 			}
@@ -288,7 +310,7 @@ func TestAstraQualityDurableQueueAndHistoryIsolation(t *testing.T) {
 			t.Fatalf("queue status=%d body=%s", w.Code, w.Body.String())
 		}
 	}
-	read := func() astraQualityRow {
+	read := func(path string) astraQualityRow {
 		t.Helper()
 		w := request("GET", path, "", true)
 		var result struct{ Data []astraQualityRow }
@@ -303,7 +325,7 @@ func TestAstraQualityDurableQueueAndHistoryIsolation(t *testing.T) {
 		t.Fatal("missing current source")
 		return astraQualityRow{}
 	}
-	if state := read(); state.State != "queued" || state.Result != nil {
+	if state := read(path); state.State != "queued" || state.Result != nil {
 		t.Fatalf("unexpected queued state: %+v", state)
 	}
 	runOne := func() {
@@ -317,25 +339,25 @@ func TestAstraQualityDurableQueueAndHistoryIsolation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return loadAstraQualityRoutes(ctx, source)
+			return loadAstraQualityRoutes(ctx, source, jobs[0].model)
 		})
 	}
 	runOne()
-	if state := read(); state.State != "done" || state.Result == nil || state.Result.Verdict != "pass" ||
+	if state := read(path); state.State != "done" || state.Result == nil || state.Result.Verdict != "pass" ||
 		state.History != (qualitySummary{Total: 1, Successful: 1, Passed: 1}) {
 		t.Fatalf("unexpected result: %+v", state)
 	}
 	if w := request("POST", path, body, true); w.Code != 202 {
 		t.Fatalf("rerun status=%d", w.Code)
 	}
-	if state := read(); state.State != "queued" || state.Result == nil || state.Result.Verdict != "pass" {
+	if state := read(path); state.State != "queued" || state.Result == nil || state.Result.Verdict != "pass" {
 		t.Fatalf("rerun did not retain last result: %+v", state)
 	}
 	runOne()
 	if calls.Load() != 2 {
 		t.Fatalf("expected one request per run, got %d", calls.Load())
 	}
-	if state := read(); state.Result == nil || state.Result.Verdict != "error" ||
+	if state := read(path); state.Result == nil || state.Result.Verdict != "error" ||
 		state.History != (qualitySummary{Total: 2, Successful: 1, Passed: 1}) {
 		t.Fatalf("unexpected error result: %+v", state)
 	}
@@ -351,6 +373,27 @@ func TestAstraQualityDurableQueueAndHistoryIsolation(t *testing.T) {
 	if w := request("GET", history, "", true); w.Code != 200 || !strings.Contains(w.Body.String(), `"total":0`) {
 		t.Fatalf("legacy history contaminated: status=%d body=%s", w.Code, w.Body.String())
 	}
+	if w := request("POST", astraQualityPath63, body, false); w.Code != 401 {
+		t.Fatalf("6.3 unauthenticated status=%d", w.Code)
+	}
+	if w := request("POST", astraQualityPath63, body, true); w.Code != 202 || !strings.Contains(w.Body.String(), `"queued":1`) {
+		t.Fatalf("6.3 queue status=%d body=%s", w.Code, w.Body.String())
+	}
+	if state := read(astraQualityPath63); state.State != "queued" || state.Result != nil {
+		t.Fatalf("6.3 borrowed previous version's state: %+v", state)
+	}
+	runOne()
+	if state := read(astraQualityPath63); state.State != "done" || state.Result == nil || state.Result.Model != astraQualityModel63 ||
+		state.History != (qualitySummary{Total: 1, Successful: 1, Passed: 1}) {
+		t.Fatalf("unexpected 6.3 result: %+v", state)
+	}
+	if state := read(path); state.Result == nil || state.Result.Verdict != "error" || state.History.Total != 2 || calls.Load() != 3 {
+		t.Fatalf("6.2 changed or request replayed: %+v calls=%d", state, calls.Load())
+	}
+	if w := request("GET", history+"&model="+astraQualityModel63, "", true); w.Code != 200 ||
+		!strings.Contains(w.Body.String(), `"total":1`) || !strings.Contains(w.Body.String(), astraQualityModel63) || strings.Contains(w.Body.String(), astraQualityModel) {
+		t.Fatalf("6.3 history status=%d body=%s", w.Code, w.Body.String())
+	}
 	if _, err := store.db.ExecContext(ctx, `UPDATE console_configured_checks
  SET state='running',deadline=now()-interval '1 second' WHERE source_id=$1`, src); err != nil {
 		t.Fatal(err)
@@ -359,8 +402,10 @@ func TestAstraQualityDurableQueueAndHistoryIsolation(t *testing.T) {
 		t.Fatalf("expired running job was eligible for replay: %v, %v", jobs, err)
 	}
 	var state string
-	if err := store.db.QueryRowContext(ctx, `SELECT state FROM console_configured_checks WHERE source_id=$1`, src).Scan(&state); err != nil || state != "interrupted" {
-		t.Fatalf("expired job was not marked interrupted: state=%q err=%v", state, err)
+	for _, model := range []string{astraQualityModel, astraQualityModel63} {
+		if err := store.db.QueryRowContext(ctx, `SELECT state FROM console_configured_checks WHERE source_id=$1 AND model=$2`, src, model).Scan(&state); err != nil || state != "interrupted" {
+			t.Fatalf("expired %s job was not marked interrupted: state=%q err=%v", model, state, err)
+		}
 	}
 }
 

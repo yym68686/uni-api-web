@@ -103,7 +103,7 @@ func (s *Service) qualityHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	model := r.URL.Query().Get("model")
 	table := "console_quality_history"
-	if model == astraQualityModel && q.Source != "" {
+	if astraModelQuality(model) && q.Source != "" {
 		table = "console_model_quality_history"
 	} else if model != "" && model != checkModel {
 		http.Error(w, "无效检测模型", 400)
@@ -128,7 +128,7 @@ func (s *Service) qualityHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	where, args := q.where()
-	if model == astraQualityModel {
+	if astraModelQuality(model) {
 		where += " AND model=$3 AND rule=$4"
 		args = append(args, model, astraQualityRule)
 	}

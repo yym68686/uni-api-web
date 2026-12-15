@@ -2,6 +2,7 @@ package main
 
 import (
 	_ "embed"
+	"encoding/json"
 	"math"
 	"regexp"
 	"sort"
@@ -9,14 +10,24 @@ import (
 )
 
 const (
-	astraQualityModel = "gpt-6.2-astra"
-	astraQualityRule  = "codex-hanzi-v1"
-	astraShapeCutoff  = 0.8
-	shapeGrid         = 48
+	astraQualityModel   = "gpt-6.2-astra"
+	astraQualityModel63 = "gpt-6.3-astra"
+	astraQualityRule    = "codex-hanzi-v1"
+	astraShapeCutoff    = 0.8
+	shapeGrid           = 48
 )
 
 //go:embed quality_fixtures/astra-codex-v1.json
 var astraQualityBody []byte
+
+var astraQualityBody63 = func() []byte {
+	var fixture map[string]json.RawMessage
+	if err := json.Unmarshal(astraQualityBody, &fixture); err != nil {
+		panic(err)
+	}
+	fixture["model"] = json.RawMessage(`"` + astraQualityModel63 + `"`)
+	return []byte(mustJSON(fixture))
+}()
 
 //go:embed quality_fixtures/hanzi-v1.txt
 var astraShapeReference string

@@ -17,9 +17,22 @@ import (
 )
 
 const (
-	astraQueueState = "quality_queued"
-	astraBatchLimit = 500
+	astraQueueState    = "quality_queued"
+	astraBatchLimit    = 500
+	astraQualityPath   = "/v1/model-quality-checks"
+	astraQualityPath63 = astraQualityPath + "/" + astraQualityModel63
 )
+
+func astraModelQuality(model string) bool {
+	return model == astraQualityModel || model == astraQualityModel63
+}
+
+func astraQualityRequestModel(r *http.Request) string {
+	if r.URL.Path == astraQualityPath63 {
+		return astraQualityModel63
+	}
+	return astraQualityModel
+}
 
 type astraQualityTarget struct {
 	Source   string `json:"source_id"`
@@ -103,7 +116,7 @@ func (s *Service) queueAstraQuality(w http.ResponseWriter, r *http.Request) {
  VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(source_id,provider,kind,model) DO UPDATE SET
  source_target=excluded.source_target,owner=excluded.owner,state=excluded.state,message='',deadline=NULL,updated_at=now()
  WHERE console_configured_checks.state NOT IN ($7,'running') OR console_configured_checks.deadline<now()`,
-			t.Source, t.Provider, astraQualityRule, astraQualityModel, sources[t.Source], owner, astraQueueState)
+			t.Source, t.Provider, astraQualityRule, astraQualityRequestModel(r), sources[t.Source], owner, astraQueueState)
 		if err != nil {
 			http.Error(w, "检测入队失败，请刷新核对状态", 503)
 			return
@@ -123,6 +136,7 @@ func astraSourceTarget(src controlSource) string {
 }
 
 func (s *Service) astraQuality(w http.ResponseWriter, r *http.Request) {
+	model := astraQualityRequestModel(r)
 	rows, err := s.control.db.QueryContext(r.Context(), `WITH history AS MATERIALIZED (
  SELECT id,source_id,provider,checked_at,verdict,successful,deadline FROM console_model_quality_history WHERE model=$1 AND rule=$2
  ), totals AS (
@@ -139,7 +153,7 @@ func (s *Service) astraQuality(w http.ResponseWriter, r *http.Request) {
  LEFT JOIN totals t ON t.source_id=c.source_id AND t.provider=c.provider
  LEFT JOIN latest l ON l.source_id=c.source_id AND l.provider=c.provider
  LEFT JOIN console_model_quality_history h ON h.id=l.id
- WHERE c.kind=$2 AND c.model=$1 ORDER BY c.source_id,c.provider`, astraQualityModel, astraQualityRule, astraQueueState)
+ WHERE c.kind=$2 AND c.model=$1 ORDER BY c.source_id,c.provider`, model, astraQualityRule, astraQueueState)
 	if err != nil {
 		http.Error(w, "检测记录暂不可用", 503)
 		return
@@ -155,7 +169,7 @@ func (s *Service) astraQuality(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if verdict.Valid {
-			check := ChannelCheck{SourceID: item.Source, Provider: item.Provider, Model: astraQualityModel, CheckedAt: checkedAt.Int64, Verdict: "interrupted", Message: "检测中断，请重新检测"}
+			check := ChannelCheck{SourceID: item.Source, Provider: item.Provider, Model: model, CheckedAt: checkedAt.Int64, Verdict: "interrupted", Message: "检测中断，请重新检测"}
 			if verdict.String != "running" {
 				if err = json.Unmarshal(raw, &check); err != nil {
 					break
@@ -175,25 +189,25 @@ func (s *Service) astraQuality(w http.ResponseWriter, r *http.Request) {
 
 type astraQualityJob struct {
 	astraQualityTarget
-	target, run string
+	model, target, run string
 }
 
 func (s *Service) claimAstraQuality(ctx context.Context) ([]astraQualityJob, error) {
 	// Keep the original durable queue state across rollouts. Old and new
 	// replicas can both poll safely; only the replica that claims a row runs it.
 	rows, err := s.control.db.QueryContext(ctx, `WITH expired AS (
- SELECT source_id,provider FROM console_configured_checks
- WHERE kind=$1 AND model=$2 AND state='running' AND deadline<now() FOR UPDATE SKIP LOCKED
+ SELECT source_id,provider,model FROM console_configured_checks
+ WHERE kind=$1 AND model IN ($2,$4) AND state='running' AND deadline<now() FOR UPDATE SKIP LOCKED
  ), interrupted AS (
  UPDATE console_configured_checks c SET state='interrupted',message='检测中断，请重新检测'
- FROM expired e WHERE (c.source_id,c.provider,c.kind,c.model)=(e.source_id,e.provider,$1,$2)
+ FROM expired e WHERE (c.source_id,c.provider,c.kind,c.model)=(e.source_id,e.provider,$1,e.model)
  ), jobs AS (
- SELECT source_id,provider FROM console_configured_checks WHERE kind=$1 AND model=$2 AND state=$3
+ SELECT source_id,provider,model FROM console_configured_checks WHERE kind=$1 AND model IN ($2,$4) AND state=$3
  FOR UPDATE SKIP LOCKED
  ) UPDATE console_configured_checks c
  SET state='running',run_id=gen_random_uuid()::text,deadline=now()+interval '210 seconds'
- FROM jobs j WHERE (c.source_id,c.provider,c.kind,c.model)=(j.source_id,j.provider,$1,$2)
- RETURNING c.source_id,c.provider,c.source_target,c.run_id`, astraQualityRule, astraQualityModel, astraQueueState)
+ FROM jobs j WHERE (c.source_id,c.provider,c.kind,c.model)=(j.source_id,j.provider,$1,j.model)
+ RETURNING c.source_id,c.provider,c.model,c.source_target,c.run_id`, astraQualityRule, astraQualityModel, astraQueueState, astraQualityModel63)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +215,7 @@ func (s *Service) claimAstraQuality(ctx context.Context) ([]astraQualityJob, err
 	var jobs []astraQualityJob
 	for rows.Next() {
 		var job astraQualityJob
-		if err := rows.Scan(&job.Source, &job.Provider, &job.target, &job.run); err != nil {
+		if err := rows.Scan(&job.Source, &job.Provider, &job.model, &job.target, &job.run); err != nil {
 			return nil, err
 		}
 		jobs = append(jobs, job)
@@ -220,12 +234,11 @@ func (s *Service) astraQualityLoop(ctx context.Context) {
 		}
 		if err == nil && len(jobs) > 0 {
 			log.Printf("astra_quality dispatch jobs=%d", len(jobs))
-			// Gateway capabilities and model inventory are source-wide. Share
-			// those reads only within this claim, not across config revisions.
-			type scope struct{ source, target string }
+			// Share the model's inventory within this claim, not across models or config revisions.
+			type scope struct{ source, target, model string }
 			preflights := make(map[scope]astraQualityPreflight)
 			for _, job := range jobs {
-				key := scope{job.Source, job.target}
+				key := scope{job.Source, job.target, job.model}
 				preflight := preflights[key]
 				if preflight == nil {
 					preflight = sync.OnceValues(func() (astraQualityRoutes, string) {
@@ -235,7 +248,7 @@ func (s *Service) astraQualityLoop(ctx context.Context) {
 						if err != nil || astraSourceTarget(src) != key.target {
 							return astraQualityRoutes{}, "来源已变更或暂不可用，请刷新后重新检测"
 						}
-						return loadAstraQualityRoutes(preCtx, src)
+						return loadAstraQualityRoutes(preCtx, src, key.model)
 					})
 					preflights[key] = preflight
 				}
@@ -258,7 +271,7 @@ func (s *Service) executeAstraQuality(parent context.Context, job astraQualityJo
 	ctx, cancel := context.WithTimeout(parent, 180*time.Second)
 	defer cancel()
 	state, message := s.runAstraQualityJob(ctx, parent, job, preflight)
-	c := configuredCheck{Source: job.Source, Provider: job.Provider, Kind: astraQualityRule, Model: astraQualityModel}
+	c := configuredCheck{Source: job.Source, Provider: job.Provider, Kind: astraQualityRule, Model: job.model}
 	s.finishConfiguredCheck(parent, c, job.run, state, message, nil)
 }
 
@@ -266,12 +279,12 @@ func (s *Service) runAstraQualityJob(ctx, worker context.Context, job astraQuali
 	_, err := s.control.db.ExecContext(ctx, `INSERT INTO console_model_quality_history
  (check_id,source_id,provider,model,rule,checked_at,deadline)
  VALUES($1,$2,$3,$4,$5,$6,now()+interval '210 seconds')`,
-		job.run, job.Source, job.Provider, astraQualityModel, astraQualityRule, time.Now().Unix())
+		job.run, job.Source, job.Provider, job.model, astraQualityRule, time.Now().Unix())
 	if err != nil {
 		return "error", "检测历史保存失败，未发起请求"
 	}
 	start := time.Now()
-	out := runAstraQuality(ctx, job.astraQualityTarget, preflight)
+	out := runAstraQuality(ctx, job.astraQualityTarget, job.model, preflight)
 	out.CheckedAt = time.Now().Unix()
 	out.DurationMS = time.Since(start).Milliseconds()
 	if worker.Err() != nil && out.Verdict == "error" {
@@ -288,7 +301,7 @@ func (s *Service) runAstraQualityJob(ctx, worker context.Context, job astraQuali
 	return "done", ""
 }
 
-func astraGatewayRouteMiss(reader io.Reader) bool {
+func astraGatewayRouteMiss(reader io.Reader, model string) bool {
 	var response struct {
 		Error json.RawMessage `json:"error"`
 	}
@@ -301,7 +314,7 @@ func astraGatewayRouteMiss(reader io.Reader) bool {
 		_ = json.Unmarshal(response.Error, &problem)
 		text = problem.Message
 	}
-	return text == "No available providers at the moment: "+astraQualityModel
+	return text == "No available providers at the moment: "+model
 }
 
 // The inventory includes advertised models even when provider rules make this
@@ -338,7 +351,7 @@ type astraQualityRoutes struct {
 
 type astraQualityPreflight func() (astraQualityRoutes, string)
 
-func loadAstraQualityRoutes(ctx context.Context, src controlSource) (astraQualityRoutes, string) {
+func loadAstraQualityRoutes(ctx context.Context, src controlSource, model string) (astraQualityRoutes, string) {
 	if src.configKeyError != nil {
 		return astraQualityRoutes{}, "无法读取来源管理凭据，未发起请求"
 	}
@@ -352,23 +365,30 @@ func loadAstraQualityRoutes(ctx context.Context, src controlSource) (astraQualit
 	if err != nil || decodeMap(runtime["capabilities"], &caps) != nil || !caps.Targeted {
 		return astraQualityRoutes{}, "无法确认来源支持渠道定向检测，未发起请求"
 	}
-	catalog, _, err := fetchSource(ctx, src, "/v1/model-channels", url.Values{"endpoint": {"/v1/responses"}, "stream": {"true"}, "model": {astraQualityModel}, "scope": {"internal"}})
+	catalog, _, err := fetchSource(ctx, src, "/v1/model-channels", url.Values{"endpoint": {"/v1/responses"}, "stream": {"true"}, "model": {model}, "scope": {"internal"}})
 	var channels []struct{ Provider, Model string }
 	if err != nil || decodeMap(catalog["data"], &channels) != nil {
 		return astraQualityRoutes{}, "渠道模型列表暂不可用，未发起请求"
 	}
 	providers := make(map[string]bool, len(channels))
 	for _, c := range channels {
-		if c.Model == astraQualityModel {
+		if c.Model == model {
 			providers[c.Provider] = true
 		}
 	}
 	return astraQualityRoutes{source: src, providers: providers}, ""
 }
 
-func runAstraQuality(ctx context.Context, target astraQualityTarget, preflight astraQualityPreflight) ChannelCheck {
+func runAstraQuality(ctx context.Context, target astraQualityTarget, model string, preflight astraQualityPreflight) ChannelCheck {
 	provider := target.Provider
-	out := ChannelCheck{SourceID: target.Source, Provider: provider, Model: astraQualityModel, Verdict: "error"}
+	out := ChannelCheck{SourceID: target.Source, Provider: provider, Model: model, Verdict: "error"}
+	body := astraQualityBody
+	if model == astraQualityModel63 {
+		body = astraQualityBody63
+	} else if model != astraQualityModel {
+		out.Message = "无效检测模型，未发起请求"
+		return out
+	}
 	routes, message := preflight()
 	if message != "" {
 		out.Message = message
@@ -383,9 +403,9 @@ func runAstraQuality(ctx context.Context, target astraQualityTarget, preflight a
 		out.Verdict, out.Message = "not_applicable", message
 		return out
 	}
-	probe := subProbeResponses(ctx, astraQualityHTTP, src.Key, astraQualityModel, true, func(id string) (*http.Request, error) {
+	probe := subProbeResponses(ctx, astraQualityHTTP, src.Key, model, true, func(id string) (*http.Request, error) {
 		out.RequestID = id
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, src.Base+"/v1/responses", bytes.NewReader(astraQualityBody))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, src.Base+"/v1/responses", bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}

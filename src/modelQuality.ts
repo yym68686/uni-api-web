@@ -7,9 +7,14 @@ import type { QualitySummary } from "./QualityHistory";
 import type { Channel } from "./types";
 
 export const astraQualityModel = "gpt-6.2-astra";
+export const astraQualityModel63 = "gpt-6.3-astra";
+export const astraQualityModels = [astraQualityModel, astraQualityModel63] as const;
+export type AstraQualityModel = typeof astraQualityModels[number];
 export const legacyQualityModel = "gpt-6-astra";
 export const modelQualityBatchLimit = 500;
-export const isAstraQualityRow = (row: Pick<Channel, "model">) => row.model === astraQualityModel;
+export const isAstraQualityModel = (model: string): model is AstraQualityModel =>
+  model === astraQualityModel || model === astraQualityModel63;
+export const isAstraQualityRow = <T extends Pick<Channel, "model">>(row: T): row is T & { model: AstraQualityModel } => isAstraQualityModel(row.model);
 export type ModelQualityNotice = { text: string; error?: boolean };
 
 interface ModelQualityEntry {
@@ -23,9 +28,10 @@ interface ModelQualityEntry {
 interface ModelQualityData { data: ModelQualityEntry[]; reference?: string }
 type Target = Pick<Channel, "source_id" | "provider">;
 
-export function useAstraQuality(owner: string, enabled: boolean) {
+export function useAstraQuality(owner: string, enabled: boolean, model: AstraQualityModel = astraQualityModel) {
   const client = useQueryClient();
-  const key = ["model-quality-checks", owner, astraQualityModel] as const;
+  const key = ["model-quality-checks", owner, model] as const;
+  const path = model === astraQualityModel ? "/v1/model-quality-checks" : `/v1/model-quality-checks/${model}`;
   const active = useRef(new Set<string>());
   const [submitting, setSubmitting] = useState(new Set<string>());
   const [notice, setNotice] = useState<ModelQualityNotice>();
@@ -33,7 +39,7 @@ export function useAstraQuality(owner: string, enabled: boolean) {
     queryKey: key,
     enabled,
     retry: false,
-    queryFn: ({ signal }) => controlRequest<ModelQualityData>("/v1/model-quality-checks", { signal }),
+    queryFn: ({ signal }) => controlRequest<ModelQualityData>(path, { signal }),
     refetchInterval: q => q.state.data?.data.some(c => c.state === "queued" || c.state === "running") ? 3_000 : 15_000,
   });
   const entries = new Map((query.data?.data || []).map(entry => [providerId(entry), entry]));
@@ -41,17 +47,17 @@ export function useAstraQuality(owner: string, enabled: boolean) {
   for (const [id, entry] of entries) {
     if (entry.state === "error" || entry.state === "interrupted" && !entry.result) {
       results.set(id, {
-        source_id: entry.source_id, provider: entry.provider, model: astraQualityModel,
+        source_id: entry.source_id, provider: entry.provider, model,
         checked_at: 0, duration_ms: 0, verdict: entry.state, text: "", message: entry.message, history: entry.history,
       });
-    } else if (entry.result?.model === astraQualityModel) results.set(id, entry.result);
+    } else if (entry.result?.model === model) results.set(id, entry.result);
   }
   const pending = (row: Target) => {
     const id = providerId(row), state = entries.get(id)?.state;
     return submitting.has(id) ? "正在提交…" : state === "queued" ? "已排队" : state === "running" ? "检测中" : "";
   };
-  async function submit(rows: Target[], manual = false, report = true) {
-    const targets = [...new Map(rows.filter(row => row.source_id).map(row => [providerId(row), row])).values()]
+  async function submit(rows: (Target & Pick<Channel, "model">)[], manual = false, report = true) {
+    const targets = [...new Map(rows.filter(row => row.source_id && row.model === model).map(row => [providerId(row), row])).values()]
       .filter(row => !active.current.has(providerId(row)) && !pending(row))
       .map(({ source_id, provider }) => ({ source_id, provider }));
     if (!enabled || query.isError || query.isPending || !targets.length || targets.length > modelQualityBatchLimit) return;
@@ -60,7 +66,7 @@ export function useAstraQuality(owner: string, enabled: boolean) {
     if (report) setNotice(undefined);
     try {
       await client.cancelQueries({ queryKey: key });
-      const receipt = await controlRequest<{ queued: number; skipped: number }>("/v1/model-quality-checks", {
+      const receipt = await controlRequest<{ queued: number; skipped: number }>(path, {
         method: "POST", redirect: "error", body: JSON.stringify({ targets, manual }),
       });
       if (!Number.isInteger(receipt.queued) || !Number.isInteger(receipt.skipped) ||

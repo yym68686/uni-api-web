@@ -361,8 +361,10 @@ func (s *Service) controlHandler() http.Handler {
 	mux.HandleFunc("GET /v1/sources/{id}/channel-checks/history", s.qualityHistory)
 	mux.HandleFunc("GET /v1/sub2api/accounts/{id}/groups/{group}/quality-history", s.qualityHistory)
 	mux.HandleFunc("POST /v1/sources/{id}/channel-checks", s.checkChannel)
-	mux.HandleFunc("GET /v1/model-quality-checks", s.astraQuality)
-	mux.HandleFunc("POST /v1/model-quality-checks", s.queueAstraQuality)
+	for _, path := range []string{astraQualityPath, astraQualityPath63} {
+		mux.HandleFunc("GET "+path, s.astraQuality)
+		mux.HandleFunc("POST "+path, s.queueAstraQuality)
+	}
 	mux.HandleFunc("GET /v1/channel-sites", s.channelSites)
 	mux.HandleFunc("GET /v1/channel-remarks", s.channelRemarks)
 	mux.HandleFunc("PUT /v1/channel-remarks", s.saveChannelRemark)

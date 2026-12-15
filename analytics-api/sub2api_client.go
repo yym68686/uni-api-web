@@ -353,7 +353,7 @@ func subProbeResponses(ctx context.Context, client *http.Client, key, model stri
 	}
 	if resp.StatusCode != 200 {
 		out.Message = fmt.Sprintf("检测请求返回 HTTP %d", resp.StatusCode)
-		if strict && resp.StatusCode == 404 && astraGatewayRouteMiss(resp.Body) {
+		if strict && resp.StatusCode == 404 && astraGatewayRouteMiss(resp.Body, model) {
 			out.Status, out.Message = "not_applicable", "渠道不接受本次请求的模型或请求条件"
 		}
 		return
