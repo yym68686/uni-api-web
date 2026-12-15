@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
+	"log"
 	"strings"
+	"time"
 )
 
 // Gap counts are cumulative and per attempt. Existing rollups have no samples.
@@ -88,4 +91,67 @@ func (s *streamGapStats) merge(x streamGapStats) {
 	s.OutputSuccess120 += x.OutputSuccess120
 	s.MaxTransportMS = max(s.MaxTransportMS, x.MaxTransportMS)
 	s.MaxOutputMS = max(s.MaxOutputMS, x.MaxOutputMS)
+}
+
+// Old writers can store timing JSON without projecting it during the first
+// rolling release. Reconcile a bounded overlap once, off the readiness path.
+// New writers already maintain every level atomically, including late facts.
+func (e *Engine) reconcileStreamGapRollout(ctx context.Context) {
+	var done bool
+	if err := e.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM schema_versions WHERE version='stream_gaps_overlap_1')").Scan(&done); err != nil || done {
+		return
+	}
+	if !waitStartup(ctx, 30*time.Second) {
+		return
+	}
+	end := time.Now().Truncate(time.Minute).Add(time.Minute)
+	for attempt := 0; attempt < 3; attempt++ {
+		err := e.repairStreamGaps(ctx, end.Add(-2*time.Hour), end, 100*time.Millisecond)
+		if err == nil {
+			_, err = e.DB.ExecContext(ctx, "INSERT INTO schema_versions(version,checksum) VALUES('stream_gaps_overlap_1','recent_attempts') ON CONFLICT DO NOTHING")
+		}
+		if err == nil {
+			log.Print("stream_gap_rollout reconciled")
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("stream_gap_rollout deferred class=%s", databaseErrorClass(err))
+		if !waitStartup(ctx, 30*time.Second) {
+			return
+		}
+	}
+}
+
+func (e *Engine) repairStreamGaps(ctx context.Context, from, to time.Time, pace time.Duration) error {
+	repair := func(level string, start, end time.Time) error {
+		for i := 0; i < 50; i++ {
+			if !waitStartup(ctx, pace) {
+				return ctx.Err()
+			}
+			err := e.prepareAttemptBucket(ctx, level, start.UnixMilli(), end.UnixMilli(), gapColumns, gapFactAggregate, gapRollupAggregate)
+			if !errors.Is(err, errDurationPreparationBusy) {
+				return err
+			}
+		}
+		return errDurationPreparationBusy
+	}
+	for t := from.Truncate(time.Minute); t.Before(to); t = t.Add(time.Minute) {
+		if err := repair("minute", t, t.Add(time.Minute)); err != nil {
+			return err
+		}
+	}
+	for t := from.Truncate(time.Hour); t.Before(to); t = t.Add(time.Hour) {
+		if err := repair("hour", t, t.Add(time.Hour)); err != nil {
+			return err
+		}
+	}
+	y, m, d := from.In(e.Location).Date()
+	for t := time.Date(y, m, d, 0, 0, 0, 0, e.Location); t.Before(to); t = t.AddDate(0, 0, 1) {
+		if err := repair("day", t, t.AddDate(0, 0, 1)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

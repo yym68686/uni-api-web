@@ -147,8 +147,14 @@ func (e *Engine) prepareDurationBucketWithRetry(ctx context.Context, level strin
 }
 
 func (e *Engine) prepareDurationBucket(ctx context.Context, level string, start, end int64) error {
+	return e.prepareAttemptBucket(ctx, level, start, end, durationRollupColumns, durationFactAggregate(), durationRollupAggregate())
+}
+
+// Share the bounded transaction, write-reserve and identity checks for additive
+// attempt metrics. SQL fragments below are internal projection constants.
+func (e *Engine) prepareAttemptBucket(ctx context.Context, level string, start, end int64, columns, factAggregate, rollupAggregate string) error {
 	if level != "minute" && level != "hour" && level != "day" {
-		return errors.New("invalid duration rollup level")
+		return errors.New("invalid attempt rollup level")
 	}
 	tx, err := e.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -189,20 +195,24 @@ func (e *Engine) prepareDurationBucket(ctx context.Context, level string, start,
 			expressions = append(expressions, expr+" AS "+field)
 			positions = append(positions, fmt.Sprint(i+1))
 		}
-		source = "SELECT " + strings.Join(expressions, ",") + "," + durationFactAggregate() + " FROM facts WHERE kind='attempt' AND at_ms>=? AND at_ms<? GROUP BY " + strings.Join(positions, ",")
+		rows := "(SELECT * FROM facts WHERE kind='attempt' AND at_ms>=? AND at_ms<?) bounded"
+		if columns == gapColumns {
+			rows = gapSource(rows)
+		}
+		source = "SELECT " + strings.Join(expressions, ",") + "," + factAggregate + " FROM " + rows + " GROUP BY " + strings.Join(positions, ",")
 	} else {
 		lower := "minute"
 		if level == "day" {
 			lower = "hour"
 		}
-		source = "SELECT " + selects + "," + durationRollupAggregate() + " FROM rollups WHERE kind='attempt' AND level='" + lower + "' AND period_ms>=? AND period_ms<? GROUP BY " + dims
+		source = "SELECT " + selects + "," + rollupAggregate + " FROM rollups WHERE kind='attempt' AND level='" + lower + "' AND period_ms>=? AND period_ms<? GROUP BY " + dims
 	}
 	// Named CTE columns keep aggregates independent of their SQL expressions.
 	keys := []string{}
 	for _, name := range strings.Split(dims, ",") {
 		keys = append(keys, "r."+name+"=a."+name)
 	}
-	cols := strings.Split(durationRollupColumns, ",")
+	cols := strings.Split(columns, ",")
 	values := make([]string, len(cols))
 	for i, name := range cols {
 		values[i] = "a." + name
@@ -214,12 +224,12 @@ func (e *Engine) prepareDurationBucket(ctx context.Context, level string, start,
 	// A restart must not rewrite already prepared tuples and consume reserve
 	// again. Compare every matched identity, but update only changed metadata.
 	var expected, matched, changed, updated int64
-	err = tx.QueryRowContext(ctx, "WITH a("+dims+","+durationRollupColumns+") AS MATERIALIZED ("+source+"), matched AS MATERIALIZED (SELECT a.*,("+strings.Join(current, ",")+") IS DISTINCT FROM ("+strings.Join(values, ",")+") AS changed FROM a JOIN rollups r ON "+strings.Join(keys, " AND ")+" WHERE r.level=? AND r.period_ms=?), updated AS (UPDATE rollups r SET ("+durationRollupColumns+")=("+strings.Join(values, ",")+") FROM matched a WHERE a.changed AND r.level=? AND r.period_ms=? AND "+strings.Join(keys, " AND ")+" RETURNING 1) SELECT (SELECT count(*) FROM a),(SELECT count(*) FROM matched),(SELECT count(*) FROM matched WHERE changed),(SELECT count(*) FROM updated)", start, end, level, start, level, start).Scan(&expected, &matched, &changed, &updated)
+	err = tx.QueryRowContext(ctx, "WITH a("+dims+","+columns+") AS MATERIALIZED ("+source+"), matched AS MATERIALIZED (SELECT a.*,("+strings.Join(current, ",")+") IS DISTINCT FROM ("+strings.Join(values, ",")+") AS changed FROM a JOIN rollups r ON "+strings.Join(keys, " AND ")+" WHERE r.level=? AND r.period_ms=?), updated AS (UPDATE rollups r SET ("+columns+")=("+strings.Join(values, ",")+") FROM matched a WHERE a.changed AND r.level=? AND r.period_ms=? AND "+strings.Join(keys, " AND ")+" RETURNING 1) SELECT (SELECT count(*) FROM a),(SELECT count(*) FROM matched),(SELECT count(*) FROM matched WHERE changed),(SELECT count(*) FROM updated)", start, end, level, start, level, start).Scan(&expected, &matched, &changed, &updated)
 	if err != nil {
 		return err
 	}
 	if expected != matched || changed != updated {
-		return errors.New("duration preparation differs from retained rollup identities")
+		return errors.New("attempt preparation differs from retained rollup identities")
 	}
 	if updated > 0 {
 		if _, err = tx.ExecContext(ctx, "UPDATE storage_state SET revision=revision+1 WHERE singleton"); err != nil {

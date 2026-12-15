@@ -44,6 +44,7 @@ func (s *Service) startBackground(ctx context.Context) <-chan struct{} {
 		start(s.rechargeLoop)
 	}
 	start(s.retentionLoop)
+	start(s.engine.reconcileStreamGapRollout)
 	if s.engine.priceTiersReady {
 		start(s.priceTierLoop)
 	}

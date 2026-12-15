@@ -77,3 +77,40 @@ func TestStreamGapTrace(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestGapRolloutRepairsPartialBucketsOnce(t *testing.T) {
+	ctx := context.Background()
+	e := stateTestEngine(t)
+	at := time.Now().UTC().Truncate(time.Minute).Add(-3 * time.Minute)
+	f := Fact{Schema: 1, SourceID: "primary", Kind: "attempt", EventID: "early", Provider: "channel", Model: "alias", Stream: true, AtMS: at.UnixMilli(), Outcome: "success", TransportTiming: json.RawMessage(`{"max_transport_gap_ms":30000,"max_output_gap_ms":120000}`)}
+	if err := e.Import(ctx, "early", "early", []Fact{f}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an old replica storing the raw timing but only writing the
+	// pre-migration rollup fields. A new writer then updates that same row.
+	if _, err := e.DB.ExecContext(ctx, "UPDATE rollups SET stream_gap_samples=0,transport_gap_30=0,output_gap_30=0,output_gap_60=0,output_gap_120=0,max_transport_gap_ms=0,max_output_gap_ms=0"); err != nil {
+		t.Fatal(err)
+	}
+	f.EventID = "late"
+	f.TransportTiming = json.RawMessage(`{"max_transport_gap_ms":50,"max_output_gap_ms":50}`)
+	if err := e.Import(ctx, "late", "late", []Fact{f}); err != nil {
+		t.Fatal(err)
+	}
+	var previous int64
+	for i := 0; i < 2; i++ {
+		if err := e.repairStreamGaps(ctx, at, at.Add(time.Minute), 0); err != nil {
+			t.Fatal(err)
+		}
+		var n, revision int64
+		if err := e.DB.QueryRowContext(ctx, "SELECT count(*) FROM rollups WHERE n=2 AND stream_gap_samples=2 AND transport_gap_30=1 AND output_gap_120=1 AND max_output_gap_ms=120000").Scan(&n); err != nil || n != 3 {
+			t.Fatal(n, err)
+		}
+		if err := e.DB.QueryRowContext(ctx, "SELECT revision FROM storage_state WHERE singleton").Scan(&revision); err != nil {
+			t.Fatal(err)
+		}
+		if i > 0 && revision != previous {
+			t.Fatal("repeated repair rewrote rollups")
+		}
+		previous = revision
+	}
+}
