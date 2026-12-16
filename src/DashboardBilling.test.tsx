@@ -111,6 +111,59 @@ it("narrows routing groups and statistics by API Key without conflating sources"
   app.unmount(); client.clear();
 });
 
+it.each(["sources", "route-groups", "transient"] as const)("recovers a saved group after a %s read failure without querying all channels", async (failure) => {
+  const model = "claude-opus-5-5";
+  const routeGroup = observationGroupID("east", "opus");
+  const keyId = "east::k";
+  const row = {source_id:"east",model,provider:"ccode",upstream_model:model,eligible:true,reason:"eligible",endpoint:"all",stream:null,stats:emptyStats()};
+  let recovered = false;
+  let directoryReads = 0;
+  const scopes: URL[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input:string) => {
+    const url = new URL(input,location.origin);
+    const path = url.pathname;
+    if (path.endsWith("/auth/me")) return Response.json({enabled:true,authenticated:true,username:"scope-recovery"});
+    if (path.endsWith("/sources")) {
+      if (failure === "sources" && !recovered) throw new TypeError("network");
+      return Response.json({data:[{id:"east",name:"Fugue",has_storage:true}]});
+    }
+    if (path.endsWith("/route-groups")) {
+      directoryReads++;
+      if (failure === "transient" && directoryReads === 1) throw new TypeError("network");
+      if (failure === "route-groups" && !recovered) return new Response("missing permission", {status:403});
+      return Response.json({revision:"r1",writable:true,keys:[{id:"k",name:"0-0",prefix:"masked",enabled:true,models:{[model]:"opus"}}],
+        providers:{},groups:[{id:"opus",name:model+"default",model,channels:["ccode"],disabled:[]}]});
+    }
+    if (path.endsWith("/api-keys")) return Response.json({can_inspect_all:true,data:[{key_id:keyId,source_id:"east",source_name:"Fugue",position:1,prefix:"masked"}]});
+    if (path.endsWith("/model-channels") || path.endsWith("/channel-metrics") || path.endsWith("/analytics")) {
+      scopes.push(url);
+      return Response.json({data:[row,{...row,provider:"unrelated"}],total:emptyStats(),from:100,to:200,coverage:"full"});
+    }
+    return Response.json({data:[],can_inspect_all:true});
+  }));
+  history.replaceState(null,"",workspaceHash("channels",{...defaultFilters,keyId,routeGroup}));
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const app = render(<QueryClientProvider client={client}><MotionConfig reducedMotion="always"><LazyMotion features={domAnimation}><Tooltip.Provider><App /></Tooltip.Provider></LazyMotion></MotionConfig></QueryClientProvider>);
+  await screen.findByRole("heading",{name:"渠道观测"},{timeout:5000});
+  if (failure !== "transient") {
+    const message = failure === "sources" ? "来源列表读取失败" : "分组目录读取失败";
+    expect(await screen.findByText(message+"，已保留原筛选，请重新读取。")).toBeVisible();
+    expect(directoryReads).toBe(failure === "sources" ? 0 : 1);
+    expect(scopes).toHaveLength(0);
+    expect(screen.queryByText(/已移除|所选分组不可用/)).toBeNull();
+    recovered = true;
+    await userEvent.setup().click(screen.getByRole("button",{name:"重新读取"}));
+  }
+  expect(await screen.findByRole("button",{name:"查看 ccode "+model+" 详情"},{timeout:5000})).toBeVisible();
+  expect(screen.queryByRole("button",{name:/查看 unrelated/})).toBeNull();
+  expect(directoryReads).toBe(failure === "sources" ? 1 : 2);
+  expect(scopes.length).toBeGreaterThan(0);
+  expect(scopes.every(url => url.pathname.includes("/sources/east/") || url.searchParams.get("source_id") === "east")).toBe(true);
+  expect(readWorkspace(location.hash,true).filters).toMatchObject({keyId,routeGroup});
+  app.unmount();
+  client.clear();
+});
+
 it("recovers channel names and balances on refresh even if only billing rates remain unavailable", async () => {
   localStorage.setItem("uni-console:channel-columns:v1", JSON.stringify(["success", "balance"]));
   const provider = "sub2api-0123456789abcdef01234567";

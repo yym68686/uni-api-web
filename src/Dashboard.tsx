@@ -157,7 +157,8 @@ import { PageBoundary } from "./PageBoundary";
 import type { PriceDrafts } from "./PriceSettings";
 import { hasChannelScope, isRoutingWorkspace, readWorkspace, requestLocation, routingWorkspaceLocation, validLogWindow, workspaceHash } from "./workspaceLocation";
 import { useTheme } from "./theme";
-import { observationGroupID, observationGroupLabels, routeGroupsOptions, scopedGroupChannels } from "./routeGroupData";
+import { observationGroupID, observationGroupLabels, observationGroupSource, routeGroupsOptions, scopedGroupChannels } from "./routeGroupData";
+import { channelReadRecovery } from "./channelReadRecovery";
 import { loadManagementModule } from "./workspaceModules";
 import "./dashboard.css";
 const SourceSettings = lazy(() => import("./SourceSettings").then(m => ({default:m.SourceSettings})));
@@ -773,7 +774,13 @@ export default function Dashboard({
   const observationGroup = observingAccountChannels ? filters.routeGroup : "";
   const groupSources = observingAccountChannels
     ? sourceList.filter(source => !selectedSourceId || source.id === selectedSourceId) : [];
-  const groupDirectories = useQueries({queries:groupSources.map(source => ({...routeGroupsOptions(source.id),staleTime:20_000}))});
+  const groupSourceID = observationGroupSource(observationGroup);
+  const groupDirectories = useQueries({queries:groupSources.map(source => ({
+    ...routeGroupsOptions(source.id),
+    ...(source.id === groupSourceID ? channelReadRecovery : {}),
+    staleTime:20_000,
+  }))});
+  const scopeDirectory = groupDirectories[groupSources.findIndex(source => source.id === groupSourceID)];
   const groupedSources = groupSources.flatMap((source, index) => {
     const directory = groupDirectories[index].data;
     return directory ? [{source,directory,groups:[...directory.groups].sort((a,b) => a.model.localeCompare(b.model) || a.name.localeCompare(b.name))}] : [];
@@ -788,9 +795,9 @@ export default function Dashboard({
   const visibleGroupChoices = observationOptionsForKey(filters.keyId);
   const selectedGroup = observationGroup ? visibleGroupChoices.flatMap(({options}) => options).find(item => item.id === observationGroup) : undefined;
   const groupFilterEnabled = !!observationGroup || groupedSources.length > 0;
-  const groupScopePending = !!observationGroup && !selectedGroup && (sourceQuery.isPending || groupDirectories.some(query => query.isPending));
-  const groupWritable = !!selectedGroup?.directory.writable &&
-    !groupDirectories[groupSources.findIndex(source => source.id === selectedGroup?.source.id)]?.isError;
+  const groupScopePending = !!observationGroup && !selectedGroup && (sourceQuery.isPending || !!scopeDirectory?.isPending);
+  const groupReadFailed = !!observationGroup && !selectedGroup && ((sourceQuery.isError && !sourceQuery.data) || !!scopeDirectory?.isError);
+  const groupWritable = !!selectedGroup?.directory.writable && !!scopeDirectory?.isSuccess;
   const groupOrder = useRouteGroupOrder(selectedGroup, groupWritable);
   const selectedConnectionSource = selectedGroup?.source.id || selectedSourceId;
   const connection = useMemo(
@@ -1083,11 +1090,12 @@ export default function Dashboard({
     !sourceList.some((source) => source.id === selectedSourceId);
   const historyInitializing = metrics.error instanceof AnalyticsInitializingError;
   const error =
-    sourceQuery.error?.message ||
+    (observationGroup && sourceQuery.isError && !sourceQuery.data ? "来源列表读取失败，已保留原筛选，请重新读取。" : sourceQuery.error?.message) ||
     (sourceRemoved ? "所选来源已移除，请重新选择。" : "") ||
+    (groupReadFailed ? "分组目录读取失败，已保留原筛选，请重新读取。" : "") ||
     (invalidGroupScope && !groupScopePending ? keyId && groupChoices.some(({options}) => options.some(option => option.id === observationGroup))
       ? "所选 API Key 未使用此分组，请重新选择分组或清除 Key 筛选。"
-      : "所选分组无法读取或已移除，请重新选择。" : "") ||
+      : "当前目录中没有所选分组，请重新选择。" : "") ||
     (keyRemoved
       ? "所选 API key 已移除，请重新选择。"
       : modelRemoved && !(view === "channels" && provider)
@@ -1451,6 +1459,18 @@ export default function Dashboard({
     setPageFilters(current => ({...current,channels:{...current.channels,keyId:value,routeGroup:keepGroup ? current.channels.routeGroup : ""}}));
   }
   function reload() {
+    // A failed source read leaves no group queries to invalidate. Recover
+    // the missing directory first, without fetching a broader scope.
+    if (observingAccountChannels && sourceQuery.isError && !sourceQuery.data) {
+      void sourceQuery.refetch({cancelRefetch:false});
+      if (keys.isError) void keys.refetch({cancelRefetch:false});
+      return;
+    }
+    if (groupReadFailed && scopeDirectory) {
+      void scopeDirectory.refetch({cancelRefetch:false});
+      if (keys.isError) void keys.refetch({cancelRefetch:false});
+      return;
+    }
     if (
       baseConnection.account &&
       (view === "sources" || (noSources && view !== "prices"))
@@ -1485,7 +1505,10 @@ export default function Dashboard({
       void queryClient.invalidateQueries({ queryKey: ["channel-controls"] });
       void queryClient.invalidateQueries({ queryKey: ["control-catalog"] });
     }
-    if (view === "channels" && baseConnection.account) void queryClient.invalidateQueries({queryKey:["route-groups"]});
+    if (observingAccountChannels) {
+      if (sourceQuery.isError || sourceRemoved || (invalidGroupScope && !scopeDirectory)) void sourceQuery.refetch({cancelRefetch:false});
+      void queryClient.invalidateQueries({queryKey:["route-groups"]});
+    }
     if (baseConnection.account && channelView) {
       void checks.refetch();
       if (remarksVisible) void channelRemarks.refetch();
@@ -1520,7 +1543,7 @@ export default function Dashboard({
       ? sourceQuery.isFetching
       : view === "prices"
         ? prices.isFetching
-        : fetching || (view === "overview" && (liveMetrics.isFetching || sourceQuery.isFetching));
+        : fetching || groupScopePending || (view === "overview" && (liveMetrics.isFetching || sourceQuery.isFetching));
   const refreshButton = (
     <button
       className={`button small ${refreshBusy ? "refreshing" : ""}`}
@@ -1781,7 +1804,7 @@ export default function Dashboard({
     <select aria-label="分组筛选" value={observationGroup || (retainedScope ? "current" : "")} onChange={event => setObservationGroup(event.target.value)}>
       <option value="">{noKeyGroups ? (keyDirectoryPending ? "正在读取此 Key 的分组…" : "此 Key 无可选分组") : "全部分组"}</option>
       {retainedScope && <option value="current" disabled>当前范围 · {savedModel}</option>}
-      {observationGroup && !selectedGroup && <option value={observationGroup} disabled>{groupScopePending ? "正在读取所选分组…" : "所选分组不可用"}</option>}
+      {observationGroup && !selectedGroup && <option value={observationGroup} disabled>{groupScopePending ? "正在读取所选分组…" : groupReadFailed ? "分组目录读取失败" : "所选分组不可用"}</option>}
       {visibleGroupChoices.map(({source,options}) => options.length > 0 && <optgroup key={source.id} label={source.name}>
         {options.map(item => <option key={item.id} value={item.id}>{visibleGroupLabels.get(item.id)}</option>)}
       </optgroup>)}

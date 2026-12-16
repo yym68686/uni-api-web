@@ -70,6 +70,19 @@ export const routeGroupsOptions = (source: string) => ({
 });
 
 export const observationGroupID = (source: string, id: string) => JSON.stringify([source, id]);
+// The saved scope is untrusted URL or preference data. Resolve it only
+// against the sources already returned for this account.
+export function observationGroupSource(scope: string) {
+  if (!scope) return "";
+  try {
+    const fields: unknown = JSON.parse(scope);
+    return Array.isArray(fields) && fields.length === 2 && typeof fields[0] === "string" && typeof fields[1] === "string"
+      ? fields[0] as string : "";
+  } catch {
+    return "";
+  }
+}
+
 export function scopedGroupChannels(rows: Channel[], source: string, group: RoutingGroup) {
   const ranks = new Map(group.channels.map((name, index) => [name, index]));
   const disabled = new Set(group.disabled);
