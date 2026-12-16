@@ -156,11 +156,16 @@ func (s *controlStore) managedVersions(ctx context.Context, id string, applied i
 		return nil, err
 	}
 	out := struct {
-		Revision      int64           `json:"revision"`
-		Uninitialized bool            `json:"uninitialized"`
-		Published     *managedVersion `json:"published,omitempty"`
-		Pending       *managedVersion `json:"pending,omitempty"`
+		Policy        credentialPolicy `json:"credential_policy"`
+		Revision      int64            `json:"revision"`
+		Uninitialized bool             `json:"uninitialized"`
+		Published     *managedVersion  `json:"published,omitempty"`
+		Pending       *managedVersion  `json:"pending,omitempty"`
 	}{Revision: state.Published, Uninitialized: state.Published == 0 && state.Draft == 0}
+	out.Policy, err = readCredentialPolicy(ctx, tx, id, false)
+	if err != nil {
+		return nil, err
+	}
 	if state.Published != 0 && applied != state.Published {
 		out.Published, err = s.managedVersion(ctx, tx, id, state.Published)
 		if err != nil {
@@ -308,11 +313,15 @@ func (s *Service) runtimeConfiguration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	src, err := s.control.source(r.Context(), r.PathValue("id"))
-	if err != nil || !managedAuthorized(r.Header.Get("Authorization"), managedRuntimeCredential(src)) {
+	if err != nil || !runtimeAuthorization(src, "UNI_API_RUNTIME_CONFIG_TOKEN", r.Header.Get("Authorization"), managedRuntimeCredential(src)) {
 		http.Error(w, "unauthorized", 401)
 		return
 	}
 	if r.Method == http.MethodGet {
+		if err := s.control.recordGateway(r.Context(), src, r.Header.Get("X-Uni-Credential-Report")); err != nil {
+			http.Error(w, "gateway receipt unavailable", 503)
+			return
+		}
 		applied, _ := strconv.ParseInt(r.URL.Query().Get("applied_revision"), 10, 64)
 		result, err := s.control.managedVersions(r.Context(), src.ID, applied)
 		if err != nil {

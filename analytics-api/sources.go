@@ -39,6 +39,7 @@ func validateSourceURL(raw string) (string, error) {
 }
 
 var proxyPaths = map[string]bool{"/v1/api-keys": true, "/v1/model-channels": true, "/v1/channel-metrics": true, "/v1/channel-balances": true}
+
 func newSourceHTTP() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConns = 128
@@ -142,6 +143,10 @@ func (s *Service) saveSource(w http.ResponseWriter, r *http.Request) {
 		old, e := s.control.source(r.Context(), in.ID)
 		if e != nil {
 			http.Error(w, "source not found", 404)
+			return
+		}
+		if old.boundTarget != "" && (in.Base != old.Base || in.Key != "" || in.ConfigKey != "") {
+			http.Error(w, "已托管的服务身份请通过部署绑定更新", 409)
 			return
 		}
 		if in.Base != old.Base {

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -38,6 +37,9 @@ func decodeFacts(reader io.Reader) ([]Fact, error) {
 		if json.Unmarshal(line, &f) != nil {
 			return nil, errors.New("invalid fact JSON")
 		}
+		if f.CredentialID != "" && !isCredentialHash(strings.TrimPrefix(f.CredentialID, "key-")) {
+			return nil, errors.New("invalid credential identifier")
+		}
 		if err := validFact(f); err != nil {
 			return nil, err
 		}
@@ -68,9 +70,7 @@ func (s *Service) ingestFacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auth := r.Header.Get("Authorization")
-	given := sha256.Sum256([]byte(strings.TrimPrefix(auth, "Bearer ")))
-	expected := sha256.Sum256([]byte(src.Key))
-	if !strings.HasPrefix(auth, "Bearer ") || subtle.ConstantTimeCompare(given[:], expected[:]) != 1 {
+	if !runtimeAuthorization(src, "FACTS_INGEST_TOKEN", auth, src.Key) {
 		http.Error(w, "unauthorized", 401)
 		return
 	}

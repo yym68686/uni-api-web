@@ -25,6 +25,7 @@ type Fact struct {
 	AtMS                int64           `json:"at_ms"`
 	StartedMS           int64           `json:"started_ms"`
 	KeyID               string          `json:"key_id"`
+	CredentialID        string          `json:"credential_id,omitempty"`
 	Provider            string          `json:"provider"`
 	Model               string          `json:"model"`
 	UpstreamModel       string          `json:"upstream_model"`

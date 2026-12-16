@@ -33,7 +33,7 @@ func TestPostgresIngestIsAuthenticatedSourceBoundAtomicAndIdempotent(t *testing.
 	}
 	service.control = store
 	handler := service.Handler()
-	raw := mustJSON(Fact{Schema: 1, SourceID: "forged-source", EventID: "one", Kind: "request", AtMS: time.Now().UnixMilli(), Model: "m", Provider: "p", Outcome: "success"}) + "\n"
+	raw := mustJSON(Fact{Schema: 1, SourceID: "forged-source", EventID: "one", KeyID: "key-" + tokenHash("caller"), CredentialID: tokenHash("credential"), Kind: "request", AtMS: time.Now().UnixMilli(), Model: "m", Provider: "p", Outcome: "success"}) + "\n"
 	var sequence int
 	send := func(body, credential, dropped string) *httptest.ResponseRecorder {
 		sequence++
@@ -68,6 +68,10 @@ func TestPostgresIngestIsAuthenticatedSourceBoundAtomicAndIdempotent(t *testing.
 	}
 	if err = engine.DB.QueryRow("SELECT count(*) FROM facts WHERE source_id=?", id).Scan(&n); err != nil || n != 1 {
 		t.Fatal(n, err)
+	}
+	var caller, version string
+	if err = engine.DB.QueryRow("SELECT key_id,credential_id FROM facts WHERE source_id=?", id).Scan(&caller, &version); err != nil || caller != "key-"+tokenHash("caller") || version != tokenHash("credential") {
+		t.Fatal("lost attribution", err)
 	}
 	if err = engine.DB.QueryRow("SELECT count(*) FROM facts WHERE source_id='forged-source'").Scan(&n); err != nil || n != 0 {
 		t.Fatal("source escaped", n, err)

@@ -83,6 +83,11 @@ func (a *authorizer) verify(ctx context.Context, header string) (json.RawMessage
 func (s *Service) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if s.control != nil && (strings.HasPrefix(r.URL.Path, "/v1/runtime-rotations/") || strings.HasPrefix(r.URL.Path, "/v1/credential-operator/")) {
+			// The two machine handlers verify their own distinct, source-bound credentials.
+			next.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || (r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/runtime-restore/")) || (r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/runtime-facts/")) || ((r.Method == http.MethodGet || r.Method == http.MethodPost) && strings.HasPrefix(r.URL.Path, "/v1/runtime-config/")) {
 			next.ServeHTTP(w, r)
 			return

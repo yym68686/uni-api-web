@@ -181,6 +181,9 @@ var sitePendingTiersSQL string
 //go:embed migrations/0047_channel_remarks.sql
 var channelRemarksSQL string
 
+//go:embed migrations/0048_credential_rotation.sql
+var credentialRotationSQL string
+
 var managementRevisionTables = []string{"console_sub_models", "console_management_model_signal", "console_sub_usage", "console_management_receipt_signal", "console_management_revision_state"}
 
 type controlMigration struct {
@@ -239,6 +242,7 @@ func controlMigrations() []controlMigration {
 		{"0045_model_quality_history", modelQualityHistorySQL, []string{"console_sources", "console_model_quality_history"}},
 		{"0046_site_pending_tiers", sitePendingTiersSQL, []string{"console_sub_models"}},
 		{"0047_channel_remarks", channelRemarksSQL, []string{"console_sources", "console_channel_remarks"}},
+		{"0048_credential_rotation", credentialRotationSQL, []string{"console_sources", "console_credential_policies", "console_credential_reports", "console_credential_consumers", "console_credential_rotations", "console_credential_events"}},
 	}
 }
 
@@ -247,7 +251,7 @@ func (m controlMigration) checksum() string {
 }
 
 func (m controlMigration) lockMode(table string) string {
-	if m.Version == "0047_channel_remarks" && table == "console_sources" {
+	if (m.Version == "0047_channel_remarks" || m.Version == "0048_credential_rotation") && table == "console_sources" {
 		return "SHARE ROW EXCLUSIVE"
 	}
 	if m.Version == "0045_model_quality_history" && table == "console_sources" {

@@ -14,6 +14,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -49,6 +50,9 @@ type controlSource struct {
 	sourceView
 	Key            string `json:"key"`
 	ConfigKey      string `json:"config_key,omitempty"`
+	boundTarget    string
+	managementID   string
+	configAdminID  string
 	configKeyError error
 	Storage        sourceStorage `json:"storage"`
 }
@@ -283,9 +287,28 @@ func (s *controlStore) scanControlSource(row interface{ Scan(...any) error }) (c
 		// recovery when its stored credential needs to be replaced.
 		x.ConfigKey, x.configKeyError = s.decrypt(configKey)
 	}
+	if err == nil {
+		x.managementID = "key-" + tokenHash(x.Key)
+		if config := managedRuntimeCredential(x); config != "" {
+			x.configAdminID = "key-" + tokenHash(config)
+		}
+		err = applyControlIdentity(&x)
+	}
 	return x, err
 }
 func (s *controlStore) saveSource(ctx context.Context, x controlSource, bootstrap bool) (sourceView, error) {
+	if !bootstrap && x.ID != "" && x.ID == os.Getenv("ROTATION_SOURCE_ID") && os.Getenv("ROTATION_STRICT_ROLES") == "true" {
+		// Service secrets come from deployment bindings. Saving display metadata
+		// must not replace the stored policy selectors with live bearer tokens.
+		if x.Base != os.Getenv("ROTATION_GATEWAY_BASE") || x.Key != os.Getenv("UNI_API_MANAGEMENT_TOKEN") || x.ConfigKey != os.Getenv("UNI_API_CONFIG_ACCESS_TOKEN") {
+			return sourceView{}, errRotationConflict
+		}
+		if err := s.db.QueryRowContext(ctx, `UPDATE console_sources SET name=$2 WHERE id=$1 AND enabled AND base=$3 RETURNING extract(epoch FROM created_at)::bigint`, x.ID, x.Name, x.Base).Scan(&x.CreatedAt); err != nil {
+			return sourceView{}, err
+		}
+		out, err := s.source(ctx, x.ID)
+		return out.sourceView, err
+	}
 	enc, err := s.encrypt(x.Key)
 	if err != nil {
 		return sourceView{}, err
@@ -343,6 +366,8 @@ func (s *Service) controlHandler() http.Handler {
 	mux.HandleFunc("POST /v1/auth/logout", s.authLogout)
 	mux.HandleFunc("PUT /v1/auth/password", s.changePassword)
 	mux.HandleFunc("GET /v1/sources", s.sources)
+	mux.HandleFunc("GET /v1/sources/{id}/credential-rotations", s.credentialAdmin)
+	mux.HandleFunc("POST /v1/sources/{id}/credential-rotations", s.credentialAdmin)
 	mux.HandleFunc("POST /v1/sources", s.saveSource)
 	mux.HandleFunc("PUT /v1/sources/{id}", s.saveSource)
 	mux.HandleFunc("DELETE /v1/sources/{id}", s.deleteSource)

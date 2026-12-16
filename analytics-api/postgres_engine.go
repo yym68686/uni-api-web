@@ -85,6 +85,19 @@ func openPostgresEngine(namespace string, cfg Config) (*Engine, error) {
 		}
 	}
 	if err == nil {
+		const addCredential = "ALTER TABLE facts ADD COLUMN IF NOT EXISTS credential_id TEXT"
+		checksum := fmt.Sprintf("%x", sha256.Sum256([]byte(addCredential)))
+		var saved string
+		err = tx.QueryRowContext(ctx, "SELECT checksum FROM schema_versions WHERE version='credential_id_1'").Scan(&saved)
+		if errors.Is(err, sql.ErrNoRows) {
+			if _, err = tx.ExecContext(ctx, addCredential); err == nil {
+				_, err = tx.ExecContext(ctx, "INSERT INTO schema_versions(version,checksum) VALUES('credential_id_1',$1)", checksum)
+			}
+		} else if err == nil && saved != checksum {
+			err = errors.New("credential id migration checksum changed")
+		}
+	}
+	if err == nil {
 		err = tx.Commit()
 	}
 	if err != nil {
@@ -191,9 +204,9 @@ func ensureFactPartition(ctx context.Context, tx *analyticsTx, at int64) error {
 	return err
 }
 
-const factColumns = "event_id,kind,source_id,instance_id,request_id,attempt_id,at_ms,started_ms,key_id,provider,model,upstream_model,endpoint,stream,outcome,status,duration_ms,dispatch_ms,first_output_ms,response_created_ms,first_text_ms,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cache_write_1h_tokens,actual_cost_usd,upstream_base,upstream_key_hash,billing_request_ids,upstream_error_sha256,trace_id,stage,trace_detail,transport_timing,terminal_kind,failure_reason,response_completed"
+const factColumns = "event_id,kind,source_id,instance_id,request_id,attempt_id,at_ms,started_ms,key_id,provider,model,upstream_model,endpoint,stream,outcome,status,duration_ms,dispatch_ms,first_output_ms,response_created_ms,first_text_ms,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cache_write_1h_tokens,actual_cost_usd,upstream_base,upstream_key_hash,billing_request_ids,upstream_error_sha256,trace_id,stage,trace_detail,transport_timing,terminal_kind,failure_reason,response_completed,credential_id"
 
-const factRecordTypes = `event_id TEXT,kind TEXT,source_id TEXT,instance_id TEXT,request_id TEXT,attempt_id TEXT,at_ms BIGINT,started_ms BIGINT,key_id TEXT,provider TEXT,model TEXT,upstream_model TEXT,endpoint TEXT,stream BOOLEAN,outcome TEXT,status INTEGER,duration_ms DOUBLE PRECISION,dispatch_ms DOUBLE PRECISION,first_output_ms DOUBLE PRECISION,response_created_ms DOUBLE PRECISION,first_text_ms DOUBLE PRECISION,input_tokens BIGINT,output_tokens BIGINT,cache_read_tokens BIGINT,cache_write_tokens BIGINT,cache_write_1h_tokens BIGINT,actual_cost_usd DOUBLE PRECISION,upstream_base TEXT,upstream_key_hash TEXT,billing_request_ids TEXT[],upstream_error_sha256 TEXT,trace_id TEXT,stage TEXT,trace_detail JSONB,transport_timing JSONB,terminal_kind TEXT,failure_reason TEXT,response_completed BOOLEAN`
+const factRecordTypes = `event_id TEXT,kind TEXT,source_id TEXT,instance_id TEXT,request_id TEXT,attempt_id TEXT,at_ms BIGINT,started_ms BIGINT,key_id TEXT,provider TEXT,model TEXT,upstream_model TEXT,endpoint TEXT,stream BOOLEAN,outcome TEXT,status INTEGER,duration_ms DOUBLE PRECISION,dispatch_ms DOUBLE PRECISION,first_output_ms DOUBLE PRECISION,response_created_ms DOUBLE PRECISION,first_text_ms DOUBLE PRECISION,input_tokens BIGINT,output_tokens BIGINT,cache_read_tokens BIGINT,cache_write_tokens BIGINT,cache_write_1h_tokens BIGINT,actual_cost_usd DOUBLE PRECISION,upstream_base TEXT,upstream_key_hash TEXT,billing_request_ids TEXT[],upstream_error_sha256 TEXT,trace_id TEXT,stage TEXT,trace_detail JSONB,transport_timing JSONB,terminal_kind TEXT,failure_reason TEXT,response_completed BOOLEAN,credential_id TEXT`
 
 func (e *Engine) insertFactPage(ctx context.Context, tx *analyticsTx, facts []Fact) (int64, error) {
 	raw, err := json.Marshal(facts)
@@ -240,7 +253,7 @@ func factArgs(f Fact) []any {
 		}
 		return string(raw)
 	}
-	return []any{f.EventID, f.Kind, f.SourceID, f.InstanceID, f.RequestID, f.AttemptID, f.AtMS, f.StartedMS, f.KeyID, f.Provider, f.Model, f.UpstreamModel, f.Endpoint, f.Stream, f.Outcome, f.Status, f.DurationMS, f.DispatchMS, f.FirstOutputMS, f.ResponseCreatedMS, f.FirstTextMS, f.InputTokens, f.OutputTokens, f.CacheReadTokens, f.CacheWriteTokens, f.CacheWrite1hTokens, f.ActualCostUSD, f.UpstreamBase, f.UpstreamKeyHash, f.BillingRequestIDs, f.UpstreamErrorSHA256, f.TraceID, f.Stage, text(f.TraceDetail), text(f.TransportTiming), f.TerminalKind, f.FailureReason, f.ResponseCompleted}
+	return []any{f.EventID, f.Kind, f.SourceID, f.InstanceID, f.RequestID, f.AttemptID, f.AtMS, f.StartedMS, f.KeyID, f.Provider, f.Model, f.UpstreamModel, f.Endpoint, f.Stream, f.Outcome, f.Status, f.DurationMS, f.DispatchMS, f.FirstOutputMS, f.ResponseCreatedMS, f.FirstTextMS, f.InputTokens, f.OutputTokens, f.CacheReadTokens, f.CacheWriteTokens, f.CacheWrite1hTokens, f.ActualCostUSD, f.UpstreamBase, f.UpstreamKeyHash, f.BillingRequestIDs, f.UpstreamErrorSHA256, f.TraceID, f.Stage, text(f.TraceDetail), text(f.TransportTiming), f.TerminalKind, f.FailureReason, f.ResponseCompleted, f.CredentialID}
 }
 
 // Serializable admission across replicas; publication of facts, rollups,

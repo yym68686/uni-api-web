@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/binary"
@@ -182,7 +181,12 @@ func (s *controlStore) retainedRecord(ctx context.Context, source string) (retai
 	e = s.db.QueryRowContext(ctx, `SELECT enabled,encrypted_snapshot,target_hash,instance_id,revision,restoring_instance,restore_revision FROM console_control_snapshots WHERE source_id=$1`, source).Scan(&r.Enabled, &r.Encrypted, &r.Target, &r.Instance, &r.Revision, &r.Restoring, &r.RestoreRevision)
 	return r, e
 }
-func controlTarget(src controlSource) string { return tokenHash(src.Base + "\x00" + src.Key) }
+func controlTarget(src controlSource) string {
+	if src.boundTarget != "" {
+		return src.boundTarget
+	}
+	return tokenHash(src.Base + "\x00" + src.Key)
+}
 func decodeRetained(raw map[string]any) (retainedLive, error) {
 	var l retainedLive
 	e := decodeMap(raw, &l)
@@ -744,9 +748,7 @@ func (s *Service) bootstrapControls(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", 401)
 		return
 	}
-	supplied := strings.TrimPrefix(header, "Bearer ")
-	a, b := sha256.Sum256([]byte(supplied)), sha256.Sum256([]byte(src.Key))
-	if subtle.ConstantTimeCompare(a[:], b[:]) != 1 {
+	if !runtimeAuthorization(src, "UNI_API_CONTROL_RESTORE_TOKEN", header, src.Key) {
 		http.Error(w, "unauthorized", 401)
 		return
 	}

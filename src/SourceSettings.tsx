@@ -7,6 +7,7 @@ import { controlRequest } from "./api";
 import { Spinner } from "./ui";
 import { ChannelConfigurationDialog, GLOBAL_SETTINGS_SCOPE } from "./ChannelSettings";
 import { ControlPersistence } from "./ControlPersistence";
+import { CredentialRotations } from "./CredentialRotations";
 import { ManagedConfiguration } from "./ManagedConfiguration";
 import { FingerprintSettings } from "./FingerprintSettings";
 import { WorkbenchNotice, WorkbenchTabs } from "./Workbench";
@@ -24,7 +25,7 @@ export interface ConsoleSource {
 function sourceHost(base: string) {
   try { return new URL(base).host; } catch { return base; }
 }
-type SourceAction = "global" | "retention" | "managed";
+type SourceAction = "global" | "retention" | "managed" | "rotation";
 
 export function SourceSettings({
   sources,
@@ -58,7 +59,7 @@ export function SourceSettings({
     opener.current = document.activeElement as HTMLElement;
     setManagement({src, action});
   };
-  const setupTitles = {retention: "保留临时配置设置", managed: "完整配置托管"} as const;
+  const setupTitles = {rotation:"密钥轮换", retention: "保留临时配置设置", managed: "完整配置托管"} as const;
   function edit(source: ConsoleSource | null) {
     opener.current = document.activeElement as HTMLElement;
     setEditing(source);
@@ -139,6 +140,7 @@ export function SourceSettings({
           <IntentMenu label={`管理 ${src.name}`} context={src.name} items={[
             {label: "全局设置", run: () => manage(src, "global")},
             ...(onManageKeys ? [{label:"API Key 管理", run:() => onManageKeys(src.id)}] : []),
+            {label: setupTitles.rotation, run: () => manage(src,"rotation")},
             {label: "配置托管", children: [
               {label: setupTitles.retention, run: () => manage(src, "retention")},
               {label: setupTitles.managed, run: () => manage(src, "managed")},
@@ -164,6 +166,7 @@ export function SourceSettings({
             <div className="compact-dialog-scroll">
               <details className="source-url"><summary>来源地址</summary><p>{management.src.base}</p></details>
               {management.action === "retention" && <ControlPersistence source={management.src.id} name={management.src.name} />}
+              {management.action === "rotation" && <CredentialRotations source={management.src.id} />}
               {management.action === "managed" && <ManagedConfiguration source={management.src.id} initiallyOpen />}
             </div>
           </Dialog.Content>
