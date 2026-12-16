@@ -111,17 +111,33 @@ it("narrows routing groups and statistics by API Key without conflating sources"
   app.unmount(); client.clear();
 });
 
-it.each(["sources", "route-groups", "transient"] as const)("recovers a saved group after a %s read failure without querying all channels", async (failure) => {
+it.each(["sources", "route-groups", "transient", "network"] as const)("recovers a saved group after a %s read failure without querying all channels", async (failure) => {
   const model = "claude-opus-5-5";
   const routeGroup = observationGroupID("east", "opus");
   const keyId = "east::k";
   const row = {source_id:"east",model,provider:"ccode",upstream_model:model,eligible:true,reason:"eligible",endpoint:"all",stream:null,stats:emptyStats()};
   let recovered = false;
   let directoryReads = 0;
+  const attempts = new Map<string, number>();
   const scopes: URL[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input:string) => {
     const url = new URL(input,location.origin);
     const path = url.pathname;
+    if (failure === "network") {
+      const route = ["/sources","/sub2api/channels","/api-keys","/model-channels","/analytics"].find(route => path.endsWith(route));
+      if (route) {
+        attempts.set(route, (attempts.get(route) || 0) + 1);
+        if (attempts.get(route) === 1) {
+          if (route === "/api-keys") throw new TypeError("network");
+          if (route === "/model-channels") {
+            const interrupted = Response.json({});
+            vi.spyOn(interrupted, "json").mockRejectedValue(new DOMException("timeout","TimeoutError"));
+            return interrupted;
+          }
+          return new Response("temporary", {status:502});
+        }
+      }
+    }
     if (path.endsWith("/auth/me")) return Response.json({enabled:true,authenticated:true,username:"scope-recovery"});
     if (path.endsWith("/sources")) {
       if (failure === "sources" && !recovered) throw new TypeError("network");
@@ -145,18 +161,29 @@ it.each(["sources", "route-groups", "transient"] as const)("recovers a saved gro
   const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
   const app = render(<QueryClientProvider client={client}><MotionConfig reducedMotion="always"><LazyMotion features={domAnimation}><Tooltip.Provider><App /></Tooltip.Provider></LazyMotion></MotionConfig></QueryClientProvider>);
   await screen.findByRole("heading",{name:"渠道观测"},{timeout:5000});
-  if (failure !== "transient") {
+  if (failure === "sources" || failure === "route-groups") {
     const message = failure === "sources" ? "来源列表读取失败" : "分组目录读取失败";
-    expect(await screen.findByText(message+"，已保留原筛选，请重新读取。")).toBeVisible();
+    expect(await screen.findByText(message+"，已保留原筛选，请重新读取。",{}, {timeout:3000})).toBeVisible();
     expect(directoryReads).toBe(failure === "sources" ? 0 : 1);
     expect(scopes).toHaveLength(0);
     expect(screen.queryByText(/已移除|所选分组不可用/)).toBeNull();
+    await userEvent.setup().click(document.querySelector<HTMLElement>(".channel-filter-disclosure > summary")!);
+    const selected = screen.getByRole("combobox",{name:"API key 筛选"}) as HTMLSelectElement;
+    expect(selected.value).toBe(keyId);
+    expect(selected.selectedOptions[0].textContent).toContain("所选 Key · 名称未读取");
+    await userEvent.setup().click(document.querySelector<HTMLElement>(".channel-filter-disclosure > summary")!);
     recovered = true;
     await userEvent.setup().click(screen.getByRole("button",{name:"重新读取"}));
   }
   expect(await screen.findByRole("button",{name:"查看 ccode "+model+" 详情"},{timeout:5000})).toBeVisible();
   expect(screen.queryByRole("button",{name:/查看 unrelated/})).toBeNull();
-  expect(directoryReads).toBe(failure === "sources" ? 1 : 2);
+  expect(directoryReads).toBe(failure === "route-groups" || failure === "transient" ? 2 : 1);
+  if (failure === "network") {
+    expect(Object.fromEntries(attempts)).toEqual({
+      "/sources":2, "/sub2api/channels":2, "/api-keys":2, "/model-channels":2, "/analytics":2,
+    });
+    expect(screen.queryByText(/渠道关联读取失败/)).toBeNull();
+  }
   expect(scopes.length).toBeGreaterThan(0);
   expect(scopes.every(url => url.pathname.includes("/sources/east/") || url.searchParams.get("source_id") === "east")).toBe(true);
   expect(readWorkspace(location.hash,true).filters).toMatchObject({keyId,routeGroup});

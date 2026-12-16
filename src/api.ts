@@ -1,4 +1,4 @@
-import { withRequestDeadline } from "./requestDeadline";
+import { isTimeoutError, withRequestDeadline } from "./requestDeadline";
 import { rememberManagementReadTrace } from "./managementReadTrace";
 import type { Connection } from "./types";
 export class ApiError extends Error {
@@ -50,6 +50,14 @@ export async function request<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const timeout = AbortSignal.timeout(20_000);
+  // Preserve the cause for read-only recovery, including a timeout after
+  // response headers have arrived. Never turn caller cancellation into retry.
+  function readFailure(error: unknown, message: string) {
+    if (signal?.aborted) return error;
+    if (timeout.aborted || isTimeoutError(error))
+      return new Error("连接超时，请稍后重试。", { cause: timeout.reason ?? error });
+    return new Error(message, { cause: error });
+  }
   let response: Response;
   const target = connection.account
     ? `/analytics/v1/sources/${encodeURIComponent(connection.sourceId || "all")}/proxy${path}`
@@ -66,12 +74,7 @@ export async function request<T>(
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
   } catch (error) {
-    if (signal?.aborted) throw error;
-    throw new Error(
-      timeout.aborted
-        ? "连接超时，请稍后重试。"
-        : "无法连接服务，请检查网络、服务地址和跨域配置。",
-    );
+    throw readFailure(error, "无法连接服务，请检查网络、服务地址和跨域配置。");
   }
   if (response.status === 401 || response.status === 403)
     throw new ApiError(
@@ -90,8 +93,8 @@ export async function request<T>(
     );
   try {
     return (await response.json()) as T;
-  } catch {
-    throw new Error("服务返回了无效数据，请检查地址和后端状态。");
+  } catch (error) {
+    throw readFailure(error, "服务返回了无效数据，请检查地址和后端状态。");
   }
 }
 export function channelParams(

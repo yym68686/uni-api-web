@@ -754,13 +754,15 @@ export default function Dashboard({
   const filterScope = view === "balances" || view === "overview" || routeView ? view : "channels";
   const needsChannelData = channelView || view === "balances" || view === "overview" || view === "automations";
   const filters = pageFilters[filterScope];
-  const sourceQuery = useConsoleSources(baseConnection.session, !!baseConnection.account, view === "sources");
+  const observingAccountChannels = view === "channels" && !!baseConnection.account;
+  const observationReads = observingAccountChannels ? channelReadRecovery : {};
+  const sourceQuery = useConsoleSources(baseConnection.session, !!baseConnection.account, view === "sources", observingAccountChannels);
   useEffect(() => {
     if (baseConnection.account && view === "sources") void sourceQuery.refetch();
   }, [baseConnection.account, view, sourceQuery.refetch]);
   const sourceList = sourceQuery.data?.data || [];
   const noSources = !!baseConnection.account && sourceQuery.isSuccess && sourceList.length === 0;
-  const imported = useSubImports(!!baseConnection.account && needsChannelData);
+  const imported = useSubImports(!!baseConnection.account && needsChannelData, observingAccountChannels);
   const fingerprints = useModelFingerprints(!!baseConnection.account && channelView);
   const rawChecks = useChannelChecks(
     baseConnection.session,
@@ -770,7 +772,6 @@ export default function Dashboard({
   const legacyChecks = withSubQuality(rawChecks, imported.data?.data || [], subQuality.data?.data || []);
   const { siteFor } = useChannelSites(baseConnection, imported.data?.data || [], needsChannelData);
   const selectedSourceId = filters.sourceId;
-  const observingAccountChannels = view === "channels" && !!baseConnection.account;
   const observationGroup = observingAccountChannels ? filters.routeGroup : "";
   const groupSources = observingAccountChannels
     ? sourceList.filter(source => !selectedSourceId || source.id === selectedSourceId) : [];
@@ -924,6 +925,7 @@ export default function Dashboard({
     enabled: needsChannelData || (!baseConnection.account && view === "prices"),
     queryKey: ["keys", keysConnection.session],
     queryFn: ({ signal }) => readKeys(keysConnection, signal),
+    ...observationReads,
   });
   useEffect(() => {
     if (
@@ -932,8 +934,10 @@ export default function Dashboard({
     )
       disconnect(keys.error.message);
   }, [keys.error, disconnect]);
+  const pendingKeyName = groupScopePending ? "正在读取名称…" : groupReadFailed ? "所选 Key · 名称未读取" : "";
   const observationKeys = new Map((keys.data?.data || []).map(key => [key.key_id,{
-    source: key.source_name || "", name: `Key ${key.position}`, prefix: key.prefix, enabled: true,
+    source: key.source_name || "", name: pendingKeyName && (key.key_id === keyId || key.key_id === `${selectedSourceId}::${keyId}`)
+      ? pendingKeyName : `Key ${key.position}`, prefix: key.prefix, enabled: true,
   }]));
   for (const {source,directory} of groupChoices) for (const key of directory.keys) {
     observationKeys.set(`${source.id}::${key.id}`,{source:source.name,name:key.name,prefix:key.prefix,enabled:key.enabled});
@@ -962,6 +966,7 @@ export default function Dashboard({
   );
   const catalog = useQuery({
     queryKey: ["catalog", connection.session, keyId, effectiveEndpoint, effectiveStream],
+    ...observationReads,
     queryFn: ({ signal }) =>
       request<Catalog>(connection, "/v1/model-channels?" + params, signal),
     enabled:
@@ -989,6 +994,7 @@ export default function Dashboard({
   const metricsKey = ["metrics", connection.session, keyId, effectiveWindow, effectiveEndpoint, effectiveStream, "statistics-v3", statisticsModel];
   const metrics = useQuery({
     queryKey: metricsKey,
+    ...observationReads,
     queryFn: ({ signal }) =>
       readMetrics(
         connection,

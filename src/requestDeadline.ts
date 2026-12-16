@@ -11,6 +11,10 @@ export class RequestTimeoutError extends Error {
   }
 }
 
+// DOMExceptions from another realm do not necessarily extend this realm's Error.
+export const isTimeoutError = (value: unknown) =>
+  typeof value === "object" && value !== null && "name" in value && value.name === "TimeoutError";
+
 export async function withRequestDeadline<T>(
   signal: AbortSignal | null | undefined,
   milliseconds: number,
@@ -26,7 +30,7 @@ export async function withRequestDeadline<T>(
     return await run(combined, requestId, () => { headersAt ??= performance.now(); });
   } catch (error) {
     if (signal?.aborted && signal.reason?.name !== "TimeoutError") throw error;
-    if (timeout.aborted || signal?.reason?.name === "TimeoutError" || (typeof error === "object" && error !== null && "name" in error && error.name === "TimeoutError")) {
+    if (timeout.aborted || isTimeoutError(signal?.reason) || isTimeoutError(error)) {
       const ended = performance.now();
       // Correlate browser-only delays without logging URLs, filters, headers,
       // response bodies, credentials or raw exception messages.

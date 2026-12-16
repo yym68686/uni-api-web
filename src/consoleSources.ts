@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { controlRequest } from "./api";
+import { channelReadRecovery } from "./channelReadRecovery";
 import type { ConsoleSource } from "./SourceSettings";
 
-export function useConsoleSources(session: string, enabled = true, watchStatus = false) {
+export function useConsoleSources(session: string, enabled = true, watchStatus = false, recoverReads = false) {
   return useQuery({
     queryKey: ["sources", session],
     queryFn: ({ signal }) =>
@@ -11,7 +12,7 @@ export function useConsoleSources(session: string, enabled = true, watchStatus =
       }),
     enabled,
     staleTime: 30_000,
-    retry: false,
+    ...(recoverReads ? channelReadRecovery : { retry: false }),
     refetchOnWindowFocus: false,
     refetchInterval: watchStatus ? 30_000 : false,
     refetchIntervalInBackground: false,

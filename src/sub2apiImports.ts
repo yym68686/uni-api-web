@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { controlRequest } from "./api";
+import { channelReadRecovery } from "./channelReadRecovery";
 import type { ChannelBillingSource } from "./types";
 import type { ServiceTier, ServiceTierResult } from "./serviceTierStatus";
 export interface InstalledChannel {
@@ -79,13 +80,13 @@ export interface SubImports {
   >;
   unavailable_sources: string[];
 }
-export function useSubImports(enabled = true) {
+export function useSubImports(enabled = true, recoverReads = false) {
   return useQuery({
     queryKey: ["sub2api-imports"],
     queryFn: ({ signal }) =>
       controlRequest<SubImports>("/v1/sub2api/channels", { signal }),
     enabled,
-    retry: false,
+    ...(recoverReads ? channelReadRecovery : { retry: false }),
     staleTime: 5000,
     refetchInterval: enabled ? 60000 : false,
   });

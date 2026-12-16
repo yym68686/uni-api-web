@@ -1,10 +1,33 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { analyticsRequest, controlRequest } from "./api";
+import { AnalyticsInitializingError, ApiError, analyticsRequest, controlRequest, request } from "./api";
+import { channelReadRecovery } from "./channelReadRecovery";
 import { readSummary } from "./summaryFeed";
 import type { Connection } from "./types";
 import { RequestTimeoutError } from "./requestDeadline";
 
 afterEach(() => vi.restoreAllMocks());
+it("retries transient observation reads only once, never a denied, cancelled, malformed or initializing read", async () => {
+  const connection: Connection = {account:true,base:"",key:"",session:"test"};
+  const timeout = new DOMException("deadline","TimeoutError");
+  const cancelled = new DOMException("cancelled","AbortError");
+  const fetch = vi.spyOn(globalThis,"fetch")
+    .mockRejectedValueOnce(timeout)
+    .mockRejectedValueOnce(new TypeError("network"))
+    .mockResolvedValueOnce(new Response("invalid json"))
+    .mockRejectedValueOnce(cancelled);
+  const failure = async (signal?: AbortSignal) =>
+    request(connection, "/v1/model-channels",signal).then(() => {throw new Error("unexpected successful read")}, (error:Error) => error);
+  const timedOut = await failure();
+  expect(timedOut.message).toContain("连接超时");
+  for (const error of [timedOut,await failure(),new ApiError("gateway",502)]) {
+    expect(channelReadRecovery.retry(0,error)).toBe(true);
+    expect(channelReadRecovery.retry(1,error)).toBe(false);
+  }
+  for (const error of [await failure(),await failure(AbortSignal.abort()),new ApiError("denied",403),new AnalyticsInitializingError()])
+    expect(channelReadRecovery.retry(0,error)).toBe(false);
+  expect(fetch).toHaveBeenCalledTimes(4);
+});
+
 for (const body of [false, true]) {
   it(`classifies deadline during ${body ? "body decoding" : "headers"} across read APIs`, async () => {
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
