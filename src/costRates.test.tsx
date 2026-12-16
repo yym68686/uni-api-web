@@ -54,6 +54,35 @@ it("never promotes partial costs, attempted usage, shared totals or missing pric
   expect(quoteMaximum({...quote,units:{input:1,output:Infinity}})).toBeNull();
 });
 
+it("does not price 86 final requests with 28 receipts while the ccode ledger catches up", () => {
+  const windowRow = {
+    ...channel,
+    stats: { ...channel.stats, requests: 86, usage_samples: 86, official_cost_usd: 17.2210486 },
+  };
+  const sample = (patch: Partial<SubChannelSpend>) => receipt({
+    status: "history_limited", actual_cost_usd: null, total_attempts: 118,
+    matched_attempts: 28, observed_cost_usd: 10.7448, ...patch,
+  });
+  const incomplete = scopedChannelRate(windowRow, sample({}));
+  expect(incomplete.billing_multiplier).toBe(1.0875);
+  expect(incomplete.billing_multiplier_source).toBe("advertised");
+  expect(incomplete.billing_details).toContain("已匹配扣费 28 笔");
+  expect(incomplete.billing_details).not.toContain("0.624");
+  expect(scopedChannelRate({ ...windowRow, billing_quote: undefined }, sample({})).billing_multiplier).toBeNull();
+  const misleading = sample({ matched_attempts: 87, absent_receipt_statuses: { "200": 1 } });
+  expect(scopedChannelRate(windowRow, misleading).billing_multiplier).toBe(1.0875);
+  const updated = scopedChannelRate(incomplete, sample({
+    matched_attempts: 86, observed_cost_usd: 18.245436, absent_receipt_statuses: { "429": 32 },
+  }));
+  expect(updated.billing_multiplier).toBeCloseTo(1.0594846, 7);
+  expect(updated.billing_status).toBe("provisional");
+  expect(sortChannels([incomplete, updated], [{ field: "multiplier", direction: "asc" }], { checks: new Map() }))
+    .toEqual([updated, incomplete]);
+  const partialUsage = { ...windowRow, stats: { ...windowRow.stats, usage_samples: 84 } };
+  expect(scopedChannelRate(partialUsage, receipt({ status: "pending", matched_cost_usd: 8 })).billing_multiplier_source)
+    .toBe("advertised");
+});
+
 it("uses the highest component in management and applies known group and site factors once", () => {
   const target = {billing:{rate:.75,source:"panel",checked_at:1,published_units:{[model]:units}}} as unknown as SubTarget;
   const rate = billingRate(target,model);

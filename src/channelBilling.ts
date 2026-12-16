@@ -47,18 +47,28 @@ export function scopedChannelRate(row: Channel, result?: SubChannelSpendResult):
   const quote = row.billing_quote;
   const details: string[] = [];
   const validBasis = requests > 0 && usage > 0 && usage <= requests && validRate(official) && official > 0;
-  const reconciled = (bill?.matched_attempts ?? 0) + (bill?.confirmed_unbilled_attempts ?? 0);
-  const multiple = cost && validBasis && reconciled > 0 ? cost.actual / official : null;
+  const matched = bill?.matched_attempts ?? 0;
+  const reconciled = matched + (bill?.confirmed_unbilled_attempts ?? 0);
+  // history_limited takes precedence over pending/missing receipts on the
+  // server. A partial numerator cannot price the full token mix. Pre-forward
+  // rejections have no usage and cannot fill the gap. Retries mean that
+  // enough receipts is necessary, but never proof of full coverage.
+  const missingSuccess = [bill?.missing_response_statuses, bill?.absent_receipt_statuses]
+    .some(counts => counts && Object.entries(counts).some(([code, n]) => /^2\d\d$/.test(code) && n > 0));
+  const insufficient = cost?.provisional && (matched < usage || missingSuccess);
+  const incompleteBound = cost?.upperBound && usage < requests;
+  const multiple = cost && validBasis && reconciled > 0 && !insufficient && !incompleteBound
+    ? cost.actual / official : null;
   const normalized = validRate(multiple);
   const paidWithoutBasis = !!cost && cost.actual > 0 && !validBasis;
   let status: Channel["billing_status"];
   if (normalized && cost && bill) {
     const partial = cost.upperBound;
-    status = cost.provisional || usage < requests || result?.isError ? "provisional" : partial ? "lower_bound" : undefined;
+    status = partial ? "lower_bound" : cost.provisional || usage < requests || result?.isError ? "provisional" : undefined;
     details.push(
       (status === "provisional" ? "暂计" : partial ? "下限" : "实账") + " · 按所选窗口的实际用量加权",
       "折算成本 ¥" + rateText(cost.actual, 8) + " ÷ 官方标价 $" + rateText(official!, 8) + " = " + rateText(multiple, 7) + "×",
-      "最终请求用量 " + usage + "/" + requests + "，已匹配 " + (bill.matched_attempts ?? 0) + " 笔扣费",
+      "最终请求用量 " + usage + "/" + requests + "，已匹配 " + matched + " 笔扣费",
       "分子含已匹配的重试和失败扣款，分母只计最终请求。",
     );
     if (cost.provisional) details.push("留存历史不完整，后续可能上调或下调。");
@@ -67,6 +77,13 @@ export function scopedChannelRate(row: Channel, result?: SubChannelSpendResult):
     if (result?.isError) details.push("本次刷新失败，显示上一次核对结果。");
   } else if (paidWithoutBasis && cost) {
     details.push("已关联成本 ¥" + rateText(cost.actual, 8) + "，缺少可用的最终请求官方标价，无法计算窗口倍率。");
+  } else if ((insufficient || incompleteBound) && cost) {
+    details.push(
+      "窗口账单与用量尚未对齐，暂不计算加权倍率。",
+      "有用量的最终请求 " + usage + " 条，已匹配扣费 " + matched + " 笔，合计 ¥" + rateText(cost.actual, 8),
+    );
+    if (missingSuccess) details.push("部分成功响应缺少扣费凭证。");
+    if (incompleteBound) details.push("部分请求缺少用量，无法确定成本倍率下限。");
   } else if (result?.isError) {
     details.push("本次账单查询失败。");
   } else if (result?.isPending) {
@@ -85,8 +102,8 @@ export function scopedChannelRate(row: Channel, result?: SubChannelSpendResult):
   } else if (!normalized) details.push("暂无可核实的分项价格。");
   return {
     ...row,
-    billing_multiplier: normalized ? multiple : paidWithoutBasis ? null : row.billing_multiplier,
-    billing_multiplier_source: normalized ? "business" : paidWithoutBasis ? undefined : row.billing_multiplier_source,
+    billing_multiplier: normalized ? multiple : paidWithoutBasis ? null : quoteMaximum(quote),
+    billing_multiplier_source: normalized ? "business" : paidWithoutBasis ? undefined : quote?.source,
     billing_status: status,
     billing_details: details.join("\n"),
   };
