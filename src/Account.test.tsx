@@ -345,6 +345,7 @@ it.each([
 it.each(["configured", "empty", "failed"] as const)(
   "keeps observation visible while sources load, then handles a %s response",
   async (result) => {
+    let sourceReads = 0;
     let resolveSources!: (response: Response) => void;
     const sources = new Promise<Response>((resolve) => {
       resolveSources = resolve;
@@ -365,7 +366,11 @@ it.each(["configured", "empty", "failed"] as const)(
       "fetch",
       vi.fn(async (input: string) => {
         const { pathname } = new URL(input, location.origin);
-        if (pathname.endsWith("/sources")) return sources;
+        if (pathname.endsWith("/sources")) {
+          sourceReads++;
+          // A retry gets a fresh body even when both responses are 503.
+          return (await sources).clone();
+        }
         const body = pathname.endsWith("/auth/me")
           ? { enabled: true, authenticated: true, username: "admin" }
           : pathname.endsWith("/api-keys")
@@ -414,7 +419,8 @@ it.each(["configured", "empty", "failed"] as const)(
         expect(screen.getByText("channel-one")).toBeVisible();
         expect(screen.queryByLabelText("加载渠道")).not.toBeInTheDocument();
       } else {
-        expect(await screen.findByRole("alert")).toHaveTextContent("来源服务暂不可用");
+        expect(await screen.findByRole("alert", {}, { timeout: 3000 })).toHaveTextContent("来源服务暂不可用");
+        expect(sourceReads).toBe(2);
         expect(screen.getByRole("table")).toBeVisible();
         expect(screen.getByText("channel-one")).toBeVisible();
       }
