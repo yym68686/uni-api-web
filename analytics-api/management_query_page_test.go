@@ -13,7 +13,9 @@ func TestManagementPageCoversCompleteSelectionAndFencesEveryRead(t *testing.T) {
 	key := []byte(strings.Repeat("k", 32))
 	in := managementQueryInput{Accounts: []subAccount{{ID: "account", Name: "site", State: "idle", Targets: []subTarget{}}}}
 	for i := 1; i <= 61; i++ {
-		in.Accounts[0].Targets = append(in.Accounts[0].Targets, subTarget{GroupID: int64(i), Name: fmt.Sprint(i), Active: true, KeyID: int64(i), State: "done", Billing: &subBilling{Rate: usageFloat(float64(i % 3))}})
+		in.Accounts[0].Targets = append(in.Accounts[0].Targets, subTarget{GroupID: int64(i), Name: fmt.Sprint(i), Active: true, KeyID: int64(i), State: "done", Billing: &subBilling{
+			Rate: usageFloat(float64(i % 3)), Published: map[string]subUnitPrices{"gpt-5.5": {Input: 1, Output: 1}},
+		}})
 	}
 	in.Accounts[0].Targets[0].KeyID = 0
 	in.Accounts[0].Targets[1].State = "error"

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	"golang.org/x/text/cases"
@@ -70,7 +71,7 @@ func previousFilterManagementQueryRows(rows []managementQueryRow, f managementQu
 	}
 	rates, platforms := map[float64]bool{}, map[string]bool{}
 	withinRate := func(row managementQueryRow) bool {
-		billing := managementBillingRate(row, f.Model)
+		billing := managementCostRate(row, f.Model, time.Now().Unix())
 		if f.MaxRate == "" {
 			return true
 		}
@@ -81,7 +82,7 @@ func previousFilterManagementQueryRows(rows []managementQueryRow, f managementQu
 		return err == nil && billing.Rate != nil && *billing.Rate <= limit
 	}
 	for _, row := range candidates {
-		billing := managementBillingRate(row, f.Model)
+		billing := managementCostRate(row, f.Model, time.Now().Unix())
 		if (f.Platform == "" || row.Target.Platform == f.Platform) && billing.Rate != nil {
 			rates[*billing.Rate] = true
 		}

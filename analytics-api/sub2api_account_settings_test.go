@@ -79,7 +79,11 @@ func TestSiteRateSettingsOwnerValidationPersistenceAndViewInvalidation(t *testin
 	if err != nil || len(refs) != 1 || refs[0].Name != "fixture-0.03" || *refs[0].Rate != .03 {
 		t.Fatal("display label/rate not converted", refs, err)
 	}
-	rate := managementBillingRate(managementQueryRow{Target: target}, "")
+	if r := managementCostRate(managementQueryRow{Target: target}, "", time.Now().Unix()); r.Rate != nil {
+		t.Fatal("raw factor promoted without model prices")
+	}
+	target.Billing.Published = map[string]subUnitPrices{"m": {Input: 1, Output: 1}}
+	rate := managementCostRate(managementQueryRow{Target: target}, "", time.Now().Unix())
 	if rate.Rate == nil || *rate.Rate != .03 {
 		t.Fatal("management rate not converted", rate)
 	}
@@ -170,14 +174,14 @@ func TestSiteRateBusinessKeyTotalsUseCurrentCoefficientWithoutChangingLedger(t *
 
 func TestSiteRateManagementFilterUsesConvertedRates(t *testing.T) {
 	rows := []managementQueryRow{
-		{ID: "scaled", Target: subTarget{RateCoefficient: .1, Billing: &subBilling{Rate: usageFloat(.2)}, ObservedRates: map[string]subObservedRate{"m": {Rate: .3}}}},
-		{ID: "raw", Target: subTarget{Billing: &subBilling{Rate: usageFloat(.1)}}},
+		{ID: "scaled", Target: subTarget{RateCoefficient: .1, Billing: &subBilling{Rate: usageFloat(.2)}, ObservedRates: map[string]subObservedRate{"m": {Rate: .3, ObservedAt: 1, Units: subUnitPrices{Input: 1, Output: 1}}}}},
+		{ID: "raw", Target: subTarget{Billing: &subBilling{Rate: usageFloat(.1), Published: map[string]subUnitPrices{"m": {Input: 1, Output: 1}}}}},
 	}
 	out := filterManagementQueryRows(rows, managementQueryFilters{GroupStatus: "all", Model: "m", MaxRate: "0.03", Sort: "asc"}, managementFilterEvidence{})
 	if len(out.Rows) != 1 || out.Rows[0].ID != "scaled" || len(out.Rates) != 2 || out.Rates[0] != .03 || out.Rates[1] != .1 {
 		t.Fatal(out)
 	}
-	if got := managementBillingRate(rows[0], "m"); !got.Mismatch || *got.Rate != .03 {
+	if got := managementCostRate(rows[0], "m", time.Now().Unix()); !got.Mismatch || *got.Rate != .03 {
 		t.Fatal(got)
 	}
 	if *rows[0].Target.Billing.Rate != .2 || rows[0].Target.ObservedRates["m"].Rate != .3 {

@@ -45,6 +45,8 @@ export function ChannelSortDialog({
   routeApplyDisabled,
   onPreview,
   previewActionsTarget,
+  onRateDemand,
+  ratesPending = false,
 }: {
   rules: ChannelSortRule[];
   onApply: (rules: ChannelSortRule[], templateId?: string) => void;
@@ -63,9 +65,17 @@ export function ChannelSortDialog({
   routeApplyDisabled?: boolean;
   onPreview?: (rows: Channel[] | null) => void;
   previewActionsTarget?: HTMLElement | null;
+  onRateDemand?: (needed: boolean) => void;
+  ratesPending?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<ChannelSortRule[]>([]);
+  const needsRates = open && draft.some(rule => rule.field === "multiplier");
+  useEffect(() => {
+    if (!needsRates) return;
+    onRateDemand?.(true);
+    return () => onRateDemand?.(false);
+  }, [needsRates, onRateDemand]);
   const [chosenTemplate, setChosenTemplate] = useState("");
   const [name, setName] = useState("");
   const [notice, setNotice] = useState("");
@@ -103,6 +113,7 @@ export function ChannelSortDialog({
     void routing?.apply(plan);
   }
   async function showPreview(previewRules = draft) {
+    if (ratesPending && previewRules.some(rule => rule.field === "multiplier")) return;
     const previewSignature = JSON.stringify(previewRules);
     if (matchesTemplate && previewSignature === signature) onApply(previewRules, chosen!.id);
     else onApply(previewRules);
@@ -603,7 +614,8 @@ export function ChannelSortDialog({
             <div className="channel-sort-footer-actions">
               <button
                 className="button"
-                disabled={routing?.busy}
+                disabled={routing?.busy || (!currentPreview && needsRates && ratesPending)}
+                title={!currentPreview && needsRates && ratesPending ? "正在核对窗口账单" : undefined}
                 onClick={() => {
                   if (currentPreview) {
                     cancelPreview();
@@ -682,7 +694,7 @@ export function ChannelSortDialog({
             <span role="status" className="muted">请等数据加载完成，或先处理未保存的调序</span>
           )}
           {routing && !routeApplyDisabled && !loading && !preview.plan && (
-            <button className="button small" disabled={routing.busy}
+            <button className="button small" disabled={routing.busy || (ratesPending && preview.rules.some(rule => rule.field === "multiplier"))}
               onClick={() => void showPreview(preview.rules)}>重新预览</button>
           )}
           {preview.plan &&

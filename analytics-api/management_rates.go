@@ -13,8 +13,10 @@ const managementPreparedRateSQL = `WITH owned_targets AS MATERIALIZED (
  FROM console_sub_usage u JOIN owned_targets t ON t.account_id=u.account_id AND t.group_id=u.group_id AND t.remote_key_id=u.key_id
  WHERE u.status='matched' ORDER BY u.account_id,u.group_id,u.model,u.started_at DESC,u.id DESC),
  raw_values AS (
- SELECT l.*,p.rate_result AS result,NOT COALESCE(p.valid,false) AS requires_raw
- FROM raw_latest l LEFT JOIN console_management_receipt_signal p ON p.id=l.id AND p.account_id=l.account_id),
+ SELECT l.*,p.rate_result || jsonb_strip_nulls(jsonb_build_object('cache_read_price',u.result->'cache_read_price',
+ 'input_tokens',p.input_tokens,'cache_read_tokens',u.result->'cache_read_tokens','cache_creation_tokens',u.result->'cache_creation_tokens')) AS result,
+ NOT COALESCE(p.valid,false) AS requires_raw
+ FROM raw_latest l JOIN console_sub_usage u ON u.id=l.id LEFT JOIN console_management_receipt_signal p ON p.id=l.id AND p.account_id=l.account_id),
  retained AS (
  SELECT r.receipt_id AS id,r.account_id,r.group_id,r.model,r.started_at,r.result
  FROM console_sub_observed_rates r JOIN owned_targets t ON t.account_id=r.account_id AND t.group_id=r.group_id AND t.remote_key_id=r.key_id),

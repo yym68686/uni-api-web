@@ -49,6 +49,8 @@ function mount(user = "account", client = new QueryClient({ defaultOptions: { qu
     </QueryClientProvider>,
   );
 }
+const fixtureUnits = Object.fromEntries(SUB_MODELS.map(model => [model, { input: 1, output: 1 }]));
+
 function fixtures(): SubAccount[] {
   return ["one", "two"].map((id) => ({
     id,
@@ -65,7 +67,7 @@ function fixtures(): SubAccount[] {
         platform: "openai",
         channel: "same-channel",
         rate: 0.01,
-        billing: { rate: 0.01, source: "key", checked_at: 1 },
+        billing: { rate: 0.01, source: "key", checked_at: 1, published_units: fixtureUnits },
         key_id: 42,
         active: true,
         state: "done",
@@ -108,7 +110,7 @@ it("shows rate and fingerprint by default and keeps checked columns and their or
   const fingerprintHeading = "模型指纹 概率";
   expect(labels()).toEqual(["渠道 / 站点", "平台 / key", "倍率", "可用性", "首字延迟", fingerprintHeading, "最近检测", "批量检测", "操作"]);
   const rateValues = [...table.querySelectorAll("tbody td[data-column='rate']")].map(cell => cell.textContent);
-  expect(rateValues).toEqual(["0", "0.01"]);
+  expect(rateValues).toEqual(["0公", "0.01公"]);
   const openColumns = async () => {
     await user.click(screen.getByText("筛选", {selector:"summary"}));
     await user.click(screen.getByRole("button", {name:"数据列"}));
@@ -965,7 +967,7 @@ it("runs standalone Astra quality checks for every filtered page regardless of t
     ],
   }));
   data[0].targets[28].platform = "anthropic";
-  data[0].targets[29].billing = { rate: 2, source: "key", checked_at: 1 };
+  data[0].targets[29].billing = { rate: 2, source: "key", checked_at: 1, published_units: fixtureUnits };
   const writes: { path: string; body: unknown }[] = [];
   vi.stubGlobal(
     "fetch",
@@ -1311,7 +1313,7 @@ it("filters models, derives rate options from other filters, applies inclusive c
     a.targets = [
       {
         ...a.targets[0],
-        billing: { rate: [0.2, 0.07, 0.1][i], source: "key", checked_at: 1 },
+        billing: { rate: [0.2, 0.07, 0.1][i], source: "key", checked_at: 1, published_units: fixtureUnits },
         models: [
           {
             model: "gpt-6-astra",
@@ -1388,24 +1390,24 @@ it("shows actual model multipliers and keeps rate filters and sorting consistent
   const data = fixtures();
   data[0].targets[0].billing!.rate = .3;
   data[1].targets[0].billing!.rate = .4;
-  data[0].targets[0].observed_rates = { "gpt-6-astra": { rate: 3, observed_at: 100 } };
-  data[1].targets[0].observed_rates = { "gpt-6-astra": { rate: .4, observed_at: 100 } };
+  data[0].targets[0].observed_rates = { "gpt-6-astra": { rate: 3, observed_at: Math.floor(Date.now()/1000), units: { input: 1, output: 1 } } };
+  data[1].targets[0].observed_rates = { "gpt-6-astra": { rate: .4, observed_at: Math.floor(Date.now()/1000), units: { input: 1, output: 1 } } };
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data })));
   const user = userEvent.setup();
   const view = mount("observed-rate-filter");
   await screen.findByRole("table");
   await user.selectOptions(screen.getByLabelText("检测模型筛选"), "gpt-6-astra");
-  expect(screen.getByTitle("历史检测与公布不一致 · 公布 0.3")).toBeVisible();
+  expect(screen.getByLabelText("倍率不一致")).toBeVisible();
   expect([...screen.getByLabelText("倍率上限筛选").querySelectorAll("option")].map(option => option.value)).toEqual(["", "mismatch", "0.4", "3"]);
   await user.selectOptions(screen.getByLabelText("倍率排序"), "asc");
   expect(screen.getByRole("table").querySelector("tbody tr")).toHaveTextContent("two");
   await user.selectOptions(screen.getByLabelText("倍率上限筛选"), "0.4");
   expect(screen.getByRole("table").querySelectorAll("tbody tr")).toHaveLength(1);
-  expect(screen.queryByTitle("历史检测与公布不一致 · 公布 0.3")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("倍率不一致")).not.toBeInTheDocument();
   await user.selectOptions(screen.getByLabelText("倍率上限筛选"), "mismatch");
   expect(screen.getByRole("table").querySelectorAll("tbody tr")).toHaveLength(1);
   expect(screen.getByRole("table")).toHaveTextContent("one");
-  expect(screen.getByTitle("历史检测与公布不一致 · 公布 0.3")).toBeVisible();
+  expect(screen.getByLabelText("倍率不一致")).toBeVisible();
   expect(screen.queryByRole("option", { name: /NaN/ })).not.toBeInTheDocument();
   view.unmount();
   mount("observed-rate-filter");
@@ -1638,7 +1640,7 @@ it("filters Tool use across pages, remembers the filter, and queues only selecte
 it("all-models groups channels and probes all supported models despite available/pass filters", async () => {
   const data = fixtures();
   const writes: any[] = [];
-  data[0].targets[0].billing = { rate: 0.18, source: "key", checked_at: 1 };
+  data[0].targets[0].billing = { rate: 0.18, source: "key", checked_at: 1, published_units: fixtureUnits };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string, init?: RequestInit) => {

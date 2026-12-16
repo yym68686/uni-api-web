@@ -18,9 +18,9 @@ const target: SubTarget = {
   result: null,
   billing: { rate: 0.3, source: "key", checked_at: 1 },
   observed_rates: {
-    luna: { rate: 3, observed_at: 100 },
-    astra: { rate: 0.3, observed_at: 101 },
-    free: { rate: 0, observed_at: 102 },
+    luna: { rate: 3, units: {input: 1,output: 1}, observed_at: 100 },
+    astra: { rate: 0.3, units: {input: 1,output: 1}, observed_at: 101 },
+    free: { rate: 0, units: {input: 1,output: 1}, observed_at: 102 },
   },
 };
 const configured: ManagedChannel = {
@@ -44,7 +44,7 @@ const configured: ManagedChannel = {
 it("shows receipt rate with a discrepancy annotation only in management", () => {
   render(<BillingRate target={target} model="luna" />);
   expect(screen.getByText("3")).toBeVisible();
-  expect(screen.getByText("历史检测与公布不一致 · 公布 0.3")).toBeVisible();
+  expect(screen.getByText(/检测分组倍率与公布值不一致/)).toHaveTextContent("公布分组倍率 0.3");
   expect(billingRate(target, "astra")).toMatchObject({
     rate: 0.3,
     mismatch: false,
@@ -59,7 +59,7 @@ it("shows receipt rate with a discrepancy annotation only in management", () => 
 
 it("keeps unknown models unverified and uses the highest observed rate for a mixed model group", () => {
   expect(billingRate(target, "missing")).toMatchObject({
-    rate: 0.3,
+    rate: null,
     observed: false,
     mismatch: false,
   });
@@ -109,12 +109,12 @@ it("converts advertised and observed rates once without changing raw evidence", 
   const before = JSON.stringify(adjusted);
   expect(billingRate(adjusted, "astra")).toMatchObject({rate: 0.03, advertised: 0.03, mismatch: false});
   expect(billingRate(adjusted, "luna")).toMatchObject({rate: 0.3, advertised: 0.03, mismatch: true});
-  expect(billingRate(adjusted, "missing")).toMatchObject({rate: 0.03, observed: false});
+  expect(billingRate(adjusted, "missing")).toMatchObject({rate: null, observed: false});
   expect(billingRate(adjusted)).toMatchObject({minimum: 0, rate: 0.3});
   expect(matchesBillingRateFilter(billingRate(adjusted, "astra"), "0.03")).toBe(true);
   expect(billingRate(adjusted, "free").rate).toBe(0);
   render(<BillingRate target={adjusted} model="astra" />);
-  expect(screen.getByText("0.03").parentElement).toHaveAttribute("title", expect.stringContaining("已乘站点倍率系数 0.1"));
+  expect(screen.getByText("0.03").closest("[title]")).toHaveAttribute("title", expect.stringContaining("站点系数 0.1"));
   expect(JSON.stringify(adjusted)).toBe(before);
   expect(billingRate({...target, rate_coefficient: 1}, "astra").rate).toBe(0.3);
 });

@@ -49,6 +49,7 @@ export interface Stats {
   cache_rate?: number | null;
   cache_read_tokens?: number;
   cache_samples?: number;
+  official_cost_usd?: number | null;
   estimated_cost_usd?: number | null;
   actual_cost_usd?: number | null;
   actual_cost_samples?: number;
@@ -75,6 +76,11 @@ export interface Stats {
 }
 export type ChannelBillingSource = "business" | "observed" | "advertised" | "historical" | "mixed";
 export interface Channel {
+  billing_details?: string;
+  billing_quote?: import("./costRates").RateQuote;
+  billing_raw?: number | null;
+  billing_coefficient?: number;
+  billing_status?: "provisional" | "lower_bound";
   billing_multiplier?: number | null;
   billing_multiplier_source?: ChannelBillingSource;
   billing_multiplier_observed_at?: number;

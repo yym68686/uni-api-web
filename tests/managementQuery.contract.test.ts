@@ -103,8 +103,8 @@ it("freezes every filter, facets and stable sort against the browser implementat
     if(check.result)check.result.availability.usage=receipt(account.id==="a"?1:3,2) as never;
   }
   priceInputs.accounts.push(account("unicode",[
-    target(1,{name:"İ ΟΣ 😀",platform:"\uE000",billing:{rate:0,source:"key",checked_at:1},observed_rates:{"gpt-5.5":{rate:0,observed_at:2}}}),
-    target(2,{platform:"😀",billing:{rate:.9,source:"key",checked_at:1},observed_rates:{"gpt-5.5":{rate:1.1,observed_at:2},actual:{rate:0,observed_at:2}}}),
+    target(1,{name:"İ ΟΣ 😀",platform:"\uE000",billing:{rate:0,source:"key",checked_at:1},observed_rates:{"gpt-5.5":{rate:0,observed_at:2,units:{input:1,output:1}}}}),
+    target(2,{platform:"😀",billing:{rate:.9,source:"key",checked_at:1},observed_rates:{"gpt-5.5":{rate:1.1,observed_at:2,units:{input:1.4,output:1.45}},actual:{rate:0,observed_at:2,units:{input:1,output:1}}}}),
   ]));
   const prices=[{model:"actual",input:1,output:2,verified:true,source:"manual"},
     {model:"actual-b",input:1,output:2,verified:false,source:"manual"},

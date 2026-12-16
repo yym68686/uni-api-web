@@ -40,6 +40,7 @@ func (s *Service) startBackground(ctx context.Context) <-chan struct{} {
 		start(s.fingerprintRuntime)
 		start(s.subUsageLoop)
 		start(s.subSpendLoop)
+		start(s.newAPIPriceLoop)
 		start(s.subBindingLoop)
 		start(s.rechargeLoop)
 	}

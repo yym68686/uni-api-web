@@ -141,6 +141,7 @@ func (s *Service) readSubAccountDetailsWithReadersFrom(ctx context.Context, db c
 				return err
 			}
 		}
+		t.Billing.normalizePublished()
 		if len(row.result) > 0 {
 			if err := json.Unmarshal(row.result, &t.Result); err != nil {
 				return err

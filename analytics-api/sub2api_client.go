@@ -721,9 +721,12 @@ func subKeyName(accountID string, groupID int64) string {
 // own timezone/peak rules. Older sites fall back only when the panel provided
 // user rates and the group has no peak pricing.
 type subBilling struct {
-	Rate      *float64 `json:"rate"`
-	Source    string   `json:"source"`
-	CheckedAt int64    `json:"checked_at"`
+	PublishedAt int64                    `json:"published_at,omitempty"`
+	Prices      map[string]subUnitPrices `json:"published_prices,omitempty"`
+	Published   map[string]subUnitPrices `json:"published_units,omitempty"`
+	Rate        *float64                 `json:"rate"`
+	Source      string                   `json:"source"`
+	CheckedAt   int64                    `json:"checked_at"`
 }
 
 func subKeyBilling(ctx context.Context, client *http.Client, base, key string, fallback subBilling) subBilling {

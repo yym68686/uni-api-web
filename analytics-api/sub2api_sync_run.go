@@ -216,7 +216,7 @@ func (s *Service) subSaveSyncKey(ctx context.Context, id, job string, group int6
 		return errors.New("测试 key 加密失败")
 	}
 	n, err := s.subProbeWrite(ctx, `UPDATE console_sub_targets t SET remote_key_id=$3,encrypted_key=$4,
- billing=CASE WHEN $8 THEN t.billing ELSE $6 END,
+ billing=CASE WHEN $8 THEN t.billing ELSE $6::jsonb || `+publishedPricesSQL+` END,
  sync_key_state='ready',state=CASE WHEN $7 OR (t.state='error' AND t.sync_key_state='error')
  OR EXISTS(SELECT 1 FROM console_channel_detection_settings d JOIN console_sub_accounts a ON a.owner=d.owner WHERE a.id=t.account_id AND d.account_id=t.account_id AND d.group_id=t.group_id) THEN 'done' ELSE state END,
  message=CASE WHEN t.state='error' AND t.sync_key_state='error' THEN '' ELSE t.message END

@@ -161,3 +161,22 @@ it("edits priorities and directions in a cancelable draft, with reset and reusab
   await user.click(screen.getByRole("button", { name: "预览" }));
   expect(apply).toHaveBeenLastCalledWith([]);
 });
+
+it("waits for scoped costs before freezing a multiplier preview and releases the demand on close", async () => {
+  const user = userEvent.setup();
+  const onRateDemand = vi.fn(), onApply = vi.fn();
+  const dialog = (ratesPending: boolean) => (
+    <ChannelSortDialog rules={[{field:"multiplier", direction:"asc"}]}
+      onRateDemand={onRateDemand} ratesPending={ratesPending} onApply={onApply} />
+  );
+  const view = render(dialog(true));
+  await user.click(screen.getByRole("button", { name: "多条件排序" }));
+  expect(onRateDemand).toHaveBeenLastCalledWith(true);
+  const preview = screen.getByRole("button", { name: "预览" });
+  expect(preview).toBeDisabled();
+  expect(onApply).not.toHaveBeenCalled();
+  view.rerender(dialog(false));
+  await user.click(preview);
+  expect(onApply).toHaveBeenCalledWith([{field:"multiplier", direction:"asc"}]);
+  expect(onRateDemand).toHaveBeenLastCalledWith(false);
+});

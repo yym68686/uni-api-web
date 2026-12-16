@@ -11,7 +11,7 @@ import (
 // reserved-key handling, UTF-8 replacement and float64 integer conversion.
 func managementCanCopyObservedRates(rates map[string]subObservedRate) bool {
 	for model, rate := range rates {
-		if !utf8.ValidString(model) || math.IsNaN(rate.Rate) || math.IsInf(rate.Rate, 0) || rate.ObservedAt > 1<<53 || rate.ObservedAt < -(1<<53) {
+		if rate.Units != (subUnitPrices{}) && !rate.Units.valid() || !utf8.ValidString(model) || math.IsNaN(rate.Rate) || math.IsInf(rate.Rate, 0) || rate.ObservedAt > 1<<53 || rate.ObservedAt < -(1<<53) {
 			return false
 		}
 		switch model {

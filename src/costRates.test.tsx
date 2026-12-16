@@ -1,0 +1,88 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import * as Tooltip from "@radix-ui/react-tooltip";
+import { expect, it } from "vitest";
+import { billingRate, matchesBillingRateFilter } from "./billingRates";
+import { channelBilling, scopedChannelRate } from "./channelBilling";
+import { sortChannels } from "./channelSorting";
+import { emptyStats } from "./analytics";
+import { ChannelMetricCells } from "./ChannelMetrics";
+import type { Channel } from "./types";
+import type { SubChannelSpend } from "./SubChannelSpend";
+import type { SubTarget } from "./Sub2apiChecks";
+import { quoteMaximum, rateText } from "./costRates";
+
+const model = "claude-opus-5-5";
+const units = {input:1.4,output:1.45,cache_read:1.4,cache_write:1.45,cache_write_1h:1.4};
+const quote = {source:"advertised" as const, units, group_rate:.75, coefficient:1};
+const channel = channelBilling({
+  source_id:"primary",provider:"ccode",model:"alias",upstream_model:model,
+  stats:{...emptyStats(),requests:123,usage_samples:123,estimated_cost_usd:42,official_cost_usd:7.4183588},
+} as Channel, {data:[],labels:{},unavailable_sources:[],model_billing:{primary:{ccode:{[model]:{
+  name:"ccode-0.75",rate:.75,coefficient:1,rate_source:"business",quote,
+}}}}});
+const receipt = (patch:Partial<SubChannelSpend>={}) => ({
+  isPending:false,isError:false,
+  data:{scope:"matched_requests",status:"complete",matched_attempts:123,from:1,to:2,
+    total_attempts:284, actual_cost_usd:7.840308, ...patch} as SubChannelSpend
+});
+
+it("reproduces ccode's 123 receipts including the paid disconnect, independent of manual pricing", () => {
+  expect(channel.billing_multiplier).toBe(1.0875);
+  expect(rateText(1.0875,3)).toBe("1.088");
+  const row = scopedChannelRate(channel,receipt({rate_coefficient:.5}));
+  expect(row.billing_multiplier).toBeCloseTo(1.056879049851296,12);
+  expect(row.billing_details).toContain("分组倍率 0.75");
+  expect(row.billing_details).toContain("5.6 / 4");
+  expect(row.billing_multiplier_source).toBe("business");
+  expect(row.stats.estimated_cost_usd).toBe(42);
+  const pending = scopedChannelRate(channel,receipt({status:"history_limited",actual_cost_usd:null,observed_cost_usd:7.840308}));
+  expect(pending.billing_status).toBe("provisional");
+  expect(pending.billing_multiplier).toBe(row.billing_multiplier);
+});
+
+it("never promotes partial costs, attempted usage, shared totals or missing prices to complete business rates", () => {
+  const p = scopedChannelRate(channel,receipt({status:"pending",matched_cost_usd:.1}));
+  expect(p.billing_status).toBe("lower_bound");
+  expect(sortChannels([p,channel],[{field:"multiplier",direction:"asc"}],{checks:new Map()})).toEqual([channel,p]);
+  for (const stats of [{requests:0},{usage_samples:124},{official_cost_usd:0},{official_cost_usd:undefined},{official_cost_usd:NaN}])
+    expect(scopedChannelRate({...channel,stats:{...channel.stats,...stats}},receipt()).billing_multiplier).toBeNull();
+  expect(scopedChannelRate(channel,receipt({actual_cost_usd:0})).billing_multiplier).toBe(0);
+  expect(scopedChannelRate(channel,receipt({scope:"sub2api_business_key"})).billing_multiplier_source).toBe("advertised");
+  expect(scopedChannelRate(channel,{isError:true,isPending:false,data:undefined}).billing_details).toContain("查询失败");
+  expect(scopedChannelRate(channel,receipt({status:"no_records",matched_attempts:0})).billing_multiplier).toBe(1.0875);
+  expect(quoteMaximum({...quote,units:{input:1,output:Infinity}})).toBeNull();
+});
+
+it("uses the highest component in management and applies known group and site factors once", () => {
+  const target = {billing:{rate:.75,source:"panel",checked_at:1,published_units:{[model]:units}}} as unknown as SubTarget;
+  const rate = billingRate(target,model);
+  expect(rate.rate).toBe(1.0875);
+  expect(matchesBillingRateFilter(rate,"1")).toBe(false);
+  expect(matchesBillingRateFilter(rate,"1.0875")).toBe(true);
+  expect(billingRate({...target,rate_coefficient:.5},model).rate).toBe(.54375);
+  expect(billingRate(target,"unrelated").rate).toBeNull();
+  const detected = {rate:.8,observed_at:Math.floor(Date.now()/1000),units:{input:1,output:1}};
+  expect(billingRate({...target,observed_rates:{[model]:detected}},model).rate).toBe(.8);
+  expect(billingRate({...target,observed_rates:{[model]:{...detected,observed_at:1}}},model).rate).toBe(1.0875);
+});
+
+it("keeps estimates, receipts, incomplete history and failures in one column with a readable breakdown", async () => {
+  const display = (row:Channel) => <Tooltip.Provider delayDuration={0}><table><tbody><tr>
+    <ChannelMetricCells row={row} columns={["multiplier"]} actualRange={{supported:false}} />
+  </tr></tbody></table></Tooltip.Provider>;
+  const view = render(display(scopedChannelRate(channel,receipt())));
+  const cell = screen.getByRole("cell");
+  expect(cell).toHaveTextContent("1.057账");
+  const user=userEvent.setup();
+  await user.hover(screen.getByText("1.057"));
+  expect(await screen.findByRole("tooltip")).toHaveTextContent("7.4183588");
+  await user.unhover(screen.getByText("1.057"));
+  view.rerender(display(scopedChannelRate(channel,receipt({status:"history_limited",observed_cost_usd:7.840308}))));
+  expect(cell).toHaveTextContent("1.057暂");
+  view.rerender(display(scopedChannelRate(channel,receipt({status:"pending",matched_cost_usd:7.840308}))));
+  expect(cell).toHaveTextContent("≥1.057账");
+  view.rerender(display(scopedChannelRate(channel,{isPending:false,isError:true,data:undefined})));
+  expect(cell).toHaveTextContent("1.0875公");
+  expect(screen.getAllByRole("cell")).toEqual([cell]);
+});

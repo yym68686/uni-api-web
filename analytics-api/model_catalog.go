@@ -25,6 +25,18 @@ var modelCatalog = func() []Price {
 	return prices
 }()
 
+// Immutable catalog reference. A manual sale price must never move the
+// denominator of a channel cost multiple.
+var officialPriceMap = func() map[string]Price {
+	out := make(map[string]Price, len(modelCatalog))
+	for _, p := range modelCatalog {
+		if p.Verified {
+			out[p.Model] = p
+		}
+	}
+	return out
+}()
+
 var subModels = func() []string {
 	models := make([]string, 0, len(modelCatalog))
 	for _, price := range modelCatalog {

@@ -18,7 +18,7 @@ const imports: SubImports = {
   model_billing: {
     fugue: {
       opaque: {
-        luna: { name: "codex5-3", rate: 3 },
+        luna: { name: "codex5-3", rate: 3, quote: {source:"observed",group_rate:3,coefficient:1,units:{input:1,output:1}} },
         astra: { name: "codex5-0.3", rate: 0.3 },
         unknown: { name: "codex5-未知倍率", rate: null },
       },
@@ -50,7 +50,6 @@ it("sorts model-specific multipliers without guessing missing metadata from prov
   const unknown = { ...row, provider: "unverified", billing_multiplier: null };
   const context = {
     checks: new Map(),
-    multipliers: { fugue: { opaque: 0.3, cheap: 1, unverified: 0.01 } },
   };
   expect(
     sortChannels(
@@ -81,7 +80,7 @@ it("shows an unbound copy's source label without changing route identity or inve
   expect(result.billing_multiplier_source).toBeUndefined();
 });
 
-it("uses provider-wide rates only with legacy data and strips only the generated suffix", () => {
+it("hides unnormalized provider-wide rates even with legacy data and strips only the generated suffix", () => {
   const provider = "sub2api-1234567890abcdef12345678--responses";
   const imported = { ...row, provider };
   const metadata = {
@@ -92,14 +91,14 @@ it("uses provider-wide rates only with legacy data and strips only the generated
   };
   const legacy = channelBilling(imported, metadata);
   expect(channelObservationName(legacy)).toBe("渠道-2026-");
-  expect(legacy.billing_multiplier).toBe(0.13);
-  expect(legacy.billing_multiplier_source).toBe("advertised");
+  expect(legacy.billing_multiplier).toBeNull();
+  expect(legacy.billing_multiplier_source).toBeUndefined();
   const current = channelBilling(imported, { ...metadata, model_billing: {} });
   expect(channelObservationName(current)).toBe("渠道-2026-");
   expect(current.billing_multiplier).toBeNull();
 });
 
-it("uses the backend's exact advertised fallback for display and sorting without changing actual spend", () => {
+it("keeps raw advertised rates out of numeric comparisons without changing labels or spend", () => {
   const unverified = {
     ...row,
     stats: { actual_cost_usd: 4, actual_cost_samples: 2 },
@@ -115,15 +114,15 @@ it("uses the backend's exact advertised fallback for display and sorting without
     },
   });
   expect(channelName(result)).toBe("codex5-0.13");
-  expect(result.billing_multiplier).toBe(0.13);
-  expect(result.billing_multiplier_source).toBe("advertised");
-  expect(channelBillingHint(result)).toContain("0.13（待核对）");
+  expect(result.billing_multiplier).toBeNull();
+  expect(result.billing_multiplier_source).toBeUndefined();
+  expect(result.billing_raw).toBe(0.13);
   expect(result.stats).toBe(unverified.stats);
   expect(result.stats.actual_cost_usd).toBe(4);
-  expect(channelBillingHint(channelBilling(row, imports))).toBeUndefined();
+  expect(channelBillingHint(result)).toBeUndefined();
   expect(sortChannels(
     [{ ...row, provider: "expensive", billing_multiplier: 1 }, result],
     [{ field: "multiplier", direction: "asc" }],
     { checks: new Map() },
-  ).map(value => value.provider)).toEqual(["opaque", "expensive"]);
+  ).map(value => value.provider)).toEqual(["expensive", "opaque"]);
 });

@@ -190,7 +190,7 @@ export interface SubTarget {
   platform: string;
   channel: string;
   rate: number;
-  billing?: { rate: number | null; source: string; checked_at: number } | null;
+  billing?: { rate: number | null; source: string; checked_at: number; published_units?: Record<string, import("./costRates").UnitRatios>; published_at?: number } | null;
   key_id: number;
   active: boolean;
   state: string;

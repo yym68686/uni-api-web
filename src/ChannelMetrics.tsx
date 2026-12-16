@@ -27,7 +27,7 @@ import { groupRejectionDetail, type GroupRejection } from "./fingerprintRejectio
 import { observationPreset, type ChannelMetricLayout, type ObservationColumn, type DetectionColumn } from "./observationColumns";
 import { channelBillingHint, channelBillingMarker } from "./channelBilling";
 
-const observationMultiplierFormat = new Intl.NumberFormat("en-US", { maximumFractionDigits: 8 });
+import { rateText } from "./costRates";
 type MetricColumnsProps = {
   layout?: ChannelMetricLayout;
   compact?: boolean;
@@ -204,7 +204,7 @@ export function ChannelMetricHeaders({
   function header(id: ObservationColumn) {
     switch (id) {
       case "remark": return <th scope="col" className="column-remark">备注</th>;
-      case "multiplier": return <th scope="col" className="observation-multiplier">倍率</th>;
+      case "multiplier": return <th scope="col" className="observation-multiplier"><Tip text="折算后的上游扣费 ÷ 最终请求的官方标价。账为实账，暂为暂计，≥ 为下限。缺少业务用量时依次显示检测、公布、历史分项中的最高倍率。">倍率</Tip></th>;
       case "status": return <th className="observation-status">路由状态</th>;
       case "inflight": return <th className="column-run observation-inflight">
         <Tip text="当前正在请求此渠道的全部 API key 的尝试数，不受历史时间窗口或 API key 用量筛选影响。">
@@ -286,12 +286,16 @@ export function ChannelMetricCells({
       case "remark": return remarkCell;
       case "multiplier": {
         const value = row.billing_multiplier;
+        const hint = channelBillingHint(row);
+        const marker = row.billing_status === "provisional" ? "暂" :
+          row.billing_multiplier_source && channelBillingMarker[row.billing_multiplier_source];
+        const content = value == null ? <span className="muted">—</span> :
+          <span className="observation-rate-value" title={row.billing_details ? undefined : hint}>
+            <span>{row.billing_status === "lower_bound" ? "≥" : ""}{rateText(value, row.billing_multiplier_source === "business" ? 3 : 4)}</span>
+            {marker && <small>{marker}</small>}
+          </span>;
         return <td className="observation-multiplier mono">
-          {value == null ? <span className="muted">—</span> :
-            <span className="observation-rate-value" title={channelBillingHint(row) ?? String(value)}>
-              <span>{value > 0 && value < 1e-8 ? value.toExponential(2) : observationMultiplierFormat.format(value)}</span>
-              {row.billing_multiplier_source && <small aria-hidden="true">{channelBillingMarker[row.billing_multiplier_source]}</small>}
-            </span>}
+          {row.billing_details ? <Tip text={<span className="rate-details">{hint}</span>}>{content}</Tip> : content}
         </td>;
       }
       case "status": return <td className="observation-status"><Status row={row} upstreamGroup={upstreamGroup} /></td>;

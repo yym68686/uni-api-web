@@ -2,13 +2,13 @@ import type { SubTarget } from "./Sub2apiChecks";
 import type { ManagedChannel } from "./channelManagement";
 import { boundGroups } from "./sub2apiImports";
 
+import { quoteMaximum, validRate, type RateQuote, type UnitRatios } from "./costRates";
+
 export interface ObservedRate {
+  units?: UnitRatios;
   rate: number;
   observed_at: number;
 }
-
-const validRate = (value: unknown): value is number =>
-  typeof value === "number" && Number.isFinite(value) && value >= 0;
 
 export const siteRateCoefficient = (value?: number) =>
   typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 1;
@@ -43,7 +43,7 @@ export function billingRate(
   configured?: ManagedChannel,
 ) {
   const groups = new Set(
-    (configured?.members || (configured ? [configured] : []))
+    (configured?.members?.length ? configured.members : configured ? [configured] : [])
       .flatMap((member) => boundGroups(member))
       .map((group) => `${group.account_id}:${group.group_id}`),
   );
@@ -58,36 +58,41 @@ export function billingRate(
         ),
       )
     : undefined;
-  const observations = mixed
-    ? []
-    : Object.entries(target?.observed_rates || {})
-        .filter(
-          ([name, value]) =>
-            validRate(value.rate) &&
-            (upstream
-              ? name === upstream
-              : !allowedModels || allowedModels.has(name)),
-        )
-        .map(([, value]) => value);
-  const rates = observations.map((value) => value.rate);
-  const rate = rates.length ? Math.max(...rates) : advertised;
-  const minimum = rates.length ? Math.min(...rates) : rate;
   const coefficient = siteRateCoefficient(target?.rate_coefficient);
+  const observed = target?.observed_rates;
+  const published = target?.billing?.published_units;
+  const names = upstream ? [upstream] : allowedModels || new Set([...Object.keys(observed || {}), ...Object.keys(published || {})]);
+  const now = Date.now() / 1000;
+  let mismatch = false;
+  let best: { quote: RateQuote; rate: number; model: string } | undefined;
+  let minimum: number | null = null;
+  if (!mixed) for (const name of names) {
+    const sample = observed?.[name];
+    if (advertised != null && validRate(sample?.rate) &&
+        Math.abs(sample.rate - advertised) > Math.max(1e-9, Math.abs(advertised) * 1e-9))
+      mismatch = true;
+    const recent = sample && now - sample.observed_at <= 86400;
+    const measured: RateQuote | undefined =
+      sample?.units && sample.observed_at > 0 && sample.observed_at <= now
+        ? { units: sample.units, source: recent ? "observed" : "historical", at: sample.observed_at, group_rate: sample.rate, coefficient }
+        : undefined;
+    const units = published?.[name];
+    const listed: RateQuote | undefined = units && advertised != null
+      ? { units, source: "advertised", at: target?.billing?.published_at, group_rate: advertised, coefficient }
+      : undefined;
+    const quote = (recent && quoteMaximum(measured) != null) || quoteMaximum(listed) == null ? measured : listed;
+    const rate = quoteMaximum(quote);
+    if (rate == null || !quote) continue;
+    if (!best || rate > best.rate) best = { quote, rate, model: name };
+    if (minimum == null || rate < minimum) minimum = rate;
+  }
   return {
-    rate: rate == null ? null : adjustedSiteRate(rate, coefficient)!,
-    minimum: minimum == null ? null : adjustedSiteRate(minimum, coefficient)!,
+    rate: best?.rate ?? null,
+    minimum, quote: best?.quote, model: best?.model,
     advertised: advertised == null ? null : adjustedSiteRate(advertised, coefficient)!,
     coefficient,
-    observed: rates.length > 0,
-    mismatch:
-      advertised != null &&
-      rates.some(
-        (value) =>
-          Math.abs(value - advertised) >
-          Math.max(1e-9, Math.abs(advertised) * 1e-9),
-      ),
-    observedAt: observations.length
-      ? Math.min(...observations.map((value) => value.observed_at))
-      : null,
+    observed: !!best && best.quote.source !== "advertised",
+    observedAt: best?.quote.at ?? null,
+    mismatch,
   };
 }

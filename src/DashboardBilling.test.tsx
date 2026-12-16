@@ -182,7 +182,7 @@ it("shows and refreshes channel statistics independently of slow or failed billi
     if (u.pathname.endsWith("/sub2api/channels")) return Response.json({
       data: [], labels: {primary: {"test-channel": "渠道-2026-0.04"}},
       model_billing: {primary: {"test-channel": {
-        "gpt-6-luna": {name: "渠道-2026-0.04", rate: 0.04, rate_source: "advertised"},
+        "gpt-6-luna": {name: "渠道-2026-0.04", rate: 0.04, rate_source: "advertised", quote: {source:"advertised", group_rate:0.04, coefficient:1, units:{input:1,output:1.5}}},
         "gpt-6-astra": {name: "渠道-2026-未知倍率", rate: null},
       }}},
       unavailable_sources: [],
@@ -216,7 +216,7 @@ it("shows and refreshes channel statistics independently of slow or failed billi
   const table = await screen.findByRole("table");
   const rateColumn = within(table).getByRole("columnheader", { name: "倍率" }) as HTMLTableCellElement;
   const channelRow = (await within(table).findByRole("button", { name: "查看 渠道-2026 gpt-6-luna 详情" })).closest("tr")!;
-  expect(within(channelRow).getAllByRole("cell")[rateColumn.cellIndex]).toHaveTextContent(/^0\.04公$/);
+  expect(within(channelRow).getAllByRole("cell")[rateColumn.cellIndex]).toHaveTextContent(/^0\.06公$/);
   expect(within(channelRow).queryByText("渠道-2026-0.04")).not.toBeInTheDocument();
   expect(within(channelRow).queryByText("Fugue")).not.toBeInTheDocument();
   expect(within(table).getByText("90.0%")).toBeVisible();

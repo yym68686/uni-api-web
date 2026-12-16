@@ -6,7 +6,11 @@ import "math"
 func previousManagementBillingRate(row managementQueryRow, model string) managementRate {
 	groups := map[string]bool{}
 	if row.Configured != nil {
-		for _, member := range row.Configured.Members {
+		members := row.Configured.Members
+		if len(members) == 0 {
+			members = []managementChannel{row.Configured.managementChannel}
+		}
+		for _, member := range members {
 			for _, binding := range managementBoundGroups(member) {
 				if binding.AccountID != "" && binding.GroupID > 0 {
 					groups[qualityGroupID(binding.AccountID, binding.GroupID)] = true
@@ -24,23 +28,49 @@ func previousManagementBillingRate(row managementQueryRow, model string) managem
 	upstream := model
 	allowed := map[string]bool{}
 	if row.Configured != nil {
-		upstream = managementUpstream(row.Configured.managementChannel, model)
+		if model != "" {
+			upstream = managementUpstream(row.Configured.managementChannel, model)
+		}
 		for _, name := range row.Configured.Models {
 			allowed[managementUpstream(row.Configured.managementChannel, name)] = true
 		}
 	}
-	out := managementRate{Rate: advertised}
-	observed := false
-	for name, rate := range row.Target.ObservedRates {
-		if subValidCost(&rate.Rate) == nil || upstream != "" && name != upstream || upstream == "" && row.Configured != nil && !allowed[name] {
+	var out managementRate
+	all := map[string]bool{}
+	for name := range row.Target.ObservedRates {
+		all[name] = true
+	}
+	if row.Target.Billing != nil {
+		for name := range row.Target.Billing.Published {
+			all[name] = true
+		}
+	}
+	for name := range all {
+		if upstream != "" && name != upstream || upstream == "" && row.Configured != nil && !allowed[name] {
 			continue
 		}
-		value := rate.Rate
-		if !observed || value > *out.Rate {
-			out.Rate = &value
+		sample, ok := row.Target.ObservedRates[name]
+		if ok && subValidCost(&sample.Rate) != nil && advertised != nil && math.Abs(sample.Rate-*advertised) > math.Max(1e-9, math.Abs(*advertised)*1e-9) {
+			out.Mismatch = true
 		}
-		observed = true
-		out.Mismatch = out.Mismatch || advertised != nil && math.Abs(value-*advertised) > math.Max(1e-9, math.Abs(*advertised)*1e-9)
+		var value *float64
+		if advertised != nil {
+			p := row.Target.Billing.Published[name]
+			if p.valid() {
+				n := p.highest() * *advertised
+				value = &n
+			}
+		}
+		if sample.ObservedAt > 0 && sample.ObservedAt <= 100000 && subValidCost(&sample.Rate) != nil && sample.Units.valid() && (value == nil || 100000-sample.ObservedAt <= 86400) {
+			n := sample.Units.highest() * sample.Rate
+			value = &n
+		}
+		if value != nil {
+			n := rateNumber(*value * siteRateCoefficient(row.Target.RateCoefficient))
+			if out.Rate == nil || n > *out.Rate {
+				out.Rate = &n
+			}
+		}
 	}
 	return out
 }

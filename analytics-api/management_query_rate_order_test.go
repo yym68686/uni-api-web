@@ -7,11 +7,12 @@ import (
 	"reflect"
 	"sort"
 	"testing"
+	"time"
 )
 
 func previousSortManagementRowsByRate(rows []managementQueryRow, model, direction string) {
 	sort.SliceStable(rows, func(i, j int) bool {
-		a, b := managementBillingRate(rows[i], model).Rate, managementBillingRate(rows[j], model).Rate
+		a, b := managementCostRate(rows[i], model, time.Now().Unix()).Rate, managementCostRate(rows[j], model, time.Now().Unix()).Rate
 		if a == nil {
 			return false
 		}
@@ -36,7 +37,7 @@ func TestManagementRateSortPreservesFullRowsStableTiesAndDuplicateIDs(t *testing
 			}
 			for _, model := range []string{"gpt-6-astra", "upstream", "alias", "", "模型", "off-page"} {
 				if rng.Intn(4) != 0 {
-					row.Target.ObservedRates[model] = subObservedRate{Rate: float64(rng.Intn(7) - 1)}
+					row.Target.ObservedRates[model] = subObservedRate{Rate: float64(rng.Intn(7) - 1), ObservedAt: 1, Units: subUnitPrices{Input: 1.3, Output: 1}}
 				}
 			}
 			if i%3 == 0 {
@@ -72,7 +73,7 @@ func TestManagementRateSortPreservesFullRowsStableTiesAndDuplicateIDs(t *testing
 func TestManagementRateSortKeepsUnknownInvalidAndZeroRates(t *testing.T) {
 	rows := []managementQueryRow{}
 	for i, value := range []float64{0, math.Copysign(0, -1), -1, math.NaN(), math.Inf(1), math.Inf(-1), 2, 2} {
-		rows = append(rows, managementQueryRow{ID: fmt.Sprint(i), Target: subTarget{Billing: &subBilling{Rate: usageFloat(value)}}})
+		rows = append(rows, managementQueryRow{ID: fmt.Sprint(i), Target: subTarget{Billing: &subBilling{Rate: usageFloat(value), Published: map[string]subUnitPrices{"m": {Input: 1, Output: 1}}}}})
 	}
 	rows = append(rows, managementQueryRow{ID: "no-rate"}, managementQueryRow{ID: "other-no-rate"})
 	for _, direction := range []string{"asc", "desc"} {

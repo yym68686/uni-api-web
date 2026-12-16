@@ -82,7 +82,7 @@ func TestManagementNormalizeObservedRatesCopiesWithoutAliasing(t *testing.T) {
 	}
 	// New fields need an explicit preservation decision before bypassing JSON.
 	v := reflect.TypeOf(subObservedRate{})
-	if v.NumField() != 2 || v.Field(0).Name != "Rate" || v.Field(0).Type.Kind() != reflect.Float64 || v.Field(1).Name != "ObservedAt" || v.Field(1).Type.Kind() != reflect.Int64 {
+	if v.NumField() != 3 || v.Field(0).Type != reflect.TypeOf(subUnitPrices{}) || v.Field(1).Name != "Rate" || v.Field(1).Type.Kind() != reflect.Float64 || v.Field(2).Name != "ObservedAt" || v.Field(2).Type.Kind() != reflect.Int64 {
 		t.Fatal("observed rate copy contract needs updating")
 	}
 }

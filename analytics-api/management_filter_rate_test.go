@@ -19,7 +19,7 @@ func TestManagementRateReusePreservesAllFacetsRowsAndStableOrder(t *testing.T) {
 			}
 			for _, name := range []string{"alias", "upstream", "model-1", "模型", "", "off-page"} {
 				if rng.Intn(4) != 0 {
-					row.Target.ObservedRates[name] = subObservedRate{Rate: float64(rng.Intn(9)-1) / 10}
+					row.Target.ObservedRates[name] = subObservedRate{Rate: float64(rng.Intn(9)-1) / 10, ObservedAt: 1, Units: subUnitPrices{Input: 1, Output: 1.45}}
 				}
 			}
 			if i%3 == 0 {

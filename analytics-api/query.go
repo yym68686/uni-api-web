@@ -386,7 +386,9 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 	}
 	type channelSummary struct {
 		Summary
-		attemptUsage usageSummary
+		attemptUsage    usageSummary
+		officialUSD     float64
+		officialSamples int64
 	}
 	channels := map[string]*channelSummary{}
 	identities := map[string][4]string{}
@@ -423,7 +425,9 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 		s.DispatchBins = histogramValues(dispatchValue)
 		s.CreatedBins = histogramValues(createdValue)
 		s.TextBins = histogramValues(textValue)
-		if _, p := lookupUsagePrice(priceMap, model, upstream); p.Verified && s.UsageSamples > 0 {
+		// Keep sale/profit estimates on the operator's price list. The cost
+		// multiple always compares the same tokens with the verified catalog.
+		amountAt := func(p Price) float64 {
 			ordinary := max(0, s.Input-s.CacheRead-s.CacheWrite)
 			write5 := max(0, s.CacheWrite-s.CacheWrite1h)
 			writeCost := 0.0
@@ -432,15 +436,19 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 			}
 			// Disabled writes contribute no cost and are not charged again as
 			// ordinary input. Token counts and cache-read charges are unchanged.
-			s.KnownEstimatedUSD = (float64(ordinary)*p.Input + float64(s.Output)*p.Output + float64(s.CacheRead)*p.CacheRead + writeCost) / 1e6
+			amount := (float64(ordinary)*p.Input + float64(s.Output)*p.Output + float64(s.CacheRead)*p.CacheRead + writeCost) / 1e6
 			if tier := p.promptPriceTier(); tier != nil {
 				// Add only the premium: all base costs are already counted.
 				longWriteCost := 0.0
 				if p.chargesCacheWrite() {
 					longWriteCost = float64(max(0, longCacheWrite-longCacheWrite1h))*p.CacheWrite + float64(longCacheWrite1h)*p.CacheWrite1h
 				}
-				s.KnownEstimatedUSD += (float64(longInput)*p.Input*(tier.InputMultiplier-1) + float64(longOutput)*p.Output*(tier.OutputMultiplier-1) + (float64(longCacheRead)*p.CacheRead+longWriteCost)*(tier.CacheMultiplier-1)) / 1e6
+				amount += (float64(longInput)*p.Input*(tier.InputMultiplier-1) + float64(longOutput)*p.Output*(tier.OutputMultiplier-1) + (float64(longCacheRead)*p.CacheRead+longWriteCost)*(tier.CacheMultiplier-1)) / 1e6
 			}
+			return amount
+		}
+		if _, p := lookupUsagePrice(priceMap, model, upstream); p.Verified && s.UsageSamples > 0 {
+			s.KnownEstimatedUSD = amountAt(p)
 			s.PricedSamples = s.UsageSamples
 		}
 		if kind == "request" {
@@ -454,6 +462,10 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 				s.Failed = n
 			}
 			// Attribute client usage to the winning channel, just as for model and grand totals.
+			if _, p := lookupUsagePrice(officialPriceMap, model, upstream); p.Verified && s.UsageSamples > 0 {
+				channel.officialUSD += amountAt(p)
+				channel.officialSamples += s.UsageSamples
+			}
 			channel.Requests += n
 			channel.usageSummary.merge(s.usageSummary)
 			total.merge(s)
@@ -523,6 +535,9 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 		}
 		stats := channel.JSON()
 		pricingModel, price := lookupUsagePrice(priceMap, id[2], id[3])
+		if channel.Requests > 0 && channel.officialSamples > 0 && channel.officialSamples == channel.UsageSamples && channel.UsageSamples <= channel.Requests {
+			stats["official_cost_usd"] = channel.officialUSD
+		}
 		stats["pricing_model"] = pricingModel
 		stats["sale_percent"] = price.salePercent()
 		out.Data = append(out.Data, AnalyticChannel{SourceID: id[0], Provider: id[1], Model: id[2], UpstreamModel: id[3], Endpoint: endpoint, Stream: channelStream, Stats: stats})

@@ -12,8 +12,9 @@ import (
 )
 
 type subObservedRate struct {
-	Rate       float64 `json:"rate"`
-	ObservedAt int64   `json:"observed_at"`
+	Units      subUnitPrices `json:"units,omitzero"`
+	Rate       float64       `json:"rate"`
+	ObservedAt int64         `json:"observed_at"`
 }
 
 // Read current receipt-derived metadata independently from model payloads.
@@ -148,16 +149,19 @@ func readSubObservedRatesQuery(ctx context.Context, db controlQueryDB, owner, ac
 		if out[key] == nil {
 			out[key] = map[string]subObservedRate{}
 		}
+		rate.Units = detectedUnits(model, usage)
 		out[key][model] = *rate
 	}
 	return out, rows.Err()
 }
 
 type subChannelModelRate struct {
-	Name       string   `json:"name"`
-	Rate       *float64 `json:"rate"`
-	RateSource string   `json:"rate_source,omitempty"`
-	ObservedAt int64    `json:"observed_at,omitempty"`
+	Quote       *subRateQuote `json:"quote,omitempty"`
+	Coefficient float64       `json:"coefficient,omitempty"`
+	Name        string        `json:"name"`
+	Rate        *float64      `json:"rate"`
+	RateSource  string        `json:"rate_source,omitempty"`
+	ObservedAt  int64         `json:"observed_at,omitempty"`
 }
 
 func subChannelModelRates(channels []subInstalledChannel, refs []subChannelRef, business map[subBusinessRateKey]map[string]subObservedRate, now time.Time) map[string]map[string]map[string]subChannelModelRate {
@@ -242,6 +246,16 @@ func subChannelModelRates(channels []subInstalledChannel, refs []subChannelRef, 
 				case detected && detection.ObservedAt <= now.Unix():
 					candidate = subChannelModelRate{Rate: &detection.Rate, RateSource: "historical", ObservedAt: detection.ObservedAt}
 				}
+				if len(providerGroups[channel.SourceID+"\n"+channel.Provider]) == 1 {
+					candidate.Coefficient = siteRateCoefficient(group.RateCoefficient)
+					// Detection rates on refs already include the site coefficient.
+					rawDetection := detection
+					rawDetection.Rate = rateNumber(detection.Rate / candidate.Coefficient)
+					candidate.Quote = fallbackQuote(rawDetection, group.Published[model], group.RawRate, candidate.Coefficient, now.Unix())
+					if candidate.Quote != nil && candidate.Quote.Source == "advertised" {
+						candidate.Quote.At = group.PublishedAt
+					}
+				}
 				if index == 0 {
 					value = candidate
 				} else {
@@ -268,6 +282,12 @@ func subChannelModelRates(channels []subInstalledChannel, refs []subChannelRef, 
 func mergeSubChannelRates(a, b subChannelModelRate) subChannelModelRate {
 	if a.Rate == nil || b.Rate == nil || math.Abs(*a.Rate-*b.Rate) > 1e-9 {
 		return subChannelModelRate{}
+	}
+	if a.Coefficient != b.Coefficient {
+		a.Coefficient = 0
+	}
+	if a.Quote == nil || b.Quote == nil || *a.Quote != *b.Quote {
+		a.Quote = nil
 	}
 	if a.RateSource != b.RateSource {
 		a.RateSource = "mixed"

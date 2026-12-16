@@ -17,6 +17,9 @@ import (
 )
 
 type subChannelRef struct {
+	RawRate         *float64
+	Published       map[string]subUnitPrices
+	PublishedAt     int64
 	RateCoefficient float64
 	AccountName     string
 	ObservedRates   map[string]subObservedRate
@@ -120,6 +123,8 @@ func (s *controlStore) subChannelRefsForAccountFrom(ctx context.Context, db cont
 		if json.Unmarshal(billing, &b) == nil && b.Rate != nil && *b.Rate >= 0 && !math.IsNaN(*b.Rate) && !math.IsInf(*b.Rate, 0) {
 			rate := adjustedSiteAmount(*b.Rate, ref.RateCoefficient)
 			ref.Rate = &rate
+			b.normalizePublished()
+			ref.Published, ref.PublishedAt, ref.RawRate = b.Published, b.PublishedAt, b.Rate
 		}
 		refs = append(refs, ref)
 	}

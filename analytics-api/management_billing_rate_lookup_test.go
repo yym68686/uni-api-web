@@ -20,11 +20,11 @@ func TestManagementBillingRateLookupPreservesAliasesFallbackAndBindingScope(t *t
 	for fixture := 0; fixture < 1500; fixture++ {
 		row := managementQueryRow{Target: subTarget{ObservedRates: map[string]subObservedRate{}}}
 		if fixture%7 != 0 {
-			row.Target.Billing = &subBilling{Rate: usageFloat(float64(rng.Intn(9)-2) / 10)}
+			row.Target.Billing = &subBilling{Rate: usageFloat(float64(rng.Intn(9)-2) / 10), Published: map[string]subUnitPrices{"upstream": {Input: 1, Output: 1.2}, "模型": {Input: 1.2, Output: 1}}}
 		}
 		for _, name := range models {
 			if rng.Intn(3) != 0 {
-				row.Target.ObservedRates[name] = subObservedRate{Rate: float64(rng.Intn(9)-2) / 10}
+				row.Target.ObservedRates[name] = subObservedRate{Rate: float64(rng.Intn(9)-2) / 10, ObservedAt: 1 + int64(fixture%2)*99999, Units: subUnitPrices{Input: 1, Output: 1.25}}
 			}
 		}
 		if fixture%3 != 0 {
@@ -47,9 +47,6 @@ func TestManagementBillingRateLookupPreservesAliasesFallbackAndBindingScope(t *t
 			if !sameManagementRate(got, want) || mustJSON(row) != before {
 				t.Fatalf("fixture %d model %q changed rate, mismatch or input", fixture, model)
 			}
-			if row.Target.Billing != nil && got.Rate != nil && want.Rate == row.Target.Billing.Rate && got.Rate != want.Rate {
-				t.Fatal("advertised fallback lost its existing pointer")
-			}
 		}
 	}
 }
@@ -57,7 +54,7 @@ func TestManagementBillingRateLookupPreservesAliasesFallbackAndBindingScope(t *t
 func TestManagementBillingRateLookupKeepsInvalidZeroAndMismatchTolerance(t *testing.T) {
 	for _, advertised := range []*float64{nil, usageFloat(0), usageFloat(1), usageFloat(-1), usageFloat(math.NaN()), usageFloat(math.Inf(1))} {
 		for _, value := range []float64{0, math.Copysign(0, -1), -1, math.NaN(), math.Inf(1), math.Inf(-1), 0.5, 1 + 5e-10, 1 + 2e-9} {
-			row := managementQueryRow{Configured: &managementQueryChannel{managementChannel: managementChannel{subInstalledChannel: subInstalledChannel{Models: []string{"other"}, ModelMappings: map[string]string{"alias": "upstream"}}}}, Target: subTarget{Billing: &subBilling{Rate: advertised}, ObservedRates: map[string]subObservedRate{"upstream": {Rate: value}, "other": {Rate: 99}}}}
+			row := managementQueryRow{Configured: &managementQueryChannel{managementChannel: managementChannel{subInstalledChannel: subInstalledChannel{Models: []string{"other"}, ModelMappings: map[string]string{"alias": "upstream"}}}}, Target: subTarget{Billing: &subBilling{Rate: advertised, Published: map[string]subUnitPrices{"upstream": {Input: 1, Output: 1}}}, ObservedRates: map[string]subObservedRate{"upstream": {Rate: value, ObservedAt: 99999, Units: subUnitPrices{Input: 1, Output: 1}}, "other": {Rate: 99}}}}
 			for _, model := range []string{"alias", "upstream", "missing"} {
 				if got, want := managementBillingRate(row, model), previousManagementBillingRate(row, model); !sameManagementRate(got, want) {
 					t.Fatalf("changed invalid/zero/tolerance behavior for %q", model)
@@ -75,7 +72,7 @@ func BenchmarkManagementBillingRateLookup(b *testing.B) {
 		for i := 0; i < size; i++ {
 			name := fmt.Sprintf("model-%03d", i)
 			row.Configured.Models = append(row.Configured.Models, name)
-			row.Target.ObservedRates[name] = subObservedRate{Rate: float64(i%17) / 10}
+			row.Target.ObservedRates[name] = subObservedRate{Rate: float64(i%17) / 10, ObservedAt: 99999, Units: subUnitPrices{Input: 1, Output: 1.25}}
 		}
 		for _, model := range []string{"", "model-017", "missing"} {
 			for _, run := range []struct {
@@ -91,4 +88,8 @@ func BenchmarkManagementBillingRateLookup(b *testing.B) {
 			}
 		}
 	}
+}
+
+func managementBillingRate(row managementQueryRow, model string) managementRate {
+	return managementCostRate(row, model, 100000)
 }

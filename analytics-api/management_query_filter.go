@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	"golang.org/x/text/cases"
@@ -71,16 +72,14 @@ func managementBoundGroups(channel managementChannel) []subBoundKey {
 	return channel.BoundKeys
 }
 
-func managementBillingRate(row managementQueryRow, model string) (result managementRate) {
-	defer func() {
-		if result.Rate != nil && siteRateCoefficient(row.Target.RateCoefficient) != 1 {
-			value := adjustedSiteAmount(*result.Rate, row.Target.RateCoefficient)
-			result.Rate = &value
-		}
-	}()
+func mixedRateBindings(row managementQueryRow) bool {
 	groups := map[string]bool{}
 	if row.Configured != nil {
-		for _, member := range row.Configured.Members {
+		members := row.Configured.Members
+		if len(members) == 0 {
+			members = []managementChannel{row.Configured.managementChannel}
+		}
+		for _, member := range members {
 			for _, binding := range managementBoundGroups(member) {
 				if binding.AccountID != "" && binding.GroupID > 0 {
 					groups[qualityGroupID(binding.AccountID, binding.GroupID)] = true
@@ -88,48 +87,56 @@ func managementBillingRate(row managementQueryRow, model string) (result managem
 			}
 		}
 	}
-	if len(groups) > 1 {
+	return len(groups) > 1
+}
+
+// Preserve the raw advertised-vs-receipt discrepancy filter. Numeric
+// thresholds and ordering use only comparable official-price multiples.
+func managementCostRate(row managementQueryRow, model string, now int64) managementRate {
+	if mixedRateBindings(row) {
 		return managementRate{}
 	}
-	var advertised *float64
+	var res managementRate
+	var group *float64
+	var published map[string]subUnitPrices
 	if row.Target.Billing != nil {
-		advertised = subValidCost(row.Target.Billing.Rate)
+		group, published = row.Target.Billing.Rate, row.Target.Billing.Published
 	}
-	upstream := model
+	consider := func(name string) {
+		sample, matched := row.Target.ObservedRates[name]
+		if matched && subValidCost(group) != nil && subValidCost(&sample.Rate) != nil && math.Abs(sample.Rate-*group) > math.Max(1e-9, math.Abs(*group)*1e-9) {
+			res.Mismatch = true
+		}
+		q := fallbackQuote(sample, published[name], group, row.Target.RateCoefficient, now)
+		if q == nil {
+			return
+		}
+		n := q.highest()
+		if res.Rate == nil || n > *res.Rate {
+			res.Rate = &n
+		}
+	}
 	if row.Configured != nil {
-		upstream = managementUpstream(row.Configured.managementChannel, model)
-	}
-	out := managementRate{Rate: advertised}
-	if upstream != "" {
-		// An explicit upstream admits exactly one map key. Do not build the
-		// all-model allowlist or scan unrelated billing evidence. A valid
-		// observation still replaces the advertised rate even when lower.
-		if rate, exists := row.Target.ObservedRates[upstream]; exists && subValidCost(&rate.Rate) != nil {
-			value := rate.Rate
-			out.Rate = &value
-			out.Mismatch = advertised != nil && math.Abs(value-*advertised) > math.Max(1e-9, math.Abs(*advertised)*1e-9)
+		if model != "" {
+			consider(managementUpstream(row.Configured.managementChannel, model))
+		} else {
+			for _, name := range row.Configured.Models {
+				consider(managementUpstream(row.Configured.managementChannel, name))
+			}
 		}
-		return out
-	}
-	allowed := map[string]bool{}
-	if row.Configured != nil {
-		for _, name := range row.Configured.Models {
-			allowed[managementUpstream(row.Configured.managementChannel, name)] = true
+	} else if model != "" {
+		consider(model)
+	} else {
+		for name := range row.Target.ObservedRates {
+			consider(name)
+		}
+		for name := range published {
+			if _, ok := row.Target.ObservedRates[name]; !ok {
+				consider(name)
+			}
 		}
 	}
-	observed := false
-	for name, rate := range row.Target.ObservedRates {
-		if subValidCost(&rate.Rate) == nil || row.Configured != nil && !allowed[name] {
-			continue
-		}
-		value := rate.Rate
-		if !observed || value > *out.Rate {
-			out.Rate = &value
-		}
-		observed = true
-		out.Mismatch = out.Mismatch || advertised != nil && math.Abs(value-*advertised) > math.Max(1e-9, math.Abs(*advertised)*1e-9)
-	}
-	return out
+	return res
 }
 
 func managementModelMatch(check managementQueryCheck) string {
@@ -431,9 +438,10 @@ func filterManagementQueryRows(rows []managementQueryRow, f managementQueryFilte
 		limit, err := strconv.ParseFloat(f.MaxRate, 64)
 		return err == nil && billing.Rate != nil && *billing.Rate <= limit
 	}
+	now := time.Now().Unix()
 	var sortRates []*float64
 	for _, row := range candidates {
-		billing := managementBillingRate(row, f.Model)
+		billing := managementCostRate(row, f.Model, now)
 		matchesRate := withinRate(billing)
 		if (f.Platform == "" || row.Target.Platform == f.Platform) && billing.Rate != nil {
 			rates[*billing.Rate] = true

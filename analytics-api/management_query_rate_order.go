@@ -1,6 +1,9 @@
 package main
 
-import "sort"
+import (
+	"sort"
+	"time"
+)
 
 // Each row's complete billing evidence is immutable during this synchronous
 // sort. Compute its rate once, not for every comparator invocation. Keep rates
@@ -10,8 +13,9 @@ func sortManagementRowsByRate(rows []managementQueryRow, model, direction string
 		return
 	}
 	rates := make([]*float64, len(rows))
+	now := time.Now().Unix()
 	for i, row := range rows {
-		rates[i] = managementBillingRate(row, model).Rate
+		rates[i] = managementCostRate(row, model, now).Rate
 	}
 	sortManagementRowsByKnownRates(rows, rates, direction)
 }

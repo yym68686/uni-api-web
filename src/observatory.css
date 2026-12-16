@@ -422,7 +422,7 @@
 .channel-remark-dialog .channel-remark-review > p {white-space:pre-wrap}
 .workspace .observation-table .observation-multiplier {width:112px}
 .workspace .observation-table .observation-multiplier > span {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.workspace .observation-table .observation-multiplier > .observation-rate-value {display:flex;align-items:baseline;justify-content:flex-end;gap:.25em}
+.workspace .observation-table .observation-multiplier .observation-rate-value {display:flex;align-items:baseline;justify-content:flex-end;gap:.25em}
 .observation-rate-value > span {min-width:0;overflow:hidden;text-overflow:ellipsis}
 .observation-rate-value > small {color:var(--muted);flex:none;font-size:.8em}
 .workspace .observation-table[data-columns="run"][data-compact] {min-width:max(100%,440px)}
@@ -541,3 +541,9 @@
   .workbench-tools :is(.button,.select-field),.workspace .observation-table .channel-link {min-height:44px}
   .observatory-context .menu-toggle,.account-menu summary {min-width:44px;justify-content:center}
 }
+
+.rate-details {display:block;white-space:pre-line;overflow-wrap:anywhere;max-width:min(390px,calc(100vw - 54px));line-height:1.65;font-variant-numeric:tabular-nums}
+.tooltip .rate-details {max-height:min(68vh,480px);overflow:auto}
+.normalized-cost small {color:var(--muted);font-size:.8em}
+.workspace .sub-table .normalized-cost {max-width:100%;gap:3px}
+.normalized-cost > span {overflow:hidden;text-overflow:ellipsis;min-width:0}

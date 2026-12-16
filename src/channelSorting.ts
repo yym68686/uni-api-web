@@ -63,7 +63,6 @@ export function activeChannelSortRules(
 export interface ChannelSortContext {
   checks: Map<string, ChannelCheck>;
   astraChecks?: Partial<Record<AstraQualityModel, Map<string, ChannelCheck>>>;
-  multipliers?: Record<string, Record<string, number | null>>;
 }
 
 function sortValue(
@@ -93,7 +92,7 @@ function sortValue(
         ? check.history.passed / check.history.successful
         : null;
     case "multiplier":
-      return row.billing_multiplier !== undefined ? row.billing_multiplier : context.multipliers?.[row.source_id || ""]?.[row.provider] ?? null;
+      return row.billing_status === "lower_bound" ? null : row.billing_multiplier ?? null;
     case "latency":
       return channelLatency(row.stats)?.p50_ms ?? null;
     case "wait":

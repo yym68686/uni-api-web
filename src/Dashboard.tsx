@@ -98,7 +98,7 @@ import type { GroupRejection } from "./fingerprintRejections";
 import type { ChannelTimeseriesProps } from "./channelTimeseries";
 import type { ChannelCheck } from "./ChannelChecks";
 import { channelName } from "./format";
-import { channelBilling, channelObservationName } from "./channelBilling";
+import { channelBilling, channelObservationName, scopedChannelRate } from "./channelBilling";
 import { useConsoleSources } from "./consoleSources";
 import {
   defaultFilters,
@@ -842,6 +842,7 @@ export default function Dashboard({
   useEffect(() => setSortPreview(null), [channelScope, view]);
   useEffect(() => setFilterTab("conditions"), [view]);
   const sortRules = channelSort.rules;
+  const [sortNeedsRates, setSortNeedsRates] = useState(false);
   useEffect(() => {
     saveView(baseConnection.base, view);
   }, [baseConnection.base, view]);
@@ -876,7 +877,7 @@ export default function Dashboard({
   const visibleColumns = customColumns ? customColumns.filter(id => columnChoices.some(choice => choice.id === id)) : observationPreset(columnView, compactObservation, !!baseConnection.account);
   const observationLayout = customColumns ? "custom" : columnView;
   const showBalanceColumn = visibleColumns.includes("balance");
-  const showSpendColumn = visibleColumns.includes("actual") || visibleColumns.includes("profit");
+  const showSpendColumn = sortNeedsRates || visibleColumns.includes("actual") || visibleColumns.includes("profit") || visibleColumns.includes("multiplier") || sortRules.some(rule => rule.field === "multiplier");
   const qualityColumns = visibleColumns.includes("quality") || visibleColumns.includes("fingerprint");
   const { observeHeading, level: toolsLevel } = useWorkbenchTools();
   const inlineModel = !groupFilterEnabled && !routeView && toolsLevel >= 1;
@@ -1300,6 +1301,7 @@ export default function Dashboard({
   }, [view, metrics.data, imported.data, sourceRemoved, keyRemoved, sourceQuery.data]);
   const billing = useScopedChannelSpendResult({ rows: view === "overview" ? overviewRows : filtered, session: connection.session, sourceId: selectedConnectionSource, keyId, model, endpoint: effectiveEndpoint, stream: effectiveStream, from: metrics.data?.from, to: metrics.data?.to, snapshot: metrics.data, snapshotError: metrics.isError, snapshotUpdatedAt: metrics.dataUpdatedAt, refresh, auto, paused: metrics.isFetching, overview: view === "overview", enabled: (view === "overview" || view === "balances" && balanceView === "channels" && balanceDetails || channelView && showSpendColumn) && !!baseConnection.account });
   const channelSpend = billing.byRow;
+  const withScopedRate = (row: Channel) => scopedChannelRate(row, baseConnection.account ? channelSpend.get(rowId(row)) : undefined);
   const balanceFinance = useMemo(() => {
     const result = new Map<
       string,
@@ -1399,7 +1401,7 @@ export default function Dashboard({
   const total = channelView ? filtered.length : balanceProviders.length;
   const pageCount = Math.max(1, Math.ceil(total / 25)),
     currentPage = Math.min(page, pageCount - 1);
-  const pageRows = filtered.slice(currentPage * 25, (currentPage + 1) * 25),
+  const pageRows = filtered.slice(currentPage * 25, (currentPage + 1) * 25).map(withScopedRate),
     pageProviders = balanceProviders.slice(
       currentPage * 25,
       (currentPage + 1) * 25,
@@ -2220,7 +2222,9 @@ export default function Dashboard({
                     </div>
                     <div className="channel-filter-field"><span>排序</span>
                   {channelView && <ChannelSortDialog key={channelScope} rules={sortRules}
-                    previewRows={rules=>{const visible=new Set(filtered.map(rowId));return sortChannels(rows.filter(row=>visible.has(rowId(row))),rules,{checks:checks.results,astraChecks:{[astraQualityModel]:astra62.results,[astraQualityModel63]:astra63.results},multipliers:imported.data?.multipliers});}}
+                    onRateDemand={setSortNeedsRates}
+                    ratesPending={!!baseConnection.account && filtered.length > 0 && billing.isPending && !metrics.isError && metrics.data?.from != null && metrics.data?.to != null}
+                    previewRows={rules=>{const visible=new Set(filtered.map(rowId));return sortChannels(rows.filter(row=>visible.has(rowId(row))).map(withScopedRate),rules,{checks:checks.results,astraChecks:{[astraQualityModel]:astra62.results,[astraQualityModel63]:astra63.results}});}}
                     onPreview={preview=>{setSortPreview(preview?{scope:channelScope,rows:preview}:null);setPage(0);}}
                     previewActionsTarget={canApplySort ? sortPreviewActions : undefined}
                     labelRows={rows}

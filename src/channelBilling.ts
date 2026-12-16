@@ -1,4 +1,7 @@
 import type { Channel } from "./types";
+import { channelProfitCost } from "./ChannelProfit";
+import type { SubChannelSpendResult } from "./SubChannelSpend";
+import { quoteLines, quoteMaximum, rateText, validRate } from "./costRates";
 import type { SubImports } from "./sub2apiImports";
 import { channelName, dateTime } from "./format";
 
@@ -18,18 +21,74 @@ export function channelBilling(row: Channel, imports?: SubImports): Channel {
       row.upstream_model || row.model
     ];
   const label = observed?.name ?? imports?.labels?.[source]?.[row.provider];
-  const legacyRate = imports?.model_billing ? undefined : imports?.multipliers?.[source]?.[row.provider];
+  const quote = observed?.quote;
+  const rate = quoteMaximum(quote);
   return {
     ...row,
     provider_name: label ?? row.provider_name,
     observation_name: observed || importedProvider.test(row.provider) ? label?.replace(billingSuffix, "") : undefined,
-    billing_multiplier: observed
-      ? observed.rate
-      : imports?.model_billing
-        ? null
-        : legacyRate,
-    billing_multiplier_source: observed?.rate_source ?? (legacyRate != null ? "advertised" : undefined),
-    billing_multiplier_observed_at: observed?.observed_at,
+    billing_multiplier: rate,
+    billing_multiplier_source: rate != null ? quote?.source : undefined,
+    billing_multiplier_observed_at: quote?.at,
+    billing_quote: rate != null ? quote : undefined,
+    billing_raw: observed?.rate,
+    billing_coefficient: observed?.coefficient,
+  };
+}
+
+// The spend query has already applied each site's coefficient and deduplicated
+// retries. Never divide a shared-key total, use attempt tokens, or apply it again.
+export function scopedChannelRate(row: Channel, result?: SubChannelSpendResult): Channel {
+  const bill = result?.data;
+  const cost = channelProfitCost(bill);
+  const official = row.stats?.official_cost_usd;
+  const requests = row.stats?.requests ?? 0;
+  const usage = row.stats?.usage_samples ?? 0;
+  const quote = row.billing_quote;
+  const details: string[] = [];
+  const validBasis = requests > 0 && usage > 0 && usage <= requests && validRate(official) && official > 0;
+  const reconciled = (bill?.matched_attempts ?? 0) + (bill?.confirmed_unbilled_attempts ?? 0);
+  const multiple = cost && validBasis && reconciled > 0 ? cost.actual / official : null;
+  const normalized = validRate(multiple);
+  const paidWithoutBasis = !!cost && cost.actual > 0 && !validBasis;
+  let status: Channel["billing_status"];
+  if (normalized && cost && bill) {
+    const partial = cost.upperBound;
+    status = cost.provisional || usage < requests || result?.isError ? "provisional" : partial ? "lower_bound" : undefined;
+    details.push(
+      (status === "provisional" ? "暂计" : partial ? "下限" : "实账") + " · 按所选窗口的实际用量加权",
+      "折算成本 ¥" + rateText(cost.actual, 8) + " ÷ 官方标价 $" + rateText(official!, 8) + " = " + rateText(multiple, 7) + "×",
+      "最终请求用量 " + usage + "/" + requests + "，已匹配 " + (bill.matched_attempts ?? 0) + " 笔扣费",
+      "分子含已匹配的重试和失败扣款，分母只计最终请求。",
+    );
+    if (cost.provisional) details.push("留存历史不完整，后续可能上调或下调。");
+    if (partial) details.push("账单尚未全部核对，仅统计已匹配的成本。");
+    if (usage < requests) details.push("部分请求缺少用量，倍率仅供参考。");
+    if (result?.isError) details.push("本次刷新失败，显示上一次核对结果。");
+  } else if (paidWithoutBasis && cost) {
+    details.push("已关联成本 ¥" + rateText(cost.actual, 8) + "，缺少可用的最终请求官方标价，无法计算窗口倍率。");
+  } else if (result?.isError) {
+    details.push("本次账单查询失败。");
+  } else if (result?.isPending) {
+    details.push("正在查询所选窗口的业务账单。");
+  } else {
+    details.push("所选窗口暂无可计算的业务账单。");
+  }
+  if (validRate(row.billing_raw) && validRate(row.billing_coefficient) && row.billing_coefficient > 0) {
+    const group = row.billing_raw / row.billing_coefficient;
+    if (!quote || Math.abs(quote.group_rate - group) > 1e-9)
+      details.push("分组倍率 " + rateText(group, 8) + " · 站点系数 " + rateText(row.billing_coefficient, 8));
+  }
+  if (quote) {
+    details.push(normalized || paidWithoutBasis ? "以下为分项参考，独立于窗口加权结果" : "按可核实分项的最高倍率展示",
+      ...quoteLines(quote, row.upstream_model || row.model));
+  } else if (!normalized) details.push("暂无可核实的分项价格。");
+  return {
+    ...row,
+    billing_multiplier: normalized ? multiple : paidWithoutBasis ? null : row.billing_multiplier,
+    billing_multiplier_source: normalized ? "business" : paidWithoutBasis ? undefined : row.billing_multiplier_source,
+    billing_status: status,
+    billing_details: details.join("\n"),
   };
 }
 
@@ -38,6 +97,7 @@ export const channelBillingMarker = {
 } as const;
 
 export function channelBillingHint(row: Channel): string | undefined {
+  if (row.billing_details) return row.billing_details;
   const at = row.billing_multiplier_observed_at;
   const date = at ? `账单时间：${dateTime(at)}。` : "";
   const value = row.billing_multiplier;

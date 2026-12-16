@@ -160,10 +160,10 @@ it("uses channel metrics, zero values and source-specific billing, while missing
     row("c", { response_created: { p50_ms: 1 }, failed_response_created: { p50_ms: 1 } }),
     row("d", { success_rate: NaN }),
   ];
-  const context = {
-    checks: new Map(),
-    multipliers: { a: { a: 0.2, b: 0 }, other: { a: 0.01 } },
-  };
+  const context = { checks: new Map() };
+  rows[0].billing_multiplier = .2;
+  rows[1].billing_multiplier = 0;
+  const other = { ...row("a", {}, "other"), billing_multiplier: .01 };
   for (const field of ["success", "cache", "latency", "multiplier"] as const) {
     expect(
       names(sortChannels(rows, [{ field, direction: "asc" }], context)),
@@ -175,14 +175,14 @@ it("uses channel metrics, zero values and source-specific billing, while missing
   expect(
     names(
       sortChannels(
-        [row("a"), row("a", {}, "other"), row("b")],
+        [rows[0], other, rows[1]],
         [{ field: "multiplier", direction: "asc" }],
         context,
       ),
     ),
   ).toEqual(["b", "a", "a"]);
   const result = sortChannels(
-    [row("a"), row("a", {}, "other")],
+    [rows[0], other],
     [{ field: "multiplier", direction: "asc" }],
     context,
   );

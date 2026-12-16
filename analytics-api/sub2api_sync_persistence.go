@@ -144,7 +144,7 @@ func (s *Service) subWriteSyncPlan(ctx context.Context, id, job, groupRows strin
 			billing[strconv.FormatInt(g.ID, 10)] = syncGroupBilling(g, nil, true)
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE console_sub_targets t
- SET state='done',sync_key_state='not_needed',billing=b.value
+ SET state='done',sync_key_state='not_needed',billing=b.value || `+publishedPricesSQL+`
  FROM jsonb_each($3::jsonb) b WHERE t.account_id=$1 AND t.active AND t.sync_run_id=$2 AND t.group_id::text=b.key
  AND NOT EXISTS(SELECT 1 FROM console_sub_models m WHERE m.account_id=t.account_id AND m.group_id=t.group_id AND m.sync_run_id=$2 AND m.state='queued')`,
 			id, run, mustJSON(billing)); err != nil {
