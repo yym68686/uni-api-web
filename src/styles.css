@@ -44,13 +44,23 @@ a {
   color: inherit;
   text-decoration: none;
 }
-button:focus-visible,
-a:focus-visible,
-input:focus-visible,
-select:focus-visible,
-[tabindex]:focus-visible {
-  outline: 3px solid var(--focus-ring);
-  outline-offset: 3px;
+:where(button, a, input, select, textarea, [tabindex], summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* Keep the outline on the field while its input has focus. */
+:is(
+  .input-wrap, .search-field, .locator-search, .routing-search,
+  .channel-model-search, .price-search-field, .price-input-wrap
+):has(> input:focus) {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+:is(
+  .input-wrap, .search-field, .locator-search, .routing-search,
+  .channel-model-search, .price-search-field, .price-input-wrap
+) > input:focus {
+  outline: none;
 }
 h1,
 h2,
@@ -217,7 +227,7 @@ svg {
 .data-disclosure > summary:hover { background: var(--subtle); color: var(--ink); }
 .data-disclosure[open] > summary { background: var(--selection); color: var(--accent); }
 .data-disclosure[open] > summary::after { transform: translateY(2px) rotate(225deg); }
-.data-disclosure > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.data-disclosure > summary:focus-visible { outline-offset: 1px; }
 .brand {
   display: flex;
   align-items: center;
@@ -510,19 +520,11 @@ svg {
   min-height: 46px;
   background: var(--surface);
   color: var(--muted);
-  transition:
-    box-shadow 0.15s,
-    border-color 0.15s;
-}
-.input-wrap:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 .input-wrap input {
   border: 0;
   background: transparent;
   color: var(--ink);
-  outline: none;
   padding: 13px 0;
   min-width: 0;
   flex: 1;
@@ -986,7 +988,6 @@ nav > button.active > svg {
   color: var(--muted);
 }
 .search-field input {
-  outline: 0;
   border: 0;
   min-width: 0;
   width: 100%;
@@ -996,9 +997,6 @@ nav > button.active > svg {
 }
 .search-field input::placeholder {
   color: var(--muted);
-}
-.search-field:focus-within {
-  border-color: var(--accent);
 }
 .search-field .icon-button {
   height: 23px;
@@ -1021,7 +1019,6 @@ nav > button.active > svg {
 .inline-select select {
   appearance: none;
   border: 0;
-  outline: 0;
   background: transparent;
   color: var(--ink);
   font-size: 10px;
@@ -1104,7 +1101,7 @@ nav > button.active > svg {
   font: inherit;
 }
 .balance-threshold input:focus {
-  outline: 2px solid var(--focus-ring);
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 .coverage-note {
@@ -2551,7 +2548,7 @@ nav > button.active > svg {
 .sub-management-row { cursor: pointer; }
 .sub-management-row:hover,
 .sub-management-row:focus-visible { background: var(--subtle); }
-.sub-management-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.sub-management-row:focus-visible { outline-offset: -2px; }
 .sub-management-drawer .detail-description { gap: 6px; }
 .sub-management-channel-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .sub-management-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-top: 8px; }
@@ -2650,7 +2647,12 @@ nav > button.active > svg {
 .settings-field-wide .settings-field-heading {min-height:28px;}
 .settings-field input,.settings-field select,.setting-json textarea,.settings-utilities input:not([type=checkbox]),.settings-utilities select,.settings-format select {width:100%;min-width:0;min-height:40px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font-size:13px;line-height:1.5;box-shadow:none;}
 .settings-field input:hover,.settings-field select:hover,.setting-json textarea:hover {border-color:color-mix(in srgb,var(--muted) 35%,var(--line));}
-.settings-field input:focus,.settings-field select:focus,.setting-json textarea:focus,.settings-raw:focus {outline:2px solid color-mix(in srgb,var(--accent) 30%,transparent);outline-offset:1px;border-color:var(--accent);}
+.settings-field :is(input, select):focus,
+.setting-json textarea:focus,
+.settings-raw:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
 .settings-body .button {min-height:36px;padding:8px 12px;font-size:12px;}
 .settings-body .button.small {min-height:34px;}
 .settings-inline-actions {display:flex;align-items:center;gap:8px;}
@@ -2733,9 +2735,6 @@ nav > button.active > svg {
 .channel-model-search {display:flex;align-items:center;gap:8px;min-width:0;height:34px;padding:0 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--muted);}
 .channel-model-search svg {flex-shrink:0;}
 .channel-model-search input[type="search"] {width:100%;height:100%;border:0;padding:0 1px;background:transparent;caret-color:var(--ink);}
-/* Show focus on the whole search field, not again around its input. */
-.channel-model-search input[type="search"]:focus {outline:none;}
-.channel-model-search:focus-within {outline:2px solid var(--accent);outline-offset:1px;}
 .channel-model-filters > select {width:124px;flex-shrink:0;}
 .channel-model-list {display:flex;flex-direction:column;flex:1;min-height:0;border:1px solid var(--line);border-radius:8px;overflow:hidden;}
 .channel-model-access-scroll {overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;flex:1;min-height:0;}
@@ -2845,7 +2844,10 @@ nav > button.active > svg {
 .create-channel-body fieldset {display:grid;gap:12px;border:0;padding:0;margin:0;min-width:0;}
 .create-channel-body label {display:grid;align-content:start;gap:5px;font-size:12px;min-width:0;}
 .create-channel-body :is(input:not([type="checkbox"]), select, textarea) {width:100%;min-width:0;padding:7px 9px;border:1px solid var(--line);border-radius:6px;color:var(--ink);background:var(--bg);font:inherit;line-height:1.6;}
-.create-channel-body input:focus,.create-channel-body select:focus,.create-channel-body textarea:focus {outline:2px solid color-mix(in srgb,var(--accent) 30%,transparent);outline-offset:1px;border-color:var(--accent);}
+.create-channel-body :is(input, select, textarea):focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
 .create-channel-body textarea {resize:vertical;font-family:"Geist Mono Variable",monospace;font-size:12px;}
 .create-channel-body .create-channel-raw {min-height:min(300px,42dvh);}
 .create-channel-body small {font-size:11px;line-height:1.7;color:var(--muted);}

@@ -55,10 +55,6 @@
   color-scheme:dark;
 }
 .app-shell,.observatory-welcome.welcome {background:var(--bg)}
-:root :is(button,a,input,select,[tabindex],summary):focus-visible {
-  outline:2px solid var(--accent);
-  outline-offset:2px;
-}
 :root .button.primary {
   background:var(--accent-fill);color:var(--accent-ink);border-color:transparent;
   box-shadow:none;

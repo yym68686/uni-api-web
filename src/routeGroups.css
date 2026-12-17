@@ -45,13 +45,11 @@
   display: flex; align-items: center; min-width: 0; min-height: 34px; padding: 0 7px; gap: 4px;
   color: var(--muted); border: 1px solid var(--line); border-radius: 7px; background: var(--surface);
 }
-.routing-search:focus-within { box-shadow: 0 0 0 1px var(--accent); }
 .routing-workspace .routing-search input {
   font: inherit; font-size: 12px; line-height: 1.35; border: 0; border-radius: 0; background: transparent;
   color: var(--ink); width: 100%; min-width: 0; min-height: 32px; padding: 4px 0;
 }
 .routing-search input::placeholder { color: var(--muted); }
-.routing-workspace .routing-search input:focus-visible { outline: none; }
 .routing-key-list { margin: 0; padding: 0 8px 8px; list-style: none; flex: 1; overflow: auto; overscroll-behavior: contain; }
 .routing-key-option {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
