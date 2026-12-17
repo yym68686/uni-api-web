@@ -11,6 +11,7 @@ type newSyncKeyGroup struct {
 	remote  string
 	savedID int64
 	saved   string
+	rotated bool
 	routeID int64
 	route   string
 	key     subRemoteKey
@@ -33,22 +34,25 @@ func (s *Service) subSyncNewAPIKeys(ctx context.Context, account, base, job stri
 	for _, group := range groups {
 		index[group.ID] = &newSyncKeyGroup{group: group}
 	}
-	rows, err := s.control.db.QueryContext(ctx, `SELECT t.group_id,g.remote_key,t.remote_key_id,t.encrypted_key,t.routing_key_id,t.encrypted_routing_key
+	rows, err := s.control.db.QueryContext(ctx, `SELECT t.group_id,g.remote_key,t.remote_key_id,t.encrypted_key,t.routing_key_id,t.encrypted_routing_key,
+ EXISTS(SELECT 1 FROM console_upstream_history h WHERE h.account_id=t.account_id AND h.group_id=t.group_id AND h.remote_key_id=t.routing_key_id AND h.site=$2)
  FROM console_sub_targets t JOIN console_site_groups g ON g.account_id=t.account_id AND g.id=t.group_id
- WHERE t.account_id=$1 AND t.active`, account)
+ WHERE t.account_id=$1 AND t.active`, account, base)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var id, savedID, routeID int64
 		var remote, saved, route string
-		if err = rows.Scan(&id, &remote, &savedID, &saved, &routeID, &route); err != nil {
+		var rotated bool
+		if err = rows.Scan(&id, &remote, &savedID, &saved, &routeID, &route, &rotated); err != nil {
 			rows.Close()
 			return err
 		}
 		if entry := index[id]; entry != nil {
 			entry.remote, entry.savedID, entry.saved = remote, savedID, saved
 			entry.routeID, entry.route = routeID, route
+			entry.rotated = rotated && savedID == routeID
 		}
 	}
 	err = rows.Err()
@@ -133,6 +137,13 @@ func (s *Service) subSyncNewAPIKeys(ctx context.Context, account, base, job stri
 	pick := func(g *newSyncKeyGroup) (newAPIToken, error) {
 		if g.remote == "" {
 			return newAPIToken{}, errors.New("分组不存在")
+		}
+		if g.rotated {
+			secret, e := s.control.decrypt(g.route)
+			if e != nil {
+				return newAPIToken{}, e
+			}
+			return verifiedRotationToken(tokens, g.remote, auth.UserID, g.routeID, secret)
 		}
 		return pickNewAPIGroupKey(tokens, account, g.group.ID, g.remote, auth.UserID, g.routeID)
 	}

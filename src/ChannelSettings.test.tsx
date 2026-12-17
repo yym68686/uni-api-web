@@ -20,6 +20,7 @@ let effective: typeof base,
   writes: Record<string, unknown>[],
   reads: number;
 let catalog: Partial<Channel>[];
+let upstreamRotation = false;
 let bodyOverrides: unknown;
 let tierRouting: Record<string,string>;
 let groupResults: Record<string, {status: string; checked_at: number}>;
@@ -35,6 +36,7 @@ beforeEach(() => {
   effective.preferences.cooldown_period = 90;
   revision = "v1";
   writes = [];
+  upstreamRotation = false;
   reads = 0;
   catalog = [{ provider: "one", engine: "codex", engine_mode: "auto" }];
   bodyOverrides = undefined;
@@ -116,6 +118,7 @@ beforeEach(() => {
             },
           },
           override_paths: ["/preferences/cooldown_period"],
+          upstream_rotation: upstreamRotation,
           available_keys: [],
           affected_keys: [{ key_id: "caller", models: ["model-a"] }],
           global_preferences: {},
@@ -176,7 +179,8 @@ async function mount(provider = "one") {
   );
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "渠道设置" }));
-  await screen.findByRole("button", { name: "校验与预览" });
+  // The editor loads its module on demand, then reads the current settings.
+  await screen.findByRole("button", { name: "校验与预览" }, { timeout: 4000 });
   return user;
 }
 it("does not render the retired protocol repair action for an imported channel", async () => {
@@ -718,4 +722,20 @@ it("previews and applies stream-only as channel intent without rewriting the sam
     "/preferences/upstream_stream_mode": "stream_only",
   });
   expect(JSON.stringify(writes)).not.toContain("post_body_parameter_overrides");
+});
+
+it("only offers rotation for saved slots when the server enables it", async () => {
+  upstreamRotation = true;
+  const user = await mount();
+  await user.click(screen.getByRole("button", { name: "密钥" }));
+  expect(screen.getByRole("button", { name: "预览密钥 1 的轮换影响" })).toBeEnabled();
+  fireEvent.change(screen.getByLabelText("上游密钥 1"), { target: { value: "changed" } });
+  expect(screen.queryByRole("button", { name: "预览密钥 1 的轮换影响" })).toBeNull();
+  expect(screen.getByRole("button", { name: "预览密钥 2 的轮换影响" })).toBeDisabled();
+});
+it("keeps the rotation entry hidden without administrator capability", async () => {
+  const user = await mount();
+  await user.click(screen.getByRole("button", { name: "密钥" }));
+  expect(screen.getByLabelText("上游密钥 1")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /轮换影响/ })).toBeNull();
 });

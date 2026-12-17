@@ -1,3 +1,4 @@
+import { UpstreamRotation } from "./UpstreamRotation";
 import { DetailLoading } from "./PageLoading";
 import { LoadingIndicator } from "./LoadingIndicator";
 import { useEffect, useId, useState, useRef } from "react";
@@ -67,6 +68,7 @@ interface Field {
   note?: string;
 }
 interface SettingsView {
+  upstream_rotation?: boolean;
   provider: string;
   revision: string;
   kind: string;
@@ -430,6 +432,7 @@ function JSONField({
   );
 }
 function Keys({
+  rotation,
   value,
   onChange,
   secretsPath,
@@ -437,6 +440,7 @@ function Keys({
   value: unknown;
   onChange: (v: unknown) => void;
   secretsPath: string;
+  rotation?: {source: string; provider:string; dirty:boolean};
 }) {
   const [revealed, setRevealed] = useState<Record<string, string> | null>(null);
   const [loading, setLoading] = useState(false);
@@ -541,6 +545,7 @@ function Keys({
               }
             />
           </label>
+          {rotation && reference(key) && <UpstreamRotation {...rotation} slot={i} />}
           {revealed !== null && (
             <button
               className="settings-icon-button settings-copy-key"
@@ -1250,6 +1255,7 @@ export function Editor({
                     ) : f.type === "keys" ? (
                       <Keys
                         key={view.revision}
+                        rotation={view.upstream_rotation && row.source_id ? {source:row.source_id, provider:row.provider,dirty} : undefined}
                         secretsPath={
                           path +
                           "/secrets?" +

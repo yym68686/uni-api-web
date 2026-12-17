@@ -1,0 +1,215 @@
+.ur-overlay {
+  z-index: 110;
+  background: var(--overlay);
+}
+.ur-panel {
+  position: fixed;
+  z-index: 111;
+  inset: 0;
+  margin: auto;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) 58px auto;
+  width: min(570px, calc(100vw - 24px));
+  height: min(690px, calc(100dvh - 28px));
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.ur-panel
+  :where(
+    header,
+    footer,
+    .ur-title,
+    .ur-references li,
+    .ur-receipt,
+    .ur-schedule
+  ) {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+}
+.ur-panel header,
+.ur-panel footer {
+  padding: 16px 20px;
+}
+.ur-panel header {
+  border-bottom: 1px solid var(--line);
+}
+.ur-panel header > div {
+  min-width: 0;
+}
+.ur-panel header :where(h2, p) {
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ur-panel header h2 {
+  font-size: 17px;
+  letter-spacing: -0.02em;
+}
+.ur-panel p,
+.ur-panel small,
+.ur-panel span,
+.ur-panel dt {
+  color: var(--muted);
+}
+.ur-panel footer {
+  justify-content: flex-end;
+  border-top: 1px solid var(--line);
+  gap: 6px;
+}
+.ur-panel footer .button:first-child {
+  margin-right: auto;
+}
+.ur-panel .ur-content {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 18px 20px 8px;
+  scrollbar-gutter: stable;
+}
+.ur-panel .ur-title {
+  font-size: 14px;
+}
+.ur-panel .ur-title span,
+.ur-panel .ur-references li span:last-child {
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.ur-panel .ur-references {
+  list-style: none;
+  padding: 4px 12px;
+  margin: 12px 0;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  max-height: 130px;
+  overflow: auto;
+}
+.ur-panel .ur-references li,
+.ur-panel .ur-receipt {
+  padding: 6px 0;
+}
+.ur-panel .ur-references li span:first-child {
+  color: var(--ink);
+  font-weight: 500;
+}
+.ur-panel li + li,
+.ur-panel .ur-receipt + .ur-receipt {
+  border-top: 1px solid var(--line);
+}
+.ur-panel .ur-metrics {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 2px;
+  padding: 12px 4px;
+  text-align: center;
+  background: var(--subtle);
+  border-radius: 10px;
+}
+.ur-panel .ur-metrics dt {
+  font-size: 11px;
+}
+.ur-panel .ur-metrics dd {
+  font-variant-numeric: tabular-nums;
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+.ur-panel .ur-choice,
+.ur-panel .ur-schedule label {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin: 10px 0;
+}
+.ur-panel .ur-choice input {
+  flex-shrink: 0;
+  margin: 0;
+}
+.ur-panel .ur-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr));
+  gap: 10px;
+}
+.ur-panel input:not([type="checkbox"]) {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: 6px 9px;
+  margin-top: 4px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--ink);
+}
+.ur-panel .ur-schedule {
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+  padding-top: 8px;
+  flex-wrap: wrap;
+}
+.ur-panel .ur-schedule label {
+  margin: 0;
+}
+.ur-panel .ur-schedule input[type="number"] {
+  width: 66px;
+}
+.ur-panel .ur-feedback {
+  font-size: 12px;
+  min-width: 0;
+  padding: 8px 20px;
+  overflow: auto;
+  color: var(--muted);
+}
+.ur-panel .ur-feedback[role="alert"],
+.ur-panel .ur-warning {
+  color: var(--danger);
+}
+.settings-key-row .button.ur-open {
+  height: 40px;
+  padding-inline: 10px;
+  flex-shrink: 0;
+}
+@media (max-width: 600px) {
+  .settings-key-row:has(.ur-open) {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .settings-key-row:has(.ur-open) label {
+    flex-basis: 100%;
+  }
+  .settings-key-row:has(.ur-open) :is(.settings-icon-button, .button.ur-open) {
+    height: 32px;
+  }
+  .ur-panel :where(header, footer) {
+    padding: 12px;
+  }
+  .ur-panel .ur-content {
+    padding: 14px 12px 6px;
+  }
+  .ur-panel .ur-feedback {
+    padding-inline: 12px;
+  }
+  .ur-panel footer .button {
+    padding-inline: 8px;
+    min-width: 0;
+    font-size: 12px;
+  }
+  .ur-panel .ur-receipt {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 1px;
+  }
+}

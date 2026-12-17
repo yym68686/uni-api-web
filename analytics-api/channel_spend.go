@@ -822,7 +822,9 @@ func (s *Service) receiptBindings(ctx context.Context, owner string) (map[string
 		}
 		out[k] = append(out[k], scope)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT a.id,a.base,i.key_hash,i.remote_key_id,i.group_id,a.provider_kind,a.rate_coefficient FROM console_sub_key_index i JOIN console_sub_accounts a ON a.id=i.account_id WHERE a.owner=$1`, owner)
+	rows, err := tx.QueryContext(ctx, `SELECT a.id,a.base,i.key_hash,i.remote_key_id,i.group_id,a.provider_kind,a.rate_coefficient FROM console_sub_key_index i JOIN console_sub_accounts a ON a.id=i.account_id WHERE a.owner=$1
+ UNION SELECT a.id,h.site,h.key_hash,h.remote_key_id,h.group_id,a.provider_kind,a.rate_coefficient
+ FROM console_upstream_history h JOIN console_sub_accounts a ON a.id=h.account_id AND a.base=h.site WHERE a.owner=$1`, owner)
 	if err != nil {
 		return nil, err
 	}

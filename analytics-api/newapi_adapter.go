@@ -111,6 +111,32 @@ func newAPIGroupTokenUsable(token newAPIToken) bool {
 		!token.ModelLimits && strings.TrimSpace(token.AllowIPs) == ""
 }
 
+// A rotated route has an exact provider-issued identity. Never let a
+// historical fixed-name token displace it during a later sync or import.
+func verifiedRotationToken(tokens map[string][]newAPIToken, remote string, user, id int64, secret string) (newAPIToken, error) {
+	var chosen newAPIToken
+	for _, list := range tokens {
+		for _, token := range list {
+			if token.ID != id {
+				continue
+			}
+			if chosen.ID != 0 || token.UserID != user || token.Group != remote || token.Status != 1 ||
+				(token.Expires > 0 && token.Expires <= time.Now().Unix()) || secret == "" {
+				return newAPIToken{}, errUpstreamConflict
+			}
+			if key := newAPIKeyValue(token.Key); key != "" && key != secret {
+				return newAPIToken{}, errUpstreamConflict
+			}
+			chosen = token
+			chosen.Key = secret
+		}
+	}
+	if chosen.ID == 0 {
+		return newAPIToken{}, errUpstreamConflict
+	}
+	return chosen, nil
+}
+
 func pickNewAPIGroupKey(tokens map[string][]newAPIToken, account string, group int64, remote string, user, routeID int64) (newAPIToken, error) {
 	var best newAPIToken
 	var invalid error
@@ -338,9 +364,11 @@ func (s *Service) newAPIEnsureKey(ctx context.Context, account, base, name strin
 	name = subKeyName(account, group)
 	var remote string
 	var routeID, checkID int64
-	if err := s.control.db.QueryRowContext(ctx, `SELECT g.remote_key,COALESCE(t.routing_key_id,0),COALESCE(t.remote_key_id,0)
+	var rotated string
+	if err := s.control.db.QueryRowContext(ctx, `SELECT g.remote_key,COALESCE(t.routing_key_id,0),COALESCE(t.remote_key_id,0),
+ COALESCE((SELECT t.encrypted_routing_key FROM console_upstream_history h WHERE h.account_id=t.account_id AND h.group_id=t.group_id AND h.remote_key_id=t.routing_key_id AND h.site=$3),'')
  FROM console_site_groups g LEFT JOIN console_sub_targets t ON t.account_id=g.account_id AND t.group_id=g.id
- WHERE g.account_id=$1 AND g.id=$2`, account, group).Scan(&remote, &routeID, &checkID); err != nil {
+ WHERE g.account_id=$1 AND g.id=$2`, account, group, base).Scan(&remote, &routeID, &checkID, &rotated); err != nil {
 		return subRemoteKey{}, errors.New("分组不存在")
 	}
 	auth, _, err := s.newAPIAuthAt(ctx, account, base)
@@ -362,9 +390,16 @@ func (s *Service) newAPIEnsureKey(ctx context.Context, account, base, name strin
 		matches := map[string][]newAPIToken{}
 		for _, token := range tokens {
 			listedIDs[token.ID] = true
-			if token.Name == name || token.Name == routeName {
+			if token.Name == name || token.Name == routeName || token.ID == routeID {
 				matches[token.Name] = append(matches[token.Name], token)
 			}
+		}
+		if rotated != "" && (routing || checkID == routeID) {
+			secret, err := s.control.decrypt(rotated)
+			if err != nil {
+				return newAPIToken{}, err
+			}
+			return verifiedRotationToken(matches, remote, auth.UserID, routeID, secret)
 		}
 		return pickNewAPIGroupKey(matches, account, group, remote, auth.UserID, routeID)
 	}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -101,6 +102,10 @@ func (s *Service) channelSettings(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), status)
 		return
+	}
+	delete(value, "upstream_rotation")
+	if owner, e := s.controlUser(r); e == nil && src.ID == os.Getenv("ROTATION_SOURCE_ID") && value != nil && s.upstreamOwner(r.Context(), owner) {
+		value["upstream_rotation"] = true
 	}
 	writeJSON(w, 200, value)
 }

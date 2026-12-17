@@ -532,7 +532,8 @@ func (s *Service) subDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "此账号有充值账目，请保留账号以便核对原订单和恢复资料；当前不能直接删除", 409)
 		return
 	}
-	result, err := s.control.db.ExecContext(r.Context(), `DELETE FROM console_sub_accounts WHERE id=$1 AND owner=$2 AND state NOT IN ('running','queued')`, r.PathValue("id"), owner)
+	result, err := s.control.db.ExecContext(r.Context(), `DELETE FROM console_sub_accounts WHERE id=$1 AND owner=$2 AND state NOT IN ('running','queued')
+ AND NOT EXISTS(SELECT 1 FROM console_upstream_rotations WHERE account_id=$1 AND NOT finished)`, r.PathValue("id"), owner)
 	if err != nil {
 		http.Error(w, "删除失败", 503)
 		return
@@ -1167,8 +1168,12 @@ func (s *Service) subSynchronize(ctx context.Context, id, base, job, encrypted s
 		}
 		return s.subSyncNewAPIKeys(ctx, id, base, job, groups, userRates, ratesKnown, false)
 	}
-	// Only keys with our exact deterministic names are adopted. Existing user keys
-	// are never changed; pagination and idempotency make interrupted creation recoverable.
+	// A rotated shared key has a provider-issued identity and no longer uses
+	// the deterministic test key name. Never fall back to the historical listing.
+	shared, err := s.rotatedProbeKeys(ctx, id, base)
+	if err != nil {
+		return err
+	}
 	keys := map[string]subRemoteKey{}
 	progress := keyPageProgress{}
 	for page := 1; ; page++ {
@@ -1200,7 +1205,7 @@ func (s *Service) subSynchronize(ctx context.Context, id, base, job, encrypted s
 		key, found := keys[name]
 		var storedID int64
 		var storedEncrypted, storedKey string
-		if found && key.Quota != nil && *key.Quota == 1 {
+		if _, rotated := shared[g.ID]; !rotated && found && key.Quota != nil && *key.Quota == 1 {
 			if err := s.control.db.QueryRowContext(ctx, `SELECT remote_key_id,encrypted_key FROM console_sub_targets WHERE account_id=$1 AND group_id=$2`, id, g.ID).Scan(&storedID, &storedEncrypted); err != nil {
 				return errors.New("测试 key 读取失败")
 			}
@@ -1212,7 +1217,12 @@ func (s *Service) subSynchronize(ctx context.Context, id, base, job, encrypted s
 				}
 			}
 		}
-		key, e := subPrepareTestKey(call, id, g.ID, key, found, storedID, storedKey)
+		var e error
+		if binding, ok := shared[g.ID]; ok {
+			key, e = binding.read(call, g.ID)
+		} else {
+			key, e = subPrepareTestKey(call, id, g.ID, key, found, storedID, storedKey)
+		}
 		if e != nil {
 			if plan != nil {
 				if pause := syncRatePause(e, "waiting_keys"); pause != nil {

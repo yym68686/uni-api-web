@@ -40,6 +40,7 @@ type credentialActivity struct {
 }
 
 type gatewayReceipt struct {
+	Upstream    *upstreamReport               `json:"upstream,omitempty"`
 	Protocol    int                           `json:"protocol"`
 	Boot        string                        `json:"boot_id"`
 	Instance    string                        `json:"instance_id"`
@@ -158,10 +159,15 @@ func (s *controlStore) recordGateway(ctx context.Context, src controlSource, enc
 			return errors.New("invalid version")
 		}
 	}
+	if r.Upstream != nil && (r.Upstream.Protocol != 1 || r.Upstream.Seq <= 0 || r.Upstream.Generation < 0 || r.Upstream.Draining < 0 || len(r.Upstream.Operation) > 96 || len(r.Upstream.Check) > 64) {
+		return errors.New("invalid upstream report")
+	}
 	material, _ := json.Marshal(r)
 	_, err = s.db.ExecContext(ctx, `INSERT INTO console_credential_reports(source_id,boot_id,report) VALUES($1,$2,$3)
  ON CONFLICT (source_id,boot_id) DO UPDATE SET report=excluded.report,seen_at=clock_timestamp()
- WHERE (console_credential_reports.report->>'revision')::bigint <= (excluded.report->>'revision')::bigint`, src.ID, r.Boot, string(material))
+ WHERE (console_credential_reports.report->>'revision')::bigint <= (excluded.report->>'revision')::bigint
+ AND ((excluded.report->'upstream'->>'seq') IS NULL OR coalesce((console_credential_reports.report->'upstream'->>'seq')::bigint,0) < (excluded.report->'upstream'->>'seq')::bigint)
+ AND coalesce((console_credential_reports.report->'upstream'->>'generation')::bigint,0) <= coalesce((excluded.report->'upstream'->>'generation')::bigint,0)`, src.ID, r.Boot, string(material))
 	return err
 }
 

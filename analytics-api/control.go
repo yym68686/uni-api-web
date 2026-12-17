@@ -355,7 +355,13 @@ func (s *controlStore) saveSource(ctx context.Context, x controlSource, bootstra
 	return out.sourceView, err
 }
 func (s *controlStore) deleteSource(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE console_sources SET enabled=false WHERE id=$1`, id)
+	result, err := s.db.ExecContext(ctx, `UPDATE console_sources SET enabled=false WHERE id=$1 AND NOT EXISTS(
+ SELECT 1 FROM console_upstream_rotations WHERE source_id=$1 AND NOT finished)`, id)
+	if err == nil {
+		if n, _ := result.RowsAffected(); n == 0 {
+			return errUpstreamConflict
+		}
+	}
 	return err
 }
 
@@ -366,6 +372,8 @@ func (s *Service) controlHandler() http.Handler {
 	mux.HandleFunc("POST /v1/auth/logout", s.authLogout)
 	mux.HandleFunc("PUT /v1/auth/password", s.changePassword)
 	mux.HandleFunc("GET /v1/sources", s.sources)
+	mux.HandleFunc("GET /v1/sources/{id}/upstream-rotations", s.upstreamAdmin)
+	mux.HandleFunc("POST /v1/sources/{id}/upstream-rotations", s.upstreamAdmin)
 	mux.HandleFunc("GET /v1/sources/{id}/credential-rotations", s.credentialAdmin)
 	mux.HandleFunc("POST /v1/sources/{id}/credential-rotations", s.credentialAdmin)
 	mux.HandleFunc("POST /v1/sources", s.saveSource)

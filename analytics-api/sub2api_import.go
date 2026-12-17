@@ -511,8 +511,16 @@ func (s *Service) prepareSiteRoutingKey(ctx context.Context, src controlSource, 
 		return "", 400, err
 	}
 	shared := providerKind == "newapi"
+	verified := false
+	if routeKey.ID > 0 && routeKey.ID == g.storedRouteID && routeKey.Key != "" {
+		err = s.control.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM console_upstream_history
+        WHERE account_id=$1 AND group_id=$2 AND site=$3 AND remote_key_id=$4 AND key_hash=$5)`, account, group, base, routeKey.ID, tokenHash(routeKey.Key)).Scan(&verified)
+		if err != nil {
+			return "", 503, errors.New("无法核对当前业务 Key 的版本")
+		}
+	}
 	if routeKey.Key == "" || routeKey.GroupID != group ||
-		(routeKey.Name != routeName && !(shared && routeKey.Name == subKeyName(account, group))) || subTestKeyStateError(routeKey) != nil {
+		(!verified && routeKey.Name != routeName && !(shared && routeKey.Name == subKeyName(account, group))) || subTestKeyStateError(routeKey) != nil {
 		return "", 400, errors.New("分组 Key 无法使用，请核对站点状态后重试")
 	}
 	previous := g.storedKey

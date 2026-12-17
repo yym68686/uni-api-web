@@ -39,7 +39,7 @@ func (s *Service) subChannelSpend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "渠道不存在", 404)
 		return
 	}
-	s.subSpendForKey(w, r, account, key, created)
+	s.subSpendForKey(w, r, account, key, created, group)
 }
 
 func (s *Service) subAccountKeySpend(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +80,7 @@ func (s *Service) subAccountKeySpend(w http.ResponseWriter, r *http.Request) {
 	s.subSpendForKey(w, r, account, key, since)
 }
 
-func (s *Service) subSpendForKey(w http.ResponseWriter, r *http.Request, account string, key int64, created time.Time) {
+func (s *Service) subSpendForKey(w http.ResponseWriter, r *http.Request, account string, key int64, created time.Time, group ...int64) {
 	ctx := r.Context()
 	to := time.Now().UTC().Truncate(time.Second)
 	if raw := r.URL.Query().Get("to"); raw != "" {
@@ -159,8 +159,17 @@ func (s *Service) subSpendForKey(w http.ResponseWriter, r *http.Request, account
 	}
 	var amount float64
 	var count int64
+	var binding int64
+	if len(group) > 0 {
+		binding = group[0]
+	}
 	err = s.control.db.QueryRowContext(ctx, `SELECT coalesce(sum(actual_cost),0)::double precision,count(*)
- FROM console_sub_spend_logs l WHERE account_id=$1 AND key_id=$2 AND at_ms>=$3 AND at_ms<$4 AND NOT `+subSpendDetectionReceipt, account, key, from.UnixMilli(), wantedTo).Scan(&amount, &count)
+ FROM console_sub_spend_logs l WHERE account_id=$1 AND (key_id=$2 OR ($5>0 AND key_id IN(
+   SELECT h.remote_key_id FROM console_upstream_history h JOIN console_upstream_history current
+   ON h.account_id=current.account_id AND h.logical_id=current.logical_id AND h.site=current.site
+   JOIN console_sub_accounts a ON a.id=h.account_id AND a.base=h.site
+   WHERE h.account_id=$1 AND current.remote_key_id=$2 AND h.group_id=$5)))
+ AND at_ms>=$3 AND at_ms<$4 AND NOT `+subSpendDetectionReceipt, account, key, from.UnixMilli(), wantedTo, binding).Scan(&amount, &count)
 	if err != nil {
 		http.Error(w, "账单统计暂不可用", 503)
 		return

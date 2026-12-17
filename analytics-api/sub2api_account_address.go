@@ -50,7 +50,7 @@ func (s *Service) subSaveSiteAddress(w http.ResponseWriter, r *http.Request, ctx
 		return
 	}
 	var blocked bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM console_recharge_jobs WHERE account_id=$1 AND state NOT IN ('done','closed','failed')) OR EXISTS(SELECT 1 FROM console_sub_accounts WHERE owner=$2 AND base=$3 AND lower(email)=lower($4) AND id<>$1)`, id, owner, base, login).Scan(&blocked)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM console_upstream_rotations WHERE account_id=$1 AND NOT finished) OR EXISTS(SELECT 1 FROM console_recharge_jobs WHERE account_id=$1 AND state NOT IN ('done','closed','failed')) OR EXISTS(SELECT 1 FROM console_sub_accounts WHERE owner=$2 AND base=$3 AND lower(email)=lower($4) AND id<>$1)`, id, owner, base, login).Scan(&blocked)
 	if err != nil {
 		failed("check_conflicts", err)
 		return

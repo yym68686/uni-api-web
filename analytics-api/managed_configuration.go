@@ -157,12 +157,18 @@ func (s *controlStore) managedVersions(ctx context.Context, id string, applied i
 	}
 	out := struct {
 		Policy        credentialPolicy `json:"credential_policy"`
+		Upstream      upstreamPolicy   `json:"upstream_policy"`
+		Staged        json.RawMessage  `json:"upstream_staged,omitempty"`
 		Revision      int64            `json:"revision"`
 		Uninitialized bool             `json:"uninitialized"`
 		Published     *managedVersion  `json:"published,omitempty"`
 		Pending       *managedVersion  `json:"pending,omitempty"`
 	}{Revision: state.Published, Uninitialized: state.Published == 0 && state.Draft == 0}
 	out.Policy, err = readCredentialPolicy(ctx, tx, id, false)
+	if err != nil {
+		return nil, err
+	}
+	out.Upstream, out.Staged, err = s.upstreamDelivery(ctx, tx, id, state.Published, applied)
 	if err != nil {
 		return nil, err
 	}
@@ -232,6 +238,9 @@ func (s *controlStore) saveManagedConfig(ctx context.Context, id string, in mana
 	if current.Published != in.Expected {
 		return out, errManagedConfigConflict
 	}
+	if err = s.guardUpstreamEdit(ctx, tx, id, in); err != nil {
+		return out, err
+	}
 	insert := func() error {
 		return tx.QueryRowContext(ctx, `INSERT INTO console_managed_config_versions(source_id,encrypted_bundle)
 			VALUES($1,$2) RETURNING revision`, id, encrypted).Scan(&out.Revision)
@@ -275,6 +284,10 @@ func (s *controlStore) saveManagedConfig(ctx context.Context, id string, in mana
 			_, err = tx.ExecContext(ctx, `INSERT INTO console_managed_config_operations(source_id,operation_id,operation_hash,revision,credits)
 				VALUES($1,$2,$3,$4,$5)`, id, in.Operation, in.Digest, out.Revision, in.Credits)
 			out.Credits = in.Credits
+			if err == nil {
+				_, err = tx.ExecContext(ctx, `UPDATE console_upstream_rotations SET task=jsonb_set(task,'{Revision}',to_jsonb($2::bigint)), updated_at=now()
+                  WHERE source_id=$1 AND NOT finished AND stage<>'awaiting_external'`, id, out.Revision)
+			}
 		}
 	default:
 		return out, errManagedConfigInvalid
@@ -286,7 +299,9 @@ func (s *controlStore) saveManagedConfig(ctx context.Context, id string, in mana
 	if in.Action == "commit" || in.Action == "draft" {
 		_, err = tx.ExecContext(ctx, `DELETE FROM console_managed_config_versions v WHERE v.source_id=$1
 			AND v.revision NOT IN (SELECT revision FROM console_managed_config_versions WHERE source_id=$1 ORDER BY revision DESC LIMIT 20)
-			AND NOT EXISTS (SELECT 1 FROM console_managed_config_state s WHERE s.source_id=v.source_id
+			AND NOT EXISTS (SELECT 1 FROM console_upstream_rotations r WHERE r.source_id=v.source_id AND NOT r.finished
+                AND r.stage<>'awaiting_external' AND (r.task->>'OriginalRevision')::bigint=v.revision)
+            AND NOT EXISTS (SELECT 1 FROM console_managed_config_state s WHERE s.source_id=v.source_id
 				AND v.revision IN (s.published_revision,s.draft_revision))`, id)
 		if err != nil {
 			return out, err
@@ -297,7 +312,7 @@ func (s *controlStore) saveManagedConfig(ctx context.Context, id string, in mana
 
 func managedConfigError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, errManagedConfigConflict):
+	case errors.Is(err, errManagedConfigConflict), errors.Is(err, errUpstreamConflict):
 		http.Error(w, "配置版本已变化，请刷新后核对", 409)
 	case errors.Is(err, errManagedConfigInvalid):
 		http.Error(w, "配置格式无效", 400)

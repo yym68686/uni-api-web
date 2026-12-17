@@ -212,6 +212,10 @@ automatically deleted. If cleanup cannot be verified, the operation stops;
 check the account's token list in the original site. A confirmed deletion permits
 one key-creation retry; an uncertain delete is not replayed.
 
+## 上游渠道密钥轮换
+
+在「渠道设置 → 密钥 → 轮换」预览共用关系、手动提供候选或为合格站点启用定时轮换。定时默认关闭。[上线条件、放量阈值与故障恢复](docs/upstream-key-rotation.md)涵盖网关版本、权限、计费和长流排空。
+
 ## Build and verify
 
 ```sh
