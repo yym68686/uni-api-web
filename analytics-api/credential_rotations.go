@@ -250,20 +250,41 @@ func (s *controlStore) rotationStatus(ctx context.Context, source string) (any, 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT receipt FROM console_credential_rotations WHERE source_id=$1 ORDER BY updated_at DESC LIMIT 100`, source)
+	rows, err := tx.QueryContext(ctx, `SELECT r.receipt, first_revoke.receipt->'old_usage'
+ FROM (SELECT * FROM console_credential_rotations WHERE source_id=$1 ORDER BY updated_at DESC LIMIT 100) r
+ LEFT JOIN LATERAL (
+   SELECT origin.receipt
+   FROM console_credential_rotations origin
+   JOIN console_credential_events e ON e.source_id=origin.source_id AND e.operation_id=origin.operation_id AND e.state='revoking'
+   WHERE origin.source_id=r.source_id AND origin.caller_id=r.caller_id
+     AND origin.receipt->>'old_id'=r.caller_id
+     AND origin.receipt->'policy_revision'=r.receipt->'policy_revision'
+     AND origin.receipt->'gateways'=r.receipt->'gateways'
+     AND origin.receipt->>'state'='completed'
+   ORDER BY e.seq LIMIT 1
+ ) first_revoke ON r.receipt->>'state'='completed' AND r.receipt->>'old_id'=r.caller_id
+ ORDER BY r.updated_at DESC`, source)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	jobs := []rotationJob{}
 	for rows.Next() {
-		var raw []byte
+		var raw, shared []byte
 		var job rotationJob
-		if err = rows.Scan(&raw); err != nil {
+		if err = rows.Scan(&raw, &shared); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal(raw, &job); err != nil {
 			return nil, err
+		}
+		// Before atomic cohort revocation, only the first revoking member
+		// persisted the gateway totals that triggered the shared retirement.
+		// Project that original evidence without rewriting the audit trail.
+		if len(shared) > 0 {
+			if err = json.Unmarshal(shared, &job.LastLegacy); err != nil {
+				return nil, err
+			}
 		}
 		jobs = append(jobs, job)
 	}
@@ -448,15 +469,17 @@ func (s *controlStore) advanceRotation(ctx context.Context, source string, m rot
 		j.Reason = ""
 		j.Consumers = nil
 	case "emergency_revoke":
-		ready, checkErr := sharedBindingsReady(ctx, tx, source, j, p, reports, 0)
+		if j.State != "draining" || !j.allApplied(reports, p, j.New, "") {
+			return j, errRotationConflict
+		}
+		ready, checkErr := retireWithPeers(ctx, tx, source, &j, &p, reports, 0, actor)
 		if checkErr != nil {
 			return j, checkErr
 		}
-		if !ready || j.State != "draining" || !j.allApplied(reports, p, j.New, "") || !p.retire(j.Caller, j.Old) {
+		if !ready {
 			return j, errRotationConflict
 		}
 		j.NoRollback = true
-		j.State = "revoking"
 	default:
 		return j, errRotationConflict
 	}
@@ -581,23 +604,19 @@ func (j *rotationJob) consume(ctx context.Context, tx *sql.Tx, source string, m 
 			j.Reason = "waiting_for_drain"
 			return nil
 		}
-		if old == j.Caller {
-			ok, err := sharedBindingsReady(ctx, tx, source, *j, *p, reports, window)
-			if err != nil {
-				return err
+		if j.State == "rollback_draining" {
+			if !p.retire(j.Caller, old) {
+				return errRotationConflict
 			}
-			if !ok {
-				j.Reason = "waiting_for_peers"
-				return nil
-			}
-		}
-		if !p.retire(j.Caller, old) {
-			return errRotationConflict
-		}
-		if j.State == "draining" {
-			j.State = "revoking"
-		} else {
 			j.State = "rollback_revoking"
+			return nil
+		}
+		ok, err := retireWithPeers(ctx, tx, source, j, p, reports, window, "consumer")
+		if err != nil {
+			return err
+		}
+		if !ok {
+			j.Reason = "waiting_for_peers"
 		}
 	case "rolling_back":
 		if m.Stage == "rolled_back" && m.Version == j.Old && m.Generation == j.Generation+2 {
@@ -665,40 +684,58 @@ func addSharedBindings(ctx context.Context, tx *sql.Tx, source string, root *rot
 	return nil
 }
 
-func sharedBindingsReady(ctx context.Context, tx *sql.Tx, source string, j rotationJob, p credentialPolicy, reports []gatewayReceipt, window time.Duration) (bool, error) {
-	if j.Old != j.Caller {
-		return true, nil
-	}
-	for _, b := range credentialBindings() {
-		if b.Caller != j.Caller || b.Channel == j.Channel {
-			continue
-		}
-		var peer rotationJob
-		var raw []byte
-		err := tx.QueryRowContext(ctx, `SELECT receipt FROM console_credential_rotations WHERE source_id=$1 AND channel_id=$2 AND NOT finished`, source, b.Channel).Scan(&raw)
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if err = json.Unmarshal(raw, &peer); err != nil {
-			return false, err
-		}
-		if err = peer.checkConsumers(ctx, tx, source, peer.New, peer.Generation+1, false); err != nil {
-			if errors.Is(err, errRotationNotReady) {
+// The gateway observes one legacy credential. Save the same final sample
+// and policy revision for every binding under the existing source lock.
+func retireWithPeers(ctx context.Context, tx *sql.Tx, source string, j *rotationJob, p *credentialPolicy, reports []gatewayReceipt, window time.Duration, actor string) (bool, error) {
+	members := []*rotationJob{j}
+	if j.Old == j.Caller {
+		for _, b := range credentialBindings() {
+			if b.Caller != j.Caller || b.Channel == j.Channel {
+				continue
+			}
+			var peer rotationJob
+			var raw []byte
+			err := tx.QueryRowContext(ctx, `SELECT receipt FROM console_credential_rotations WHERE source_id=$1 AND channel_id=$2 AND NOT finished`, source, b.Channel).Scan(&raw)
+			if errors.Is(err, sql.ErrNoRows) {
 				return false, nil
 			}
-			return false, err
+			if err != nil {
+				return false, err
+			}
+			if err = json.Unmarshal(raw, &peer); err != nil {
+				return false, err
+			}
+			if err = peer.checkConsumers(ctx, tx, source, peer.New, peer.Generation+1, false); err != nil {
+				if errors.Is(err, errRotationNotReady) {
+					return false, nil
+				}
+				return false, err
+			}
+			usage := versionTotals(reports, peer.New)
+			if usage.Rejected > 0 || usage.Failed > 0 && usage.Completed == 0 {
+				return false, nil
+			}
+			if peer.State != "draining" || peer.Old != j.Old || peer.Caller != j.Caller || peer.New == "" ||
+				len(peer.Consumers) != expectedMembers("ROTATION_CONSUMER_REPLICAS") || !peer.allApplied(reports, *p, peer.New, "") ||
+				time.Since(peer.Switched) < window || peer.Reason != "" && peer.Reason != "waiting_for_peers" && peer.Reason != "waiting_for_drain" {
+				return false, nil
+			}
+			members = append(members, &peer)
 		}
-		usage := versionTotals(reports, peer.New)
-		if usage.Rejected > 0 || usage.Failed > 0 && usage.Completed == 0 {
-			return false, nil
-		}
-		if peer.State != "draining" || peer.Old != j.Old || peer.Caller != j.Caller || peer.New == "" ||
-			len(peer.Consumers) != expectedMembers("ROTATION_CONSUMER_REPLICAS") || !peer.allApplied(reports, p, peer.New, "") ||
-			time.Since(peer.Switched) < window || peer.Reason != "" && peer.Reason != "waiting_for_peers" && peer.Reason != "waiting_for_drain" {
-			return false, nil
+	}
+	if !p.retire(j.Caller, j.Old) {
+		return false, errRotationConflict
+	}
+	legacy := versionTotals(reports, j.Old)
+	for _, member := range members {
+		member.LastLegacy = legacy
+		member.Usage = versionTotals(reports, member.New)
+		member.Policy = p.Revision
+		member.State, member.Reason = "revoking", ""
+		if member != j {
+			if err := saveRotation(ctx, tx, source, member, actor, true); err != nil {
+				return false, err
+			}
 		}
 	}
 	return true, nil

@@ -187,9 +187,10 @@ func TestRotationSharedLegacyCohort(t *testing.T) {
 	t.Setenv("ROTATION_CONSUMER_REPLICAS", "1")
 	rotationTestTokens(t)
 	accepted := []string{caller}
+	legacy := credentialActivity{Requests: 10, Completed: 9, InFlight: 1, Last: 1}
 	report := func(revision int64) {
 		t.Helper()
-		doc, _ := json.Marshal(gatewayReceipt{Protocol: 1, Boot: "test", Instance: "gw", Revision: revision, Applied: draft.Revision, Accepted: accepted, Elevated: []string{caller}, Management: caller, Activity: map[string]credentialActivity{caller: {}}})
+		doc, _ := json.Marshal(gatewayReceipt{Protocol: 1, Boot: "test", Instance: "gw", Revision: revision, Applied: draft.Revision, Accepted: accepted, Elevated: []string{caller}, Management: caller, Activity: map[string]credentialActivity{caller: legacy}})
 		if err := store.recordGateway(ctx, source, base64.RawURLEncoding.EncodeToString(doc)); err != nil {
 			t.Fatal(err)
 		}
@@ -266,6 +267,10 @@ func TestRotationSharedLegacyCohort(t *testing.T) {
 		}
 		m.Stage = "drained"
 		if i == len(messages)-1 {
+			check(m, "draining")
+			legacy.InFlight = 0
+			legacy.Completed++
+			report(3)
 			check(m, "revoking")
 		} else {
 			check(m, "draining")
@@ -274,13 +279,41 @@ func TestRotationSharedLegacyCohort(t *testing.T) {
 	}
 	accepted = accepted[1:]
 	report(4)
-	for i, m := range messages {
-		if i != len(messages)-1 {
-			check(m, "revoking")
+	for _, m := range messages {
+		cleanup := check(m, "cleanup")
+		if cleanup.LastLegacy != legacy {
+			t.Fatalf("channel %s lost the final shared drain evidence: %+v", m.Channel, cleanup.LastLegacy)
 		}
-		check(m, "cleanup")
 		m.Stage = "cleaned"
 		check(m, "completed")
+	}
+	// Older controllers kept a pre-drain observation for peers that
+	// acknowledged before the member that triggered retirement.
+	staleID := messages[2].ID
+	if _, err = store.db.Exec(`UPDATE console_credential_rotations SET receipt=jsonb_set(receipt,'{old_usage,in_flight}','1') WHERE source_id=$1 AND operation_id=$2`, id, staleID); err != nil {
+		t.Fatal(err)
+	}
+	status, err := store.rotationStatus(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed := 0
+	for _, job := range status.(map[string]any)["jobs"].([]rotationJob) {
+		if job.State == "completed" {
+			completed++
+			if job.LastLegacy != legacy {
+				t.Fatalf("stale retirement evidence for %s: %+v", job.Channel, job.LastLegacy)
+			}
+		} else if job.LastLegacy == legacy {
+			t.Fatal("cancelled job inherited unrelated evidence")
+		}
+	}
+	if completed != 3 {
+		t.Fatal("missing shared retirement receipts")
+	}
+	var persisted int
+	if err = store.db.QueryRow(`SELECT (receipt#>>'{old_usage,in_flight}')::int FROM console_credential_rotations WHERE source_id=$1 AND operation_id=$2`, id, staleID).Scan(&persisted); err != nil || persisted != 1 {
+		t.Fatal("status changed original observation", err)
 	}
 	start.ID = "independent"
 	job, err := store.advanceRotation(ctx, id, start, "fixture")
