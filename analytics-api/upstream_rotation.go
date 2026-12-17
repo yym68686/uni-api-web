@@ -26,12 +26,25 @@ type upstreamRotation struct {
 	Stage, Reason, RequestHash                                      string
 	Since, Started, QuietSince, LastRemoteUse                       int64
 	Weight, Failures                                                int
+	Held                                                            bool
+	ControlRevision                                                 int64
 	Samples                                                         upstreamSamples
 	Baseline                                                        upstreamSamples
 }
 
 func (j upstreamRotation) deliversCandidate() bool {
 	return slices.Contains([]string{"preloading", "canary", "expanding", "draining"}, j.Stage)
+}
+
+// Binds a browser action to what the administrator actually inspected.
+// Progress samples alone must not invalidate an open confirmation dialog.
+func (j upstreamRotation) controlTag() string {
+	data, _ := json.Marshal([]any{j.ID, j.Nonce, j.Generation, j.Revision, j.Stage, j.Sealed, j.ControlRevision})
+	return tokenHash(string(data))
+}
+
+func (j upstreamRotation) canCancel() bool {
+	return !j.finished() && !j.Sealed && j.Stage != "creating" && j.Stage != "rolling_back" && (j.Account != "" || j.Weight < 100)
 }
 
 func (j upstreamRotation) finished() bool {
@@ -406,7 +419,7 @@ func saveUpstream(ctx context.Context, tx *sql.Tx, j upstreamRotation, encrypted
 		}
 	}
 	if actor != "" {
-		evidence, _ := json.Marshal(map[string]any{"reason": j.Reason, "generation": j.Generation, "revision": j.Revision, "weight": j.Weight, "gateways": j.Gateways, "quiet_since": j.QuietSince, "samples": j.Samples})
+		evidence, _ := json.Marshal(map[string]any{"reason": j.Reason, "generation": j.Generation, "revision": j.Revision, "weight": j.Weight, "gateways": j.Gateways, "quiet_since": j.QuietSince, "held": j.Held, "samples": j.Samples})
 		_, err = tx.ExecContext(ctx, `INSERT INTO console_upstream_events(operation_id,actor,stage,evidence) VALUES($1,$2,$3,$4)`, j.ID, actor, j.Stage, evidence)
 	}
 	return err

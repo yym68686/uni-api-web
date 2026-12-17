@@ -154,6 +154,15 @@
   background: var(--bg);
   color: var(--ink);
 }
+.ur-panel .ur-hold {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+}
+.ur-panel .ur-hold .button {
+  flex-shrink: 0;
+}
 .ur-panel .ur-schedule {
   border-top: 1px solid var(--line);
   margin-top: 14px;

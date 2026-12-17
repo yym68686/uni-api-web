@@ -12,6 +12,7 @@ type upstreamSamples struct {
 	Rejected  int64    `json:"rejected"`
 	Limited   int64    `json:"limited"`
 	Failed    int64    `json:"failed"`
+	Cancelled int64    `json:"cancelled"`
 	Unknown   int64    `json:"unknown"`
 	P95       float64  `json:"p95_ms"`
 	Last      int64    `json:"last_dispatch_ms"`
@@ -20,6 +21,8 @@ type upstreamSamples struct {
 
 // Each billing fact is joined with its own terminal attempt. A 200 header,
 // client cancellation or success on a fallback channel cannot advance a job.
+// A buffered request can succeed without a protocol-specific terminal frame.
+// A stream explicitly reported as unknown must never count as completed.
 func (s *Service) upstreamEvidence(ctx context.Context, j upstreamRotation, hash string, from, to int64) (out upstreamSamples, err error) {
 	if s.engine == nil || s.engine.DB == nil || from <= 0 || to <= from || hash == "" {
 		return out, errUpstreamUnavailable
@@ -28,13 +31,15 @@ func (s *Service) upstreamEvidence(ctx context.Context, j upstreamRotation, hash
  SELECT `+billingIdentityColumns+`,max(started_ms) sent,max(status) status,count(*) n
  FROM facts WHERE kind='billing' AND source_id=? AND upstream_key_hash=? AND at_ms>=? AND at_ms<=? AND started_ms>=?
  GROUP BY `+billingIdentityColumns+`), attempts AS (
- SELECT `+billingIdentityColumns+`,count(*) n,bool_and(outcome IN ('success','completed') AND response_completed IS DISTINCT FROM false) ok,
+ SELECT `+billingIdentityColumns+`,count(*) n,bool_and(coalesce(outcome IN ('success','completed'),false) AND response_completed IS DISTINCT FROM false AND (coalesce(terminal_kind,'') IN ('','completed') OR (NOT stream AND terminal_kind='unknown'))) ok,
+ bool_and(coalesce(outcome IN ('cancelled','client_cancelled','hedge_cancelled'),false)) cancelled,
  max(first_output_ms) latency FROM facts WHERE kind='attempt' AND source_id=? AND at_ms>=? AND at_ms<=?
  GROUP BY `+billingIdentityColumns+`)
  SELECT b.provider,b.endpoint,b.upstream_model,
  count(*) FILTER(WHERE b.n=1 AND a.n=1 AND a.ok AND b.status BETWEEN 200 AND 299),
  count(*) FILTER(WHERE b.status IN (401,403)),count(*) FILTER(WHERE b.status=429),
- count(*) FILTER(WHERE NOT a.ok OR b.status>=500),
+ count(*) FILTER(WHERE (NOT a.ok AND NOT a.cancelled) OR b.status>=500),
+ count(*) FILTER(WHERE a.n=1 AND a.cancelled AND b.status BETWEEN 200 AND 299),
  count(*) FILTER(WHERE b.n<>1 OR a.n IS DISTINCT FROM 1 OR b.status IS NULL),
  coalesce(percentile_disc(.95) WITHIN GROUP(ORDER BY a.latency) FILTER(WHERE a.ok),0),max(b.sent)
  FROM bills b LEFT JOIN attempts a USING (`+billingIdentityColumns+`)
@@ -46,7 +51,7 @@ func (s *Service) upstreamEvidence(ctx context.Context, j upstreamRotation, hash
 	for rows.Next() {
 		var provider, endpoint, model string
 		var row upstreamSamples
-		if err = rows.Scan(&provider, &endpoint, &model, &row.Completed, &row.Rejected, &row.Limited, &row.Failed, &row.Unknown, &row.P95, &row.Last); err != nil {
+		if err = rows.Scan(&provider, &endpoint, &model, &row.Completed, &row.Rejected, &row.Limited, &row.Failed, &row.Cancelled, &row.Unknown, &row.P95, &row.Last); err != nil {
 			return out, err
 		}
 		if _, ok := j.Providers[provider]; !ok {
@@ -56,6 +61,7 @@ func (s *Service) upstreamEvidence(ctx context.Context, j upstreamRotation, hash
 		out.Rejected += row.Rejected
 		out.Limited += row.Limited
 		out.Failed += row.Failed
+		out.Cancelled += row.Cancelled
 		out.Unknown += row.Unknown
 		out.P95 = max(out.P95, row.P95)
 		out.Last = max(out.Last, row.Last)

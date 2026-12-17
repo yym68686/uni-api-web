@@ -701,6 +701,27 @@ func TestUpstreamRotationAdminAndTaskPrivacy(t *testing.T) {
 	if w = request(f.owner, "POST", string(body)); w.Code != 409 {
 		t.Fatal("unexpected payload replay", w.Code)
 	}
+	update := func(action, tag string, want int) {
+		t.Helper()
+		body, _ := json.Marshal(upstreamCommand{Action: action, Operation: j.ID, ControlTag: tag, Confirmed: true})
+		result := request(f.owner, "POST", string(body))
+		if result.Code != want {
+			t.Fatalf("expected %d for %s, got %d", want, action, result.Code)
+		}
+	}
+	update("pause", "", 409)
+	update("pause", j.controlTag(), 200)
+	paused := f.read(j.ID)
+	if !paused.Held {
+		t.Fatal("HTTP pause not persisted")
+	}
+	update("cancel", j.controlTag(), 409)
+	update("resume", paused.controlTag(), 200)
+	update("pause", j.controlTag(), 409)
+	if f.read(j.ID).Held {
+		t.Fatal("stale pause changed current task")
+	}
+
 }
 
 func TestUpstreamRotationPersistentAdmin(t *testing.T) {
@@ -762,4 +783,154 @@ func TestUpstreamRotationInventoryAndRetry(t *testing.T) {
 	}
 	f.reports(next, 0)
 	f.step(next, "canary")
+}
+
+func TestUpstreamRotationScheduleSurvivesTransientChecks(t *testing.T) {
+	f := newUpstreamFixture(t)
+	ctx := context.Background()
+	db := f.s.control.db
+	f.evidence(tokenHash(f.old), 2, time.Now().Add(-2*time.Minute))
+	j, err := f.s.previewUpstream(ctx, f.owner, f.source, "chat", 1)
+	if err != nil || j.Reason != "" {
+		t.Fatal("preview failed", err, j.Reason)
+	}
+	cmd := upstreamCommand{Confirmed: true, Enabled: true, Exclusive: true, Binding: j.binding(), Revision: j.Revision, Days: 14}
+	if err = f.s.scheduleUpstream(ctx, j, cmd); err != nil {
+		t.Fatal(err)
+	}
+	run := func() {
+		t.Helper()
+		if _, e := db.Exec("UPDATE console_upstream_schedules SET next_run=now()-interval '1 minute'"); e != nil {
+			t.Fatal(e)
+		}
+		f.s.runUpstreamSchedule(ctx, f.source)
+	}
+	check := func(wantEnabled bool, wantReason string, wantTasks int) {
+		t.Helper()
+		var enabled, deferred bool
+		var reason string
+		var tasks int
+		if e := db.QueryRow("SELECT enabled,reason,next_run>now(),(SELECT count(*) FROM console_upstream_rotations) FROM console_upstream_schedules").Scan(&enabled, &reason, &deferred, &tasks); e != nil {
+			t.Fatal(e)
+		}
+		if enabled != wantEnabled || reason != wantReason || tasks != wantTasks || !deferred || f.creates != 0 || f.disables != 0 {
+			t.Fatalf("expected enabled=%v reason=%q jobs=%d and no remote writes, got enabled=%v reason=%q deferred=%v jobs=%d", wantEnabled, wantReason, wantTasks, enabled, reason, deferred, tasks)
+		}
+	}
+	if _, err = db.Exec("UPDATE console_credential_reports SET seen_at=now()-interval '1 hour'"); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	check(true, "roster", 0)
+	f.reports(j, 0)
+	f.s.cfg.AdminUsername = "other-admin"
+	run()
+	check(true, "owner_unverified", 0)
+	f.s.cfg.AdminUsername = f.owner
+	f.limited = true
+	run()
+	check(true, "policy_unsupported", 0)
+	f.limited = false
+	run()
+	check(true, "", 1)
+}
+
+func TestUpstreamRotationScheduleRejectsChangedConsumers(t *testing.T) {
+	f := newUpstreamFixture(t)
+	ctx := context.Background()
+	f.evidence(tokenHash(f.old), 2, time.Now().Add(-time.Minute))
+	j, err := f.s.previewUpstream(ctx, f.owner, f.source, "chat", 1)
+	if err != nil || j.Reason != "" {
+		t.Fatal(err, j.Reason)
+	}
+	cmd := upstreamCommand{Confirmed: true, Enabled: true, Exclusive: true, Binding: j.binding(), Revision: j.Revision, Days: 7}
+	if err = f.s.scheduleUpstream(ctx, j, cmd); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.control.db.Exec("UPDATE console_sub_targets SET encrypted_key='',remote_key_id=0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.control.db.Exec("UPDATE console_upstream_schedules SET next_run=now()-interval '1 day'"); err != nil {
+		t.Fatal(err)
+	}
+	f.s.runUpstreamSchedule(ctx, f.source)
+	var disabled bool
+	err = f.s.control.db.QueryRow("SELECT NOT enabled AND reason='binding_changed' AND NOT EXISTS(SELECT 1 FROM console_upstream_rotations) FROM console_upstream_schedules").Scan(&disabled)
+	if err != nil || !disabled {
+		t.Fatal("a changed consumer binding must require fresh authorization", err)
+	}
+}
+
+func TestUpstreamRotationPausePreservesPolicyAndSafetyChecks(t *testing.T) {
+	f := newUpstreamFixture(t)
+	ctx := context.Background()
+	j := f.step(f.start(), "preloading")
+	f.reports(j, 0)
+	if err := f.s.holdUpstream(ctx, j, true); err != nil {
+		t.Fatal(err)
+	}
+	held := f.step(j, "preloading")
+	if !held.Held || held.Reason != "held" || held.controlTag() == j.controlTag() || held.Weight != 0 || held.Generation != j.Generation || held.Candidate != j.Candidate {
+		t.Fatal("paused preloading changed the dispatched policy or lost its control revision")
+	}
+	if err := f.s.holdUpstream(ctx, j, false); !errors.Is(err, errUpstreamConflict) {
+		t.Fatal("stale confirmation resumed a paused task", err)
+	}
+	if err := f.s.holdUpstream(ctx, held, false); err != nil {
+		t.Fatal(err)
+	}
+	j = f.step(held, "canary")
+	f.reports(j, 0)
+	if err := f.s.holdUpstream(ctx, j, true); err != nil {
+		t.Fatal(err)
+	}
+	j = f.elapsed(j, 6*time.Minute)
+	f.evidence(j.Candidate, 10, time.Now().Add(-time.Minute))
+	j = f.step(j, "canary")
+	if j.Reason != "held" || j.Samples.Completed != 10 || j.Weight != 1 {
+		t.Fatal("paused canary did not retain its traffic share and collect evidence")
+	}
+	if _, err := f.s.control.db.Exec(`UPDATE console_credential_reports SET report=jsonb_set(report,'{upstream,check}','"rejected"')`); err != nil {
+		t.Fatal(err)
+	}
+	j = f.step(j, "rolling_back")
+	if j.Held || j.Reason != "rejected" || j.Weight != 0 {
+		t.Fatal("a pause suppressed automatic canary rollback", j.Reason)
+	}
+	if err := f.s.holdUpstream(ctx, j, true); !errors.Is(err, errUpstreamConflict) {
+		t.Fatal("held rollback")
+	}
+	f.reports(j, 0)
+	f.step(j, "cancelled")
+	if f.creates != 1 || f.disables != 0 {
+		t.Fatal("pause triggered extra site writes")
+	}
+}
+
+func TestUpstreamRotationExcludesCancellationsButRejectsBrokenStreams(t *testing.T) {
+	f := newUpstreamFixture(t)
+	at := time.Now().Add(-time.Minute)
+	hash := tokenHash(f.old)
+	var events []Fact
+	for _, outcome := range []string{"client_cancelled", "hedge_cancelled", "cancelled", "success", "failed/upstream_response_failed"} {
+		b := attributedFact(randomID(), "caller", at)
+		b.UpstreamKeyHash = hash
+		b.UpstreamBase = rotationSite
+		b.Provider = "chat"
+		b.Status = 200
+		a := b
+		a.Kind, a.EventID, a.Outcome = "attempt", b.EventID+"-end", outcome
+		done := outcome == "success"
+		a.ResponseCompleted = &done
+		a.UpstreamKeyHash, a.UpstreamBase, a.BillingRequestIDs = "", "", nil
+		events = append(events, b, a)
+	}
+	ctx := context.Background()
+	if err := f.s.engine.Import(ctx, randomID(), "v1", events); err != nil {
+		t.Fatal(err)
+	}
+	s, err := f.s.upstreamEvidence(ctx, upstreamRotation{Source: f.source, Providers: map[string]int{"chat": 0}}, hash, at.Add(-2*time.Minute).UnixMilli(), time.Now().UnixMilli())
+	if err != nil || s.Cancelled != 3 || s.Failed != 1 || s.Completed != 1 || s.Unknown != 0 {
+		t.Fatalf("incorrectly classified attempt outcomes: %+v %v", s, err)
+	}
 }

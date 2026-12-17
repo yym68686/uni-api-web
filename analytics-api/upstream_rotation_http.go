@@ -12,18 +12,19 @@ import (
 )
 
 type upstreamCommand struct {
-	Action    string `json:"action"`
-	Operation string `json:"operation_id"`
-	Provider  string `json:"provider"`
-	Slot      int    `json:"slot"`
-	Binding   string `json:"binding"`
-	Revision  int64  `json:"revision"`
-	Confirmed bool   `json:"confirmed"`
-	Exclusive bool   `json:"exclusive"`
-	Candidate string `json:"candidate"`
-	RemoteID  int64  `json:"remote_id"`
-	Days      int    `json:"interval_days"`
-	Enabled   bool   `json:"enabled"`
+	Action     string `json:"action"`
+	Operation  string `json:"operation_id"`
+	ControlTag string `json:"control_tag"`
+	Provider   string `json:"provider"`
+	Slot       int    `json:"slot"`
+	Binding    string `json:"binding"`
+	Revision   int64  `json:"revision"`
+	Confirmed  bool   `json:"confirmed"`
+	Exclusive  bool   `json:"exclusive"`
+	Candidate  string `json:"candidate"`
+	RemoteID   int64  `json:"remote_id"`
+	Days       int    `json:"interval_days"`
+	Enabled    bool   `json:"enabled"`
 }
 
 var upstreamOperationPattern = regexp.MustCompile("^[0-9a-zA-Z_-]{16,80}$")
@@ -152,13 +153,18 @@ func (s *Service) upstreamAdmin(w http.ResponseWriter, r *http.Request) {
 			upstreamError(w, err)
 			return
 		}
-	case "cancel", "recheck", "archive":
+	case "cancel", "recheck", "archive", "pause", "resume":
 		j, enc, e := s.readUpstream(ctx, owner, source, in.Operation)
-		if e != nil || !in.Confirmed || j.finished() {
+		if e != nil || !in.Confirmed || j.finished() || in.ControlTag != j.controlTag() {
 			upstreamError(w, errUpstreamConflict)
 			return
 		}
-		if in.Action == "archive" {
+		if in.Action == "pause" || in.Action == "resume" {
+			if err = s.holdUpstream(ctx, j, in.Action == "pause"); err != nil {
+				upstreamError(w, err)
+				return
+			}
+		} else if in.Action == "archive" {
 			if err = s.archiveUpstream(ctx, j); err != nil {
 				upstreamError(w, err)
 				return
@@ -259,7 +265,7 @@ func (s *Service) upstreamStatus(ctx context.Context, w http.ResponseWriter, own
 		tasks = append(tasks, map[string]any{"operation_id": j.ID, "providers": j.Providers, "provider": j.Provider, "slot": j.Slot, "stage": j.Stage, "reason": j.Reason,
 			"sealed": j.Sealed, "generation": j.Generation, "revision": j.Revision, "weight": j.Weight, "shared": j.Shared, "samples": j.Samples,
 			"since_ms": j.Since, "quiet_since": j.QuietSince, "started_ms": j.Started, "finished": j.finished(), "external": j.Account == "",
-			"can_archive": j.canArchive(), "can_cancel": !j.finished() && !j.Sealed && j.Stage != "creating" && j.Stage != "rolling_back" && (j.Account != "" || j.Weight < 100)})
+			"can_archive": j.canArchive(), "can_cancel": j.canCancel(), "control_tag": j.controlTag(), "can_hold": j.deliversCandidate(), "held": j.Held})
 	}
 	if err = rows.Err(); err != nil {
 		upstreamError(w, err)
@@ -279,12 +285,18 @@ func (s *Service) scheduleUpstream(ctx context.Context, j upstreamRotation, in u
 	if !j.Managed || j.Reason != "" || !in.Exclusive || in.Days < 1 || in.Days > 365 || in.Revision != j.Revision {
 		return errUpstreamUnavailable
 	}
-	_, err := s.control.db.ExecContext(ctx, `INSERT INTO console_upstream_schedules(source_id,owner,account_id,group_id,provider,slot,binding,interval_days,next_run,enabled)
+	result, err := s.control.db.ExecContext(ctx, `INSERT INTO console_upstream_schedules(source_id,owner,account_id,group_id,provider,slot,binding,interval_days,next_run,enabled)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+$8::integer*interval '1 day',true)
  ON CONFLICT(source_id,account_id,group_id) DO UPDATE SET enabled=true,provider=excluded.provider,slot=excluded.slot,binding=excluded.binding,
  interval_days=excluded.interval_days,next_run=excluded.next_run,reason='' WHERE console_upstream_schedules.owner=excluded.owner`,
 		j.Source, j.Owner, j.Account, j.Group, j.Provider, j.Slot, j.binding(), in.Days)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, e := result.RowsAffected(); e != nil || n != 1 {
+		return errUpstreamConflict
+	}
+	return nil
 }
 
 func (s *Service) runUpstreamSchedule(ctx context.Context, source string) {
@@ -294,7 +306,7 @@ func (s *Service) runUpstreamSchedule(ctx context.Context, source string) {
 	err := s.control.db.QueryRowContext(ctx, `SELECT account_id,owner,group_id,provider,slot,binding FROM console_upstream_schedules
  WHERE enabled AND source_id=$1 AND next_run<=now() AND NOT EXISTS(SELECT 1 FROM console_upstream_rotations WHERE source_id=$1 AND NOT finished AND stage<>'awaiting_external')
  ORDER BY next_run LIMIT 1`, source).Scan(&account, &owner, &group, &provider, &slot, &binding)
-	if err != nil || !s.upstreamOwner(ctx, owner) {
+	if err != nil {
 		return
 	}
 	unlock, err := s.control.lockControls(ctx, "upstream:"+source)
@@ -310,11 +322,21 @@ func (s *Service) runUpstreamSchedule(ctx context.Context, source string) {
 	if n, _ := result.RowsAffected(); n != 1 {
 		return
 	}
+	// Delay a schedule whose owner can no longer be verified so that it
+	// cannot starve all later schedules. Recheck ownership on every run.
+	if !s.upstreamOwner(ctx, owner) {
+		_, _ = s.control.db.ExecContext(ctx, `UPDATE console_upstream_schedules SET reason='owner_unverified'
+ WHERE source_id=$1 AND account_id=$2 AND group_id=$3 AND owner=$4 AND binding=$5`, source, account, group, owner, binding)
+		return
+	}
 	j, e := s.previewUpstream(ctx, owner, source, provider, slot)
 	reason := "read_failed"
 	if e == nil {
 		reason = j.Reason
-		if binding != j.binding() || !j.Managed || j.Account != account || j.Group != group {
+		// A blocked preview is incomplete (for example, while waiting for a
+		// gateway it has no remote permissions). Only a completed comparison
+		// can invalidate the operator's binding. Neither path may start a job.
+		if reason == "" && (binding != j.binding() || !j.Managed || j.Account != account || j.Group != group) {
 			reason = "binding_changed"
 		}
 		if reason == "" {

@@ -27,6 +27,9 @@ function result(id: string) {
         providers: preview.providers,
         stage: "draining",
         weight: 100,
+        control_tag: "inspection-1",
+        can_hold: true,
+        held: false,
         can_cancel: true,
         generation: 5,
         reason: "draining",
@@ -181,4 +184,61 @@ it("only schedules on explicit confirmation and never includes the candidate", a
   await screen.findByText("自动轮换已启用");
   expect(button("关闭定时")).toBeEnabled();
   expect(enabled).toBe(true);
+});
+
+it("binds pause and resume to the last observed task and never submits new material", async () => {
+  let held = false;
+  let current = "inspection-1";
+  const actions: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string, o: RequestInit) => {
+      if (o.method === "POST") {
+        const command = JSON.parse(String(o.body));
+        expect(command.operation_id).toBe("in-progress");
+        expect(command.control_tag).toBe(current);
+        expect(command.candidate).toBeUndefined();
+        actions.push(command.action);
+        held = command.action === "pause";
+        current = "inspection-" + (actions.length + 1);
+      }
+      const response = result("in-progress");
+      response.tasks[0].held = held;
+      response.tasks[0].control_tag = current;
+      return Response.json(response);
+    }),
+  );
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "暂停推进" }));
+  await screen.findByText(/已暂停推进/);
+  expect(screen.getByText("100%")).toBeInTheDocument();
+  await waitFor(() => expect(button("恢复推进")).toBeEnabled());
+  fireEvent.click(button("恢复推进"));
+  await screen.findByRole("button", { name: "暂停推进" });
+  expect(actions).toEqual(["pause", "resume"]);
+});
+
+it("discards a rollback confirmation if the observed generation changes", async () => {
+  let tag = "first";
+  let writes = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string, o: RequestInit) => {
+      if (o.method === "POST") writes++;
+      const res = result("in-progress");
+      res.tasks[0].control_tag = tag;
+      return Response.json(res);
+    }),
+  );
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "停止轮换" }));
+  fireEvent.click(screen.getByLabelText(/确认原密钥仍然可信/));
+  expect(button("确认回退")).toBeEnabled();
+  tag = "second";
+  fireEvent.click(button("刷新"));
+  await screen.findByRole("button", { name: "停止轮换" });
+  expect(
+    screen.queryByRole("button", { name: "确认回退" }),
+  ).not.toBeInTheDocument();
+  expect(writes).toBe(0);
 });

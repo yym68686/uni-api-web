@@ -273,7 +273,7 @@ func (s *Service) nextUpstream(ctx context.Context) {
 	source := os.Getenv("ROTATION_SOURCE_ID")
 	var id string
 	err := s.control.db.QueryRowContext(ctx, `SELECT operation_id FROM console_upstream_rotations WHERE source_id=$1 AND NOT finished
- AND next_run<=clock_timestamp() AND stage NOT IN ('awaiting_external','paused') ORDER BY next_run LIMIT 1`, source).Scan(&id)
+ AND next_run<=clock_timestamp() AND stage<>'awaiting_external' ORDER BY next_run LIMIT 1`, source).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.runUpstreamSchedule(ctx, source)
 		return
@@ -353,7 +353,7 @@ func (s *Service) stepUpstream(ctx context.Context, source, id string) error {
 		return s.prepareUpstream(ctx, j, encrypted)
 	case "revoking", "cleaning":
 		return s.finishUpstream(ctx, j, encrypted)
-	case "awaiting_external", "paused":
+	case "awaiting_external":
 		return nil
 	case "preloading", "canary", "expanding", "draining", "rolling_back":
 		return s.advanceUpstream(ctx, j, encrypted)
@@ -449,7 +449,7 @@ func (s *Service) advanceUpstream(ctx context.Context, j upstreamRotation, encry
 	}
 	eligible := j.Weight == 0 || j.sampleBlock(now) == ""
 	var lastUsed int64
-	if eligible && j.Account != "" && j.Stage != "rolling_back" {
+	if eligible && !j.Held && j.Account != "" && j.Stage != "rolling_back" {
 		previous, e := s.remoteUpstream(ctx, &j, j.PreviousID, j.Previous)
 		if e != nil || !j.remoteMatches(previous) {
 			return errUpstreamUnavailable
@@ -482,6 +482,14 @@ func (s *Service) advanceUpstream(ctx context.Context, j upstreamRotation, encry
 	}
 	if j.Reason == "" && j.Weight > 0 {
 		j.Reason = j.sampleBlock(now)
+	}
+	// Pausing holds the traffic share, not the health checks. Rejections
+	// can still withdraw a canary and no quiet time accrues during the hold.
+	if j.Held {
+		j.QuietSince = 0
+		if j.Reason == "" {
+			j.Reason = "held"
+		}
 	}
 	if j.Reason == "" {
 		switch j.Stage {
@@ -557,6 +565,7 @@ func (s *Service) advanceUpstream(ctx context.Context, j upstreamRotation, encry
 			// Freeze new candidate admissions at the next generation. Retain
 			// the original for existing requests, without replaying any attempt.
 			j.Stage = "rolling_back"
+			j.Held = false
 			j.Weight = 0
 			if err = advanceUpstreamPolicy(ctx, tx, &j, policy); err != nil {
 				return err
@@ -695,8 +704,35 @@ func (s *Service) finishUpstream(ctx context.Context, j upstreamRotation, encryp
 	return nil
 }
 
+// Keep the current rollout installed. A pause is durable across restarts,
+// including a subsequent worker read or a credit update on this source.
+func (s *Service) holdUpstream(ctx context.Context, viewed upstreamRotation, hold bool) error {
+	tx, err := s.control.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	current, enc, err := loadUpstream(ctx, tx, viewed.Source, viewed.ID, true)
+	if err != nil {
+		return err
+	}
+	if current.Owner != viewed.Owner || !current.deliversCandidate() || current.Sealed || current.controlTag() != viewed.controlTag() || current.Held == hold {
+		return errUpstreamConflict
+	}
+	current.Held = hold
+	current.ControlRevision++
+	current.QuietSince = 0
+	if current.Reason == "held" {
+		current.Reason = ""
+	}
+	if err = saveUpstream(ctx, tx, current, enc, current.Owner, 0); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Service) cancelUpstream(ctx context.Context, j upstreamRotation, encrypted string) error {
-	if j.Sealed || j.finished() || j.Stage == "creating" {
+	if !j.canCancel() {
 		return errUpstreamConflict
 	}
 	if j.Weight == 100 {
@@ -736,7 +772,7 @@ func (s *Service) cancelUpstream(ctx context.Context, j upstreamRotation, encryp
 			return err
 		}
 	}
-	j.Weight, j.Stage, j.Reason = 0, "rolling_back", ""
+	j.Weight, j.Stage, j.Reason, j.Held = 0, "rolling_back", "", false
 	if err = advanceUpstreamPolicy(ctx, tx, &j, p); err != nil {
 		return err
 	}

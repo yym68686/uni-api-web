@@ -36,6 +36,9 @@ type Task = {
   reason: string;
   sealed: boolean;
   can_cancel: boolean;
+  control_tag: string;
+  can_hold?: boolean;
+  held?: boolean;
   can_archive?: boolean;
   external: boolean;
   finished: boolean;
@@ -43,6 +46,8 @@ type Task = {
   revision: number;
   samples: {
     completed: number;
+    cancelled?: number;
+    unknown?: number;
     rejected: number;
     limited: number;
     failed: number;
@@ -77,6 +82,8 @@ const stageNames: Record<string, string> = {
   archived: "已归档 · 上游待人工核对",
 };
 const reasons: Record<string, string> = {
+  held: "管理员已暂停推进，仍会检查凭据拒绝和流量异常。",
+  owner_unverified: "管理员身份暂时无法确认，将延后核对。",
   unsupported_slot: "仅支持绑定 HTTPS 站点的普通 API Key。",
   multiple_sites: "同一密钥用于不同站点，需要先核对所有引用。",
   duplicate_slot: "同一渠道中存在重复密钥，请先合并。",
@@ -158,7 +165,7 @@ function Panel({ source, provider, slot }: Location) {
   const [remote, setRemote] = useState("");
   const [exclusive, setExclusive] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
-  const [cancel, setCancel] = useState(false);
+  const [confirmTag, setConfirmTag] = useState<string>();
   const [days, setDays] = useState<number>();
   const secret = useRef<HTMLInputElement>(null);
   const requestInFlight = useRef(false);
@@ -173,6 +180,7 @@ function Panel({ source, provider, slot }: Location) {
   });
   const latest = status.data?.tasks.find((t) => t.providers[provider] === slot);
   const active = latest && !latest.finished ? latest : undefined;
+  const cancel = !!confirmTag && confirmTag === active?.control_tag;
   const preview = useQuery({
     queryKey: [...queryKey, "preview", provider, slot],
     queryFn: ({ signal }) =>
@@ -271,7 +279,14 @@ function Panel({ source, provider, slot }: Location) {
     if (!active) await preview.refetch();
   }
   async function submit(
-    action: "start" | "cancel" | "recheck" | "schedule" | "archive",
+    action:
+      | "start"
+      | "cancel"
+      | "recheck"
+      | "schedule"
+      | "archive"
+      | "pause"
+      | "resume",
     enable = false,
   ) {
     if (requestInFlight.current || uncertain) return;
@@ -286,6 +301,7 @@ function Panel({ source, provider, slot }: Location) {
         provider,
         slot,
         operation_id: op,
+        control_tag: active?.control_tag,
         confirmed: true,
         exclusive,
         binding: p?.binding,
@@ -320,7 +336,7 @@ function Panel({ source, provider, slot }: Location) {
         client.setQueryData(queryKey, result);
         await status.refetch();
       }
-      setCancel(false);
+      setConfirmTag(undefined);
       setConfirmed(false);
       setExclusive(false);
     } catch (e) {
@@ -374,9 +390,37 @@ function Panel({ source, provider, slot }: Location) {
                 </div>
               ))}
             </dl>
+            {active.can_hold && (
+              <div className="ur-hold">
+                <span>
+                  {active.held
+                    ? "已暂停推进，保持当前份额。异常保护仍然生效。"
+                    : active.weight === 100
+                      ? "暂停可推迟旧版停用。恢复后重新计算静默时间。"
+                      : "暂停可保持当前份额，继续收集请求结果。"}
+                </span>
+                <button
+                  type="button"
+                  className="button small"
+                  disabled={
+                    busy || cancel || !!status.error || !active.control_tag
+                  }
+                  onClick={() => void submit(active.held ? "resume" : "pause")}
+                >
+                  {active.held ? "恢复推进" : "暂停推进"}
+                </button>
+              </div>
+            )}
             <p>
               {explain(active.reason) ||
                 "后台会继续核对各实例的状态，关闭窗口不影响进度。"}
+            </p>
+            <p>
+              已取消 {active.samples.cancelled ?? 0} · 待核对{" "}
+              {active.samples.unknown ?? 0} · 首包 P95{" "}
+              {active.samples.p95_ms > 0
+                ? Math.round(active.samples.p95_ms) + " ms"
+                : "暂无数据"}
             </p>
             <References items={active.providers} />
             <h4>
@@ -424,7 +468,9 @@ function Panel({ source, provider, slot }: Location) {
                 ? "外部管理"
                 : p.kind === "newapi"
                   ? "New API"
-                  : "Sub2API"}
+                  : p.kind === "sub2api"
+                    ? "Sub2API"
+                    : "待核对站点"}
             </p>
             <References items={p.providers} />
             <p>
@@ -438,8 +484,8 @@ function Panel({ source, provider, slot }: Location) {
             </p>
             {p.can_start && (
               <p>
-                按 1% → 10% → 100%
-                使用自然流量，不额外发送收费推理。灰度首批请求仍可能失败。
+                在原密钥流量内按 1% → 10% → 100%
+                放量。样本不足时等待自然流量，不额外发送收费推理。灰度首批请求仍可能失败。
                 {p.kind === "external"
                   ? "外部管理的密钥须自行核对授权与额度，全量后需在站点停用旧版。"
                   : "校验分组、模型和费率。封闭回退后仅能向新版本恢复。"}
@@ -485,10 +531,6 @@ function Panel({ source, provider, slot }: Location) {
                     )}
                   </div>
                 )}
-                <p>
-                  仅使用原密钥的流量做 1% → 10% → 100%
-                  验证。无需追加付费探测，低流量时会等待。
-                </p>
                 {external && (
                   <p className="ur-warning">
                     请在站点核对权限、配额、费率和有效期。切换后由你在站点停用旧密钥，系统无法自动确认撤销。
@@ -513,6 +555,11 @@ function Panel({ source, provider, slot }: Location) {
                   已核对使用范围、权限和费用，允许双版本并行
                 </label>
               </>
+            )}
+            {p.schedule && !p.schedule.enabled && p.schedule.reason && (
+              <p className="ur-warning">
+                自动轮换已关闭。{explain(p.schedule.reason)}
+              </p>
             )}
             {(p.automatic || p.schedule?.enabled) && (
               <div className="ur-schedule">
@@ -550,7 +597,15 @@ function Panel({ source, provider, slot }: Location) {
                 >
                   {p.schedule?.enabled ? "关闭定时" : "启用定时"}
                 </button>
-                {p.schedule?.reason && (
+                {p.schedule?.enabled && p.schedule.next_ms > 0 && (
+                  <small>
+                    下次核对时间为{" "}
+                    {new Date(p.schedule.next_ms).toLocaleString("zh-CN", {
+                      hour12: false,
+                    })}
+                  </small>
+                )}
+                {p.schedule?.enabled && p.schedule.reason && (
                   <small>{explain(p.schedule.reason)}</small>
                 )}
               </div>
@@ -596,9 +651,9 @@ function Panel({ source, provider, slot }: Location) {
             {(active.can_cancel || active.can_archive) && (
               <button
                 className="button small"
-                disabled={busy}
+                disabled={busy || !active.control_tag || !!status.error}
                 onClick={() => {
-                  setCancel(!cancel);
+                  setConfirmTag(cancel ? undefined : active.control_tag);
                   setConfirmed(false);
                 }}
               >
@@ -614,7 +669,7 @@ function Panel({ source, provider, slot }: Location) {
             {cancel ? (
               <button
                 className="button small"
-                disabled={!confirmed || busy}
+                disabled={!confirmed || busy || !!status.error}
                 onClick={() =>
                   void submit(active.can_archive ? "archive" : "cancel")
                 }
@@ -625,7 +680,7 @@ function Panel({ source, provider, slot }: Location) {
               (!active.external || active.stage === "preloading") && (
                 <button
                   className="button small primary"
-                  disabled={busy}
+                  disabled={busy || !active.control_tag || !!status.error}
                   onClick={() => void submit("recheck")}
                 >
                   重新核对

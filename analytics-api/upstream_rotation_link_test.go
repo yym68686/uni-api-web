@@ -224,7 +224,13 @@ func TestUpstreamRotationTwoProcesses(t *testing.T) {
 	}
 	wait("baseline", func() bool {
 		b, e := s.upstreamEvidence(ctx, j, j.Previous, time.Now().Add(-time.Minute).UnixMilli(), time.Now().UnixMilli())
-		return e == nil && b.Completed >= 2
+		if e != nil {
+			t.Fatal("baseline evidence", e)
+		}
+		if b.Failed != 0 {
+			t.Fatalf("buffered success classified as failure: complete=%d failed=%d", b.Completed, b.Failed)
+		}
+		return b.Completed >= 2
 	})
 	long, e := send(0, true)
 	if e != nil {
