@@ -15,7 +15,8 @@
 | ROTATION_BINDINGS | JSON 数组。每条记录提供 channel_id、caller_id、workload、label，可选 split_control 和 rotation_days |
 | ROTATION_OPERATOR_TOKEN | 仅控制台部署持有。仅授权对应来源的运维操作 |
 | ROTATION_LINK_KEY | 控制台持有主密钥。各消费服务分别持有派生密钥 |
-| UNI_API_MANAGEMENT_TOKEN、UNI_API_CONFIG_ACCESS_TOKEN | 控制台到网关的观察管理身份与配置管理身份 |
+| UNI_API_MANAGEMENT_TOKEN | 控制台网关观察身份。可以在 Responses、Chat、Messages、SystemOne 和 Gemini 原生接口上携带目标渠道执行定向检测，网关继续校验渠道与协议 |
+| UNI_API_CONFIG_ACCESS_TOKEN | 控制台到网关的配置管理身份 |
 | FACTS_INGEST_TOKEN、UNI_API_RUNTIME_CONFIG_TOKEN、UNI_API_CONTROL_RESTORE_TOKEN | 网关到控制台的统计、托管同步和恢复身份 |
 | ROTATION_STRICT_ROLES | 确认各独立身份已工作后设为 true，关闭历史兼容认证 |
 | ROTATION_QUIET_WINDOW | 默认 2m。最少 30s，配合全部实例与旧请求排空回执使用 |
