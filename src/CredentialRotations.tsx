@@ -36,6 +36,7 @@ interface Receipt {
   accepted: string[];
   activity: Record<string, Activity>;
   boot_id: string;
+  instance_id: string;
   applied_revision: number;
   revision: number;
 }
@@ -94,13 +95,14 @@ export function CredentialRotations({ source }: { source: string }) {
   const path =
     "/v1/sources/" + encodeURIComponent(source) + "/credential-rotations";
   const [selection, setSelection] = useState("");
-  const [message, setMessage] = useState("");
+  const [uncertain, setUncertain] = useState(false);
   const [busy, setBusy] = useState(false);
   const query = useQuery({
     queryKey: ["credential-rotations", source],
     queryFn: ({ signal }) => controlRequest<Status>(path, { signal }),
     refetchInterval: (q) =>
       q.state.data?.jobs.some((j) => !final.has(j.state)) ? 5000 : 30000,
+    staleTime: 0,
     retry: false,
   });
   const data = query.data;
@@ -139,6 +141,7 @@ export function CredentialRotations({ source }: { source: string }) {
         data.consumers?.filter((c) => c.channel_id === b.channel_id).length ===
           data.expected_consumers,
     );
+  const locked = busy || query.isError || query.isFetching || uncertain;
   const canStart =
     ready && bound && !data?.jobs.some((j) => !final.has(j.state));
   const due =
@@ -149,14 +152,15 @@ export function CredentialRotations({ source }: { source: string }) {
         )
       : null;
   async function perform(action: string) {
-    if (!selected || !data || busy) return;
+    if (!selected || !data || locked) return;
     if (
       action === "emergency_revoke" &&
-      !window.confirm("立即撤销会拒绝仍使用旧版的请求，且无法回退。确认继续？")
+      !window.confirm(
+        `立即撤销旧版 ${alias(current?.old_id)} 会拒绝仍使用它的请求，且无法回退。确认继续？`,
+      )
     )
       return;
     setBusy(true);
-    setMessage("正在提交");
     try {
       await controlRequest<Job>(path, {
         method: "POST",
@@ -168,9 +172,8 @@ export function CredentialRotations({ source }: { source: string }) {
           expected_revision: data.applied_revision,
         }),
       });
-      setMessage("已受理，等待各服务确认");
     } catch {
-      setMessage("提交结果待核对，请刷新查看任务状态");
+      setUncertain(true);
     } finally {
       await query.refetch();
       setBusy(false);
@@ -182,8 +185,11 @@ export function CredentialRotations({ source }: { source: string }) {
         <strong>业务密钥</strong>
         <button
           className="button small"
-          disabled={busy}
-          onClick={() => void query.refetch()}
+          disabled={busy || query.isFetching}
+          onClick={async () => {
+            const result = await query.refetch();
+            if (result.isSuccess) setUncertain(false);
+          }}
         >
           刷新
         </button>
@@ -195,12 +201,15 @@ export function CredentialRotations({ source }: { source: string }) {
             ? "正在读取版本"
             : !selected
               ? "此来源尚未绑定消费渠道"
-              : message ||
-                (ready
-                  ? bound
-                    ? "网关与消费进程已确认"
-                    : "等待全部消费进程确认"
-                  : "等待身份分离和网关确认")}
+              : busy
+                ? "正在提交"
+                : uncertain
+                  ? "提交结果待核对，请刷新查看任务状态"
+                  : ready
+                    ? bound
+                      ? "网关与消费进程已确认"
+                      : "等待全部消费进程确认"
+                    : "等待身份分离和网关确认"}
       </div>
       {selected && data && (
         <>
@@ -210,7 +219,6 @@ export function CredentialRotations({ source }: { source: string }) {
               value={selected.channel_id}
               onChange={(e) => {
                 setSelection(e.target.value);
-                setMessage("");
               }}
               disabled={busy}
             >
@@ -295,6 +303,10 @@ export function CredentialRotations({ source }: { source: string }) {
                       : "暂无完成的业务样本"}
                   </small>
                   <small>
+                    拒绝 {records.reduce((v, a) => v + a.rejected, 0)} · 失败{" "}
+                    {records.reduce((v, a) => v + a.failed, 0)}
+                  </small>
+                  <small>
                     最近使用{" "}
                     {last ? new Date(last).toLocaleString() : "暂无样本"}
                   </small>
@@ -302,11 +314,15 @@ export function CredentialRotations({ source }: { source: string }) {
               );
             })}
           </div>
-          <div className="rot-actions">
+          <fieldset
+            className="rot-actions"
+            aria-label="轮换操作"
+            disabled={locked}
+          >
             {!active && (
               <button
                 className="button primary"
-                disabled={busy || !canStart || query.isError}
+                disabled={!canStart}
                 onClick={() => void perform("start")}
               >
                 轮换密钥
@@ -318,7 +334,6 @@ export function CredentialRotations({ source }: { source: string }) {
               ) && (
                 <button
                   className="button small"
-                  disabled={busy}
                   onClick={() => void perform("cancel")}
                 >
                   取消轮换
@@ -327,7 +342,6 @@ export function CredentialRotations({ source }: { source: string }) {
             {active && current.state === "draining" && !current.no_rollback && (
               <button
                 className="button small"
-                disabled={busy}
                 onClick={() => void perform("rollback")}
               >
                 安全回退
@@ -336,7 +350,6 @@ export function CredentialRotations({ source }: { source: string }) {
             {active && current.state === "draining" && (
               <button
                 className="button small"
-                disabled={busy}
                 onClick={() => void perform("emergency_revoke")}
               >
                 紧急撤销旧版
@@ -352,13 +365,36 @@ export function CredentialRotations({ source }: { source: string }) {
               ].includes(current.reason ?? "") && (
                 <button
                   className="button small"
-                  disabled={busy}
                   onClick={() => void perform("revalidate")}
                 >
                   核对并重新验证
                 </button>
               )}
-          </div>
+          </fieldset>
+          <details>
+            <summary>实例与排空回执</summary>
+            {gateways.map((g) => (
+              <div className="rot-heading" key={g.boot_id}>
+                <span>
+                  网关 {alias(g.instance_id)} · {g.boot_id.slice(0, 16)}
+                </span>
+                <span>
+                  配置 {g.applied_revision} · 策略 {g.revision}
+                </span>
+              </div>
+            ))}
+            {processes.map((p) => (
+              <div className="rot-heading" key={p.worker}>
+                <span>
+                  消费进程 {alias(p.worker)} · 第 {p.generation} 代
+                </span>
+                <span>
+                  版本 {alias(p.active_id)}
+                  {current?.consumers?.includes(p.worker) && " · 已排空"}
+                </span>
+              </div>
+            ))}
+          </details>
           {jobs.length > 0 && (
             <details>
               <summary>轮换记录</summary>
@@ -366,6 +402,7 @@ export function CredentialRotations({ source }: { source: string }) {
                 <div className="rot-heading" key={j.operation_id}>
                   <time>{new Date(j.updated_at).toLocaleString()}</time>
                   <span>{phaseNames[j.state] ?? j.state}</span>
+                  <code>{alias(j.operation_id)}</code>
                 </div>
               ))}
             </details>
