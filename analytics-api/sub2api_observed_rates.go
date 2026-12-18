@@ -158,6 +158,7 @@ func readSubObservedRatesQuery(ctx context.Context, db controlQueryDB, owner, ac
 type subChannelModelRate struct {
 	Quote       *subRateQuote `json:"quote,omitempty"`
 	Coefficient float64       `json:"coefficient,omitempty"`
+	DefaultRate *float64      `json:"default_rate,omitempty"`
 	Name        string        `json:"name"`
 	Rate        *float64      `json:"rate"`
 	RateSource  string        `json:"rate_source,omitempty"`
@@ -248,6 +249,7 @@ func subChannelModelRates(channels []subInstalledChannel, refs []subChannelRef, 
 				}
 				if len(providerGroups[channel.SourceID+"\n"+channel.Provider]) == 1 {
 					candidate.Coefficient = siteRateCoefficient(group.RateCoefficient)
+					candidate.DefaultRate = subValidCost(group.Rate)
 					// Detection rates on refs already include the site coefficient.
 					rawDetection := detection
 					rawDetection.Rate = rateNumber(detection.Rate / candidate.Coefficient)
@@ -285,6 +287,9 @@ func mergeSubChannelRates(a, b subChannelModelRate) subChannelModelRate {
 	}
 	if a.Coefficient != b.Coefficient {
 		a.Coefficient = 0
+	}
+	if a.DefaultRate == nil || b.DefaultRate == nil || *a.DefaultRate != *b.DefaultRate {
+		a.DefaultRate = nil
 	}
 	if a.Quote == nil || b.Quote == nil || *a.Quote != *b.Quote {
 		a.Quote = nil

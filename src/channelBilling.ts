@@ -23,6 +23,7 @@ export function channelBilling(row: Channel, imports?: SubImports): Channel {
   const label = observed?.name ?? imports?.labels?.[source]?.[row.provider];
   const quote = observed?.quote;
   const rate = quoteMaximum(quote);
+  const configuredRate = observed?.default_rate ?? (observed?.rate_source === "advertised" ? observed.rate : null);
   return {
     ...row,
     provider_name: label ?? row.provider_name,
@@ -32,6 +33,7 @@ export function channelBilling(row: Channel, imports?: SubImports): Channel {
     billing_multiplier_observed_at: quote?.at,
     billing_quote: rate != null ? quote : undefined,
     billing_raw: observed?.rate,
+    billing_default_multiplier: validRate(configuredRate) ? configuredRate : undefined,
     billing_coefficient: observed?.coefficient,
   };
 }
@@ -61,6 +63,11 @@ export function scopedChannelRate(row: Channel, result?: SubChannelSpendResult):
     ? cost.actual / official : null;
   const normalized = validRate(multiple);
   const paidWithoutBasis = !!cost && cost.actual > 0 && !validBasis;
+  const defaultMultiplier = !normalized && !paidWithoutBasis && !quote &&
+    requests === 0 && usage === 0 && (row.stats?.started ?? 0) === 0 &&
+    (row.stats?.success_rate_denominator ?? 0) === 0 &&
+    (bill?.total_attempts ?? 0) === 0 && reconciled === 0
+    ? row.billing_default_multiplier ?? 1 : undefined;
   let status: Channel["billing_status"];
   if (normalized && cost && bill) {
     const partial = cost.upperBound;
@@ -91,8 +98,12 @@ export function scopedChannelRate(row: Channel, result?: SubChannelSpendResult):
   } else {
     details.push("所选窗口暂无可计算的业务账单。");
   }
-  if (validRate(row.billing_raw) && validRate(row.billing_coefficient) && row.billing_coefficient > 0) {
-    const group = row.billing_raw / row.billing_coefficient;
+  if (defaultMultiplier != null) {
+    details.push("默认倍率 " + rateText(defaultMultiplier, 8) + "×（" +
+      (row.billing_default_multiplier == null ? "通用参考值" : "分组倍率 × 站点系数") + "）。");
+  }
+  if (validRate(row.billing_default_multiplier) && validRate(row.billing_coefficient) && row.billing_coefficient > 0) {
+    const group = row.billing_default_multiplier / row.billing_coefficient;
     if (!quote || Math.abs(quote.group_rate - group) > 1e-9)
       details.push("分组倍率 " + rateText(group, 8) + " · 站点系数 " + rateText(row.billing_coefficient, 8));
   }
@@ -102,15 +113,15 @@ export function scopedChannelRate(row: Channel, result?: SubChannelSpendResult):
   } else if (!normalized) details.push("暂无可核实的分项价格。");
   return {
     ...row,
-    billing_multiplier: normalized ? multiple : paidWithoutBasis ? null : quoteMaximum(quote),
-    billing_multiplier_source: normalized ? "business" : paidWithoutBasis ? undefined : quote?.source,
+    billing_multiplier: normalized ? multiple : paidWithoutBasis ? null : defaultMultiplier ?? quoteMaximum(quote),
+    billing_multiplier_source: normalized ? "business" : defaultMultiplier != null ? "default" : paidWithoutBasis ? undefined : quote?.source,
     billing_status: status,
     billing_details: details.join("\n"),
   };
 }
 
 export const channelBillingMarker = {
-  business: "账", observed: "测", advertised: "公", historical: "旧", mixed: "混",
+  business: "账", observed: "测", advertised: "公", historical: "旧", mixed: "混", default: "默认",
 } as const;
 
 export function channelBillingHint(row: Channel): string | undefined {

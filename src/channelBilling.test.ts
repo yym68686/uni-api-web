@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { channelBilling, channelBillingHint, channelObservationName } from "./channelBilling";
+import { channelBilling, channelBillingHint, channelObservationName, scopedChannelRate } from "./channelBilling";
+import { emptyStats } from "./analytics";
 import { channelName } from "./format";
 import { sortChannels } from "./channelSorting";
 import type { Channel } from "./types";
@@ -125,4 +126,21 @@ it("keeps raw advertised rates out of numeric comparisons without changing label
     [{ field: "multiplier", direction: "asc" }],
     { checks: new Map() },
   ).map(value => value.provider)).toEqual(["expensive", "opaque"]);
+});
+
+it("uses the current configured default in a quiet window even when an older raw rate differs", () => {
+  const quiet = { ...row, stats: emptyStats() };
+  const observed = channelBilling(quiet, { ...imports, model_billing: { fugue: { opaque: {
+    luna: { name: "codex5-0.9", rate: 0.9, rate_source: "historical", coefficient: 0.5, default_rate: 0.08 },
+  } } } });
+  const fallback = scopedChannelRate(observed);
+  expect(fallback.billing_multiplier).toBe(0.08);
+  expect(fallback.billing_multiplier_source).toBe("default");
+  expect(channelBillingHint(fallback)).toContain("分组倍率 0.16 · 站点系数 0.5");
+  expect(scopedChannelRate(channelBilling(quiet)).billing_multiplier).toBe(1);
+  expect(scopedChannelRate({ ...observed, stats: { ...quiet.stats, started: 1 } }).billing_multiplier).toBeNull();
+  expect(scopedChannelRate(channelBilling(quiet, imports)).billing_multiplier_source).toBe("observed");
+  const verified = { ...fallback, provider: "verified", billing_multiplier: 2, billing_multiplier_source: "observed" as const };
+  expect(sortChannels([fallback, verified], [{ field: "multiplier", direction: "asc" }], { checks: new Map() }))
+    .toEqual([verified, fallback]);
 });

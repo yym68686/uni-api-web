@@ -92,7 +92,8 @@ function sortValue(
         ? check.history.passed / check.history.successful
         : null;
     case "multiplier":
-      return row.billing_status === "lower_bound" ? null : row.billing_multiplier ?? null;
+      return row.billing_status === "lower_bound" || row.billing_multiplier_source === "default"
+        ? null : row.billing_multiplier ?? null;
     case "latency":
       return channelLatency(row.stats)?.p50_ms ?? null;
     case "wait":

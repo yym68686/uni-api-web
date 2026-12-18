@@ -250,6 +250,12 @@ func TestSubChannelModelRatesAdvertisedFallbackMatchesManagementDisplay(t *testi
 			t.Fatalf("%s/%s: %+v", test.provider, test.model, value)
 		}
 	}
+	if value := got["scaled"]["verified"]; value.DefaultRate == nil || *value.DefaultRate != .03 {
+		t.Fatalf("detected rate displaced the current configured fallback: %+v", value)
+	}
+	if value := got["zero"]["missing"]; value.DefaultRate == nil || *value.DefaultRate != 0 {
+		t.Fatalf("configured zero default was lost: %+v", value)
+	}
 	if refs[0].ObservedRates["gpt-6.1-sol"].ObservedAt != 0 || len(refs[0].ObservedRates) != 3 || *refs[1].Rate != .03 {
 		t.Fatal("display fallback mutated billing evidence or applied coefficient twice")
 	}
@@ -272,7 +278,7 @@ func TestSubChannelModelRatesAdvertisedFallbackRejectsAmbiguousOrInvalidRates(t 
 		{{SourceID: "s", Provider: "p", Kind: "configured", BindingStatus: "matched", BoundKeys: []subBoundKey{{AccountID: "a", GroupID: 1}, {AccountID: "a", GroupID: 2}}, Models: []string{"m"}}},
 		{{SourceID: "s", Provider: "p", AccountID: "a", GroupID: 1, Models: []string{"m"}}, {SourceID: "s", Provider: "p", AccountID: "a", GroupID: 2, Models: []string{"m"}}},
 	} {
-		if got := subChannelModelRates(channels, refs, nil, time.Unix(1000, 0))["s"]["p"]["m"]; got.Rate != nil || got.RateSource != "" {
+		if got := subChannelModelRates(channels, refs, nil, time.Unix(1000, 0))["s"]["p"]["m"]; got.Rate != nil || got.RateSource != "" || got.DefaultRate != nil {
 			t.Fatalf("mixed binding acquired an advertised rate: %+v", got)
 		}
 	}

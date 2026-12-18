@@ -71,6 +71,7 @@ export interface SubImports {
           name: string;
           rate: number | null;
           rate_source?: ChannelBillingSource;
+          default_rate?: number;
           coefficient?: number;
           quote?: import("./costRates").RateQuote;
           observed_at?: number;
