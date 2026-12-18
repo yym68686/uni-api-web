@@ -37,6 +37,7 @@ func (s *Service) startBackground(ctx context.Context) <-chan struct{} {
 		start(s.subWorkerLoop)
 		start(s.configuredCheckLoop)
 		start(s.astraQualityLoop)
+		start(s.control.rescoreAstraHistoryLoop)
 		start(s.fingerprintRuntime)
 		start(s.subUsageLoop)
 		start(s.subSpendLoop)

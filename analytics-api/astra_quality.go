@@ -436,7 +436,7 @@ func runAstraQuality(ctx context.Context, target astraQualityTarget, model strin
 		case evidence.OnlyHash && evidence.Score >= astraShapeCutoff:
 			out.Verdict = "pass"
 		default:
-			out.Message = "回复未达到判定阈值"
+			out.Message = astraShapeBelowThreshold
 		}
 	}
 	if out.Message == "" && out.Verdict != "pass" {

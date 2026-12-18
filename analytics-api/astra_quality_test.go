@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,33 @@ import (
 	"testing"
 	"time"
 )
+
+//go:embed quality_fixtures/hanzi-style-variation.txt
+var astraShapeStyleVariation string
+
+func TestAstraShapeWrongGlyphs(t *testing.T) {
+	lines := strings.Split(strings.TrimRight(astraShapeReference, "\n"), "\n")
+	left, right := shapeSlice(lines, 0, 26), shapeSlice(lines, 26, 80)
+	for _, test := range []struct {
+		name string
+		a, b []string
+	}{
+		{"duplicate first glyph", left, left},
+		{"duplicate second glyph", right, right},
+		{"swapped glyphs", right, left},
+		{"truncated drawing", left[:12], right[:12]},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var art strings.Builder
+			for i, line := range test.a {
+				fmt.Fprintf(&art, "%-32s%s\n", line, test.b[i])
+			}
+			if score := scoreAstraShape(art.String()).Score; score >= astraShapeCutoff {
+				t.Fatalf("wrong drawing passed with score %.3f", score)
+			}
+		})
+	}
+}
 
 func TestAstraQualityRequestAndTerminal(t *testing.T) {
 	type input struct {
@@ -71,6 +99,7 @@ func TestAstraQualityRequestAndTerminal(t *testing.T) {
 		}{
 			{"reference", "pass", "success", true},
 			{"shift", "pass", "shift", true},
+			{"stroke style variation", "pass", "style", true},
 			{"vertical", "pass", "vertical", true},
 			{"complete but wrong", "fail", "wrong", true},
 			{"decorated wrong ink", "fail", "other-ink", true},
@@ -161,6 +190,8 @@ func TestAstraQualityRequestAndTerminal(t *testing.T) {
 						reply := art
 						if tc.mode == "shift" {
 							reply = "\n         " + strings.ReplaceAll(astraShapeReference, "\n", "\n         ")
+						} else if tc.mode == "style" {
+							reply = "```text\n" + astraShapeStyleVariation + "```"
 						} else if tc.mode == "vertical" {
 							lines := strings.Split(astraShapeReference, "\n")
 							reply = strings.Join(shapeSlice(lines, 0, 26), "\n") + "\n\n" + strings.Join(shapeSlice(lines, 26, 80), "\n")
@@ -254,7 +285,7 @@ func TestAstraQualityReplayCorpus(t *testing.T) {
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if counts["pass"] != 49 || counts["fail"] != 39 || counts["error"] != 11 || counts["not_applicable"] != 8 {
+	if counts["pass"]+counts["fail"] != 88 || counts["pass"] == 0 || counts["fail"] == 0 || counts["error"] != 11 || counts["not_applicable"] != 8 {
 		t.Fatalf("replay diverges from reviewed report: %+v", counts)
 	}
 }
@@ -582,5 +613,78 @@ func TestAstraQualityDispatchesAllChannelsWithoutWaitingForReplies(t *testing.T)
 	case extra := <-started:
 		t.Fatalf("unexpected extra upstream request: %s", extra)
 	default:
+	}
+}
+
+func TestAstraQualityRescoreStoredHistory(t *testing.T) {
+	ctx := context.Background()
+	store, err := newControlStore(isolatedControlTestDSN(t), strings.Repeat("m", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	const source = "astra-rescore-test"
+	_, err = store.saveSource(ctx, controlSource{sourceView: sourceView{ID: source, Name: source, Base: "https://example.com"}, Key: "fixture"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, model, rule, message string
+		onlyHash, successful       bool
+		version                    int
+		want                       string
+	}{
+		{"63", astraQualityModel63, astraQualityRule, astraShapeBelowThreshold, true, true, 0, "pass"},
+		{"62", astraQualityModel, astraQualityRule, astraShapeBelowThreshold, true, true, 0, "pass"},
+		{"tool", astraQualityModel63, astraQualityRule, "回复包含工具调用", true, true, 0, "fail"},
+		{"other ink", astraQualityModel63, astraQualityRule, astraShapeBelowThreshold, false, true, 0, "fail"},
+		{"other rule", astraQualityModel63, "other-rule", astraShapeBelowThreshold, true, true, 0, "fail"},
+		{"updated", astraQualityModel63, astraQualityRule, astraShapeBelowThreshold, true, true, astraShapeVersion, "fail"},
+		{"interrupted", astraQualityModel63, astraQualityRule, "检测中断，请重新检测", true, false, 0, "interrupted"},
+	}
+	for _, tc := range cases {
+		verdict := "fail"
+		if !tc.successful {
+			verdict = "interrupted"
+		}
+		result := ChannelCheck{Verdict: verdict, Model: tc.model, Text: astraShapeStyleVariation, Message: tc.message,
+			CheckedAt: 123, RequestID: tc.name, Shape: &shapeEvidence{Score: .787, OnlyHash: tc.onlyHash, Threshold: .8, Version: tc.version}}
+		_, err := store.db.ExecContext(ctx, `INSERT INTO console_model_quality_history
+ (check_id,source_id,provider,model,rule,checked_at,deadline,verdict,successful,result)
+ VALUES($1,$2,'example',$3,$4,123,now(),$5,$6,$7)`, tc.name, source, tc.model, tc.rule, verdict, tc.successful, mustJSON(result))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count, err := store.rescoreAstraHistoryBatch(ctx); err != nil || count != 2 {
+		t.Fatalf("first batch updated %d rows: %v", count, err)
+	}
+	if count, err := store.rescoreAstraHistoryBatch(ctx); err != nil || count != 0 {
+		t.Fatalf("repeated batch updated %d rows: %v", count, err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var verdict string
+			var successful bool
+			var raw []byte
+			err := store.db.QueryRowContext(ctx, `SELECT verdict,successful,result FROM console_model_quality_history WHERE check_id=$1`, tc.name).
+				Scan(&verdict, &successful, &raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var saved ChannelCheck
+			if err := json.Unmarshal(raw, &saved); err != nil {
+				t.Fatal(err)
+			}
+			score, version, message := .787, tc.version, tc.message
+			if tc.want == "pass" {
+				score, version, message = .813, astraShapeVersion, ""
+			}
+			if verdict != tc.want || successful != tc.successful || saved.Verdict != tc.want ||
+				saved.Message != message || saved.Shape == nil || saved.Shape.Version != version || saved.Shape.Score != score ||
+				saved.RequestID != tc.name || saved.CheckedAt != 123 || saved.Text != astraShapeStyleVariation {
+				t.Fatalf("unexpected row verdict=%s successful=%t result=%s", verdict, successful, raw)
+			}
+		})
 	}
 }

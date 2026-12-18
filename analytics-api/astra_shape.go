@@ -14,6 +14,7 @@ const (
 	astraQualityModel63 = "gpt-6.3-astra"
 	astraQualityRule    = "codex-hanzi-v1"
 	astraShapeCutoff    = 0.8
+	astraShapeVersion   = 2
 	shapeGrid           = 48
 )
 
@@ -110,7 +111,12 @@ func newShapeMask(lines []string) *shapeMask {
 var shapeKernel = func() [20000]float64 {
 	var out [20000]float64
 	for i := range out {
-		out[i] = math.Exp(-math.Pow(float64(i)/330, 1.17))
+		// Rounding onto the normalized grid can shift the edges of a thin
+		// stroke. Give nearby edges a sub-cell allowance that fades with
+		// distance, so missing strokes still incur the full penalty.
+		distance := float64(i) / 100
+		allowance := .35 * min(1, max(0, (3.5-distance)/2.5))
+		out[i] = math.Exp(-math.Pow(max(0, distance-allowance)/3.3, 1.17))
 	}
 	return out
 }()
@@ -158,13 +164,14 @@ type shapeEvidence struct {
 	Right     float64 `json:"right"`
 	OnlyHash  bool    `json:"only_hash"`
 	Threshold float64 `json:"threshold"`
+	Version   int     `json:"version,omitempty"`
 	Art       string  `json:"-"`
 }
 
 // Normalize each glyph independently. Keep the original leading whitespace in
 // the display evidence; neither the scorer nor the UI uses pixel equality.
 func scoreAstraShape(text string) shapeEvidence {
-	out := shapeEvidence{OnlyHash: true, Threshold: astraShapeCutoff}
+	out := shapeEvidence{OnlyHash: true, Threshold: astraShapeCutoff, Version: astraShapeVersion}
 	drawing := text
 	if blocks := shapeFence.FindAllStringSubmatch(text, -1); len(blocks) > 0 {
 		var collected []string
@@ -195,8 +202,18 @@ func scoreAstraShape(text string) shapeEvidence {
 		return out
 	}
 	test := func(l, r []string, penalty float64) {
-		x, y := shapeAlign(newShapeMask(l), shapeLeft), shapeAlign(newShapeMask(r), shapeRight)
+		left, right := newShapeMask(l), newShapeMask(r)
+		x, y := shapeAlign(left, shapeLeft), shapeAlign(right, shapeRight)
 		combined := (.42*min(x, y) + .58*(x+y)/2) * (1 - penalty)
+		// The references have shared strokes. A nearly identical drawing on
+		// each side is still only one glyph, even if both match their targets.
+		if roundShape(combined) >= astraShapeCutoff && shapeAlign(left, right) >= .87 {
+			leftMatchesLeft := x >= shapeAlign(left, shapeRight)
+			rightMatchesRight := y >= shapeAlign(right, shapeLeft)
+			if leftMatchesLeft != rightMatchesRight {
+				return
+			}
+		}
 		if combined > out.Score {
 			out.Score, out.Left, out.Right = combined, x, y
 		}
