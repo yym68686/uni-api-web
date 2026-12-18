@@ -82,6 +82,7 @@ func TestAstraQualityRequestAndTerminal(t *testing.T) {
 			{"missing end", "error", "missing", true},
 			{"terminal error", "error", "error", true},
 			{"missing correlation", "inconclusive", "unrelated", true},
+			{"gateway rejects observation credential", "error", "forbidden", true},
 			{"gateway route restriction", "not_applicable", "route", true},
 			{"route miss for another model", "error", "other-route", true},
 			{"compaction only", "not_applicable", "compaction", false},
@@ -93,8 +94,15 @@ func TestAstraQualityRequestAndTerminal(t *testing.T) {
 			t.Run(model+"/"+tc.name, func(t *testing.T) {
 				var calls atomic.Int32
 				gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.Header.Get("Authorization") != "Bearer admin-test-secret" {
-						t.Error("did not use dedicated admin credential")
+					wantAuth := "Bearer admin-test-secret"
+					if r.URL.Path == "/v1/responses" {
+						calls.Add(1)
+						wantAuth = "Bearer observer-test-secret"
+					}
+					if r.Header.Get("Authorization") != wantAuth {
+						t.Errorf("wrong credential role for %s", r.URL.Path)
+						w.WriteHeader(http.StatusForbidden)
+						return
 					}
 					switch r.URL.Path {
 					case "/v1/observability/runtime":
@@ -118,11 +126,14 @@ func TestAstraQualityRequestAndTerminal(t *testing.T) {
 						}
 						writeJSON(w, 200, map[string]any{"provider": r.URL.Query().Get("provider"), "effective": effective})
 					case "/v1/responses":
-						calls.Add(1)
 						body, _ := io.ReadAll(r.Body)
 						if r.Method != "POST" || r.Header.Get("X-Uni-API-Provider") != "selected" ||
 							r.Header.Get("X-Uni-API-Probe-Unconfigured-Model") != "" || !bytes.Equal(body, fixture) {
 							t.Error("expected exactly the fixed, targeted request")
+						}
+						if tc.mode == "forbidden" {
+							w.WriteHeader(http.StatusForbidden)
+							return
 						}
 						if tc.mode == "route" || tc.mode == "upstream" || tc.mode == "other-route" {
 							message := "upstream 404"
@@ -154,7 +165,7 @@ func TestAstraQualityRequestAndTerminal(t *testing.T) {
 							lines := strings.Split(astraShapeReference, "\n")
 							reply = strings.Join(shapeSlice(lines, 0, 26), "\n") + "\n\n" + strings.Join(shapeSlice(lines, 26, 80), "\n")
 						} else if tc.mode == "wrong" {
-							reply = "admin-test-secret"
+							reply = "observer-test-secret"
 						} else if tc.mode == "other-ink" {
 							reply = strings.Replace(art, "##", "##x", 1)
 						}
@@ -184,12 +195,15 @@ func TestAstraQualityRequestAndTerminal(t *testing.T) {
 				defer gateway.Close()
 				ctx := context.Background()
 				out := runAstraQuality(ctx, astraQualityTarget{"one", "selected"}, model, func() (astraQualityRoutes, string) {
-					return loadAstraQualityRoutes(ctx, controlSource{sourceView: sourceView{ID: "one", Base: gateway.URL}, Key: "observer", ConfigKey: "admin-test-secret"}, model)
+					return loadAstraQualityRoutes(ctx, controlSource{sourceView: sourceView{ID: "one", Base: gateway.URL}, Key: "observer-test-secret", ConfigKey: "admin-test-secret"}, model)
 				})
 				if out.Model != model || out.Verdict != tc.verdict || (calls.Load() == 1) != tc.send {
 					t.Fatalf("got verdict=%s message=%s calls=%d", out.Verdict, out.Message, calls.Load())
 				}
-				if strings.Contains(mustJSON(out), "admin-test-secret") || strings.Contains(mustJSON(out), "additional_tools") {
+				if tc.mode == "forbidden" && out.Message != "检测请求返回 HTTP 403" {
+					t.Fatalf("wrong error for forbidden response: %s", out.Message)
+				}
+				if strings.Contains(mustJSON(out), "observer-test-secret") || strings.Contains(mustJSON(out), "additional_tools") {
 					t.Fatal("unexpected upstream data in evidence")
 				}
 				if (out.Shape != nil) != (out.Verdict == "pass" || out.Verdict == "fail") {

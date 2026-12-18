@@ -323,6 +323,7 @@ func astraGatewayRouteMiss(reader io.Reader, model string) bool {
 func astraRouteRestriction(ctx context.Context, src controlSource, provider string) string {
 	probe, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
+	src.Key = managedRuntimeCredential(src)
 	data, _, err := subGateway(probe, src, "GET", "/v1/channel-settings?"+url.Values{"provider": {provider}}.Encode(), nil)
 	var config struct {
 		OnlyRequestTypes []string `json:"only_request_types"`
@@ -352,20 +353,21 @@ type astraQualityRoutes struct {
 type astraQualityPreflight func() (astraQualityRoutes, string)
 
 func loadAstraQualityRoutes(ctx context.Context, src controlSource, model string) (astraQualityRoutes, string) {
-	if src.configKeyError != nil {
-		return astraQualityRoutes{}, "无法读取来源管理凭据，未发起请求"
+	// Configuration credentials can read settings, but the gateway only
+	// authorizes targeted inference with the source's observation credential.
+	inspection := src
+	inspection.Key = managedRuntimeCredential(src)
+	if inspection.Key == "" {
+		return astraQualityRoutes{}, "无法读取来源配置凭据，未发起请求"
 	}
-	if src.ConfigKey != "" {
-		src.Key = src.ConfigKey
-	}
-	runtime, _, err := subGateway(ctx, src, "GET", "/v1/observability/runtime", nil)
+	runtime, _, err := subGateway(ctx, inspection, "GET", "/v1/observability/runtime", nil)
 	var caps struct {
 		Targeted bool `json:"targeted_responses"`
 	}
 	if err != nil || decodeMap(runtime["capabilities"], &caps) != nil || !caps.Targeted {
 		return astraQualityRoutes{}, "无法确认来源支持渠道定向检测，未发起请求"
 	}
-	catalog, _, err := fetchSource(ctx, src, "/v1/model-channels", url.Values{"endpoint": {"/v1/responses"}, "stream": {"true"}, "model": {model}, "scope": {"internal"}})
+	catalog, _, err := fetchSource(ctx, inspection, "/v1/model-channels", url.Values{"endpoint": {"/v1/responses"}, "stream": {"true"}, "model": {model}, "scope": {"internal"}})
 	var channels []struct{ Provider, Model string }
 	if err != nil || decodeMap(catalog["data"], &channels) != nil {
 		return astraQualityRoutes{}, "渠道模型列表暂不可用，未发起请求"
