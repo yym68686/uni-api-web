@@ -98,7 +98,7 @@ it.each([false, true])("keeps rate evidence in the same cell (compact: %s)", (co
   expect(screen.getByTitle(/公布倍率.*待核对/)).toBeVisible();
   view.rerender(display({ ...row, billing_multiplier: null }));
   expect(screen.getAllByRole("cell")).toHaveLength(1);
-  expect(screen.getByText("—")).toBeVisible();
+  expect(screen.getByRole("cell")).toHaveTextContent(/^1默认$/);
 });
 
 it.each([[.98, "healthy"], [.87, "warning"], [.55, "critical"], [0, "critical"]] as const)(

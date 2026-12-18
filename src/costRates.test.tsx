@@ -45,8 +45,11 @@ it("never promotes partial costs, attempted usage, shared totals or missing pric
   const p = scopedChannelRate(channel,receipt({status:"pending",matched_cost_usd:.1}));
   expect(p.billing_status).toBe("lower_bound");
   expect(sortChannels([p,channel],[{field:"multiplier",direction:"asc"}],{checks:new Map()})).toEqual([channel,p]);
-  for (const stats of [{requests:0},{usage_samples:124},{official_cost_usd:0},{official_cost_usd:undefined},{official_cost_usd:NaN}])
-    expect(scopedChannelRate({...channel,stats:{...channel.stats,...stats}},receipt()).billing_multiplier).toBeNull();
+  for (const stats of [{requests:0},{usage_samples:124},{official_cost_usd:0},{official_cost_usd:undefined},{official_cost_usd:NaN}]) {
+    const fallback = scopedChannelRate({...channel,stats:{...channel.stats,...stats}},receipt());
+    expect(fallback.billing_multiplier).toBe(.75);
+    expect(fallback.billing_multiplier_source).toBe("default");
+  }
   expect(scopedChannelRate(channel,receipt({actual_cost_usd:0})).billing_multiplier).toBe(0);
   expect(scopedChannelRate(channel,receipt({scope:"sub2api_business_key"})).billing_multiplier_source).toBe("advertised");
   expect(scopedChannelRate(channel,{isError:true,isPending:false,data:undefined}).billing_details).toContain("查询失败");
@@ -68,7 +71,7 @@ it("does not price 86 final requests with 28 receipts while the ccode ledger cat
   expect(incomplete.billing_multiplier_source).toBe("advertised");
   expect(incomplete.billing_details).toContain("已匹配扣费 28 笔");
   expect(incomplete.billing_details).not.toContain("0.624");
-  expect(scopedChannelRate({ ...windowRow, billing_quote: undefined }, sample({})).billing_multiplier).toBeNull();
+  expect(scopedChannelRate({ ...windowRow, billing_quote: undefined }, sample({})).billing_multiplier).toBe(.75);
   const misleading = sample({ matched_attempts: 87, absent_receipt_statuses: { "200": 1 } });
   expect(scopedChannelRate(windowRow, misleading).billing_multiplier).toBe(1.0875);
   const updated = scopedChannelRate(incomplete, sample({

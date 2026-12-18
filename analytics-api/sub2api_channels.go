@@ -448,7 +448,7 @@ func (s *Service) subInstalledChannels(w http.ResponseWriter, r *http.Request) {
 			ref.ObservedRates[model] = rate
 		}
 	}
-	response := map[string]any{"data": data, "labels": labels, "multipliers": subChannelMultipliers(data, refs), "model_billing": subChannelModelRates(data, refs, business, rateTime), "unavailable_sources": unavailable}
+	response := map[string]any{"data": data, "labels": labels, "multipliers": subChannelMultipliers(data, refs, false), "group_multipliers": subChannelMultipliers(data, refs, true), "model_billing": subChannelModelRates(data, refs, business, rateTime), "unavailable_sources": unavailable}
 	if observedErr != nil || businessErr != nil {
 		response["billing_rates_unavailable"] = true
 		log.Printf("event=channel_billing_rates_unavailable observed_class=%s business_class=%s request_id=%s", databaseErrorClass(observedErr), databaseErrorClass(businessErr), consoleRequestID(r.Context()))
@@ -491,14 +491,18 @@ func subGroupImportBindings(data []subInstalledChannel, labels map[string]map[st
 
 // Reuse saved billing metadata; sorting must not query upstreams or infer a
 // multiplier from a user-editable channel name. Mixed or unbound keys are unknown.
-func subChannelMultipliers(channels []subInstalledChannel, refs []subChannelRef) map[string]map[string]*float64 {
+func subChannelMultipliers(channels []subInstalledChannel, refs []subChannelRef, raw bool) map[string]map[string]*float64 {
 	type group struct {
 		account string
 		id      int64
 	}
 	rates := map[group]*float64{}
 	for _, ref := range refs {
-		rates[group{ref.Account, ref.Group}] = ref.Rate
+		rate := ref.Rate
+		if raw {
+			rate = ref.RawRate
+		}
+		rates[group{ref.Account, ref.Group}] = subValidCost(rate)
 	}
 	out := map[string]map[string]*float64{}
 	for _, channel := range channels {

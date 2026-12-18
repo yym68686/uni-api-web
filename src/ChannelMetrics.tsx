@@ -25,9 +25,9 @@ import { salePercent } from "./modelPrices";
 import { ChannelProfit, channelProfitCost, requestEstimate } from "./ChannelProfit";
 import { groupRejectionDetail, type GroupRejection } from "./fingerprintRejections";
 import { observationPreset, type ChannelMetricLayout, type ObservationColumn, type DetectionColumn } from "./observationColumns";
-import { channelBillingHint, channelBillingMarker } from "./channelBilling";
+import { channelBillingHint, channelBillingMarker, channelDefaultRate, channelDefaultRateHint } from "./channelBilling";
 
-import { rateText } from "./costRates";
+import { rateText, validRate } from "./costRates";
 type MetricColumnsProps = {
   layout?: ChannelMetricLayout;
   compact?: boolean;
@@ -285,13 +285,15 @@ export function ChannelMetricCells({
     switch (id) {
       case "remark": return remarkCell;
       case "multiplier": {
-        const value = row.billing_multiplier;
-        const hint = channelBillingHint(row);
-        const marker = row.billing_status === "provisional" ? "暂" :
-          row.billing_multiplier_source && channelBillingMarker[row.billing_multiplier_source];
-        const content = value == null ? <span className="muted">—</span> :
+        const rate = row.billing_multiplier;
+        const hasRate = validRate(rate);
+        const value = hasRate ? rate : channelDefaultRate(row);
+        const source = hasRate ? row.billing_multiplier_source : "default";
+        const hint = hasRate ? channelBillingHint(row) : channelDefaultRateHint(row);
+        const marker = hasRate && row.billing_status === "provisional" ? "暂" : source && channelBillingMarker[source];
+        const content =
           <span className="observation-rate-value" title={row.billing_details ? undefined : hint}>
-            <span>{row.billing_status === "lower_bound" ? "≥" : ""}{rateText(value, row.billing_multiplier_source === "business" ? 3 : 4)}</span>
+            <span>{hasRate && row.billing_status === "lower_bound" ? "≥" : ""}{rateText(value, source === "business" ? 3 : 4)}</span>
             {marker && <small>{marker}</small>}
           </span>;
         return <td className="observation-multiplier mono">

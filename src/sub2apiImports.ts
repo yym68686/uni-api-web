@@ -61,6 +61,7 @@ export interface SubImports {
   data: InstalledChannel[];
   labels: Record<string, Record<string, string>>;
   multipliers?: Record<string, Record<string, number | null>>;
+  group_multipliers?: Record<string, Record<string, number | null>>;
   model_billing?: Record<
     string,
     Record<

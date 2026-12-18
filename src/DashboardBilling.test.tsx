@@ -261,6 +261,7 @@ it("shows and refreshes channel statistics independently of slow or failed billi
     if (u.pathname.endsWith("/model-channels") || u.pathname.endsWith("/channel-metrics")) return Response.json({ data: channels });
     if (u.pathname.endsWith("/sub2api/channels")) return Response.json({
       data: [], labels: {primary: {"test-channel": "渠道-2026-0.04"}},
+      group_multipliers: {primary: {"test-channel": 0.12}},
       model_billing: {primary: {"test-channel": {
         "gpt-6-luna": {name: "渠道-2026-0.04", rate: 0.04, rate_source: "advertised", quote: {source:"advertised", group_rate:0.04, coefficient:1, units:{input:1,output:1.5}}},
         "gpt-6-astra": {name: "渠道-2026-未知倍率", rate: null},
@@ -322,7 +323,9 @@ it("shows and refreshes channel statistics independently of slow or failed billi
   await waitFor(() => expect(bills).toHaveLength(3));
   expect(metricsReads).toBe(3);
   const unknownRow = (await screen.findByRole("button", { name: "查看 渠道-2026 gpt-6-astra 详情" })).closest("tr")!;
-  expect(within(unknownRow).getAllByRole("cell")[rateColumn.cellIndex]).toHaveTextContent(/^—$/);
+  expect(within(unknownRow).getAllByRole("cell")[rateColumn.cellIndex]).toHaveTextContent(/^0\.12默认$/);
+  await act(async () => bills[2].fail());
+  expect(within(unknownRow).getAllByRole("cell")[rateColumn.cellIndex]).toHaveTextContent(/^0\.12默认$/);
   expect(metricsModels).toEqual(["gpt-6-luna", "gpt-6-luna", "gpt-6-astra"]);
   expect(bills[2].url.searchParams.get("model")).toBe("gpt-6-astra");
   expect(bills[2].url.searchParams.get("to")).toBe("203");

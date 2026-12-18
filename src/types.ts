@@ -80,7 +80,6 @@ export interface Channel {
   billing_quote?: import("./costRates").RateQuote;
   billing_raw?: number | null;
   billing_default_multiplier?: number;
-  billing_coefficient?: number;
   billing_status?: "provisional" | "lower_bound";
   billing_multiplier?: number | null;
   billing_multiplier_source?: ChannelBillingSource | "default";

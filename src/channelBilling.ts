@@ -24,6 +24,9 @@ export function channelBilling(row: Channel, imports?: SubImports): Channel {
   const quote = observed?.quote;
   const rate = quoteMaximum(quote);
   const configuredRate = observed?.default_rate ?? (observed?.rate_source === "advertised" ? observed.rate : null);
+  const coefficient = observed?.coefficient;
+  const groupRate = imports?.group_multipliers?.[source]?.[row.provider] ??
+    (validRate(configuredRate) ? configuredRate / (validRate(coefficient) && coefficient > 0 ? coefficient : 1) : quote?.group_rate);
   return {
     ...row,
     provider_name: label ?? row.provider_name,
@@ -33,9 +36,16 @@ export function channelBilling(row: Channel, imports?: SubImports): Channel {
     billing_multiplier_observed_at: quote?.at,
     billing_quote: rate != null ? quote : undefined,
     billing_raw: observed?.rate,
-    billing_default_multiplier: validRate(configuredRate) ? configuredRate : undefined,
-    billing_coefficient: observed?.coefficient,
+    billing_default_multiplier: validRate(groupRate) ? groupRate : undefined,
   };
+}
+
+export const channelDefaultRate = (row: Channel) =>
+  validRate(row.billing_default_multiplier) ? row.billing_default_multiplier : 1;
+
+export function channelDefaultRateHint(row: Channel) {
+  const basis = validRate(row.billing_default_multiplier) ? "分组倍率" : "分组倍率未提供，使用通用参考值";
+  return "默认倍率 " + rateText(channelDefaultRate(row), 8) + "×（" + basis + "）。";
 }
 
 // The spend query has already applied each site's coefficient and deduplicated
@@ -63,11 +73,8 @@ export function scopedChannelRate(row: Channel, result?: SubChannelSpendResult):
     ? cost.actual / official : null;
   const normalized = validRate(multiple);
   const paidWithoutBasis = !!cost && cost.actual > 0 && !validBasis;
-  const defaultMultiplier = !normalized && !paidWithoutBasis && !quote &&
-    requests === 0 && usage === 0 && (row.stats?.started ?? 0) === 0 &&
-    (row.stats?.success_rate_denominator ?? 0) === 0 &&
-    (bill?.total_attempts ?? 0) === 0 && reconciled === 0
-    ? row.billing_default_multiplier ?? 1 : undefined;
+  const quotedRate = paidWithoutBasis ? null : quoteMaximum(quote);
+  const usesDefault = !normalized && quotedRate == null;
   let status: Channel["billing_status"];
   if (normalized && cost && bill) {
     const partial = cost.upperBound;
@@ -98,23 +105,15 @@ export function scopedChannelRate(row: Channel, result?: SubChannelSpendResult):
   } else {
     details.push("所选窗口暂无可计算的业务账单。");
   }
-  if (defaultMultiplier != null) {
-    details.push("默认倍率 " + rateText(defaultMultiplier, 8) + "×（" +
-      (row.billing_default_multiplier == null ? "通用参考值" : "分组倍率 × 站点系数") + "）。");
-  }
-  if (validRate(row.billing_default_multiplier) && validRate(row.billing_coefficient) && row.billing_coefficient > 0) {
-    const group = row.billing_default_multiplier / row.billing_coefficient;
-    if (!quote || Math.abs(quote.group_rate - group) > 1e-9)
-      details.push("分组倍率 " + rateText(group, 8) + " · 站点系数 " + rateText(row.billing_coefficient, 8));
-  }
+  if (usesDefault) details.push(channelDefaultRateHint(row));
   if (quote) {
     details.push(normalized || paidWithoutBasis ? "以下为分项参考，独立于窗口加权结果" : "按可核实分项的最高倍率展示",
       ...quoteLines(quote, row.upstream_model || row.model));
   } else if (!normalized) details.push("暂无可核实的分项价格。");
   return {
     ...row,
-    billing_multiplier: normalized ? multiple : paidWithoutBasis ? null : defaultMultiplier ?? quoteMaximum(quote),
-    billing_multiplier_source: normalized ? "business" : defaultMultiplier != null ? "default" : paidWithoutBasis ? undefined : quote?.source,
+    billing_multiplier: normalized ? multiple : quotedRate ?? channelDefaultRate(row),
+    billing_multiplier_source: normalized ? "business" : usesDefault ? "default" : quote?.source,
     billing_status: status,
     billing_details: details.join("\n"),
   };
