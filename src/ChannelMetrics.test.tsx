@@ -72,8 +72,9 @@ it("mounts only compact observation metrics and keeps counts aligned", () => {
     <thead><tr><ChannelMetricHeaders layout="run" compact /></tr></thead>
     <tbody><tr><ChannelMetricCells row={row} actualRange={{supported:false}} layout="run" compact /></tr></tbody>
   </table></Tooltip.Provider>);
-  expect(screen.getAllByRole("columnheader")).toHaveLength(4);
-  expect(screen.getAllByRole("cell")).toHaveLength(4);
+  expect(screen.getAllByRole("columnheader")).toHaveLength(5);
+  expect(screen.getAllByRole("columnheader")[3]).toHaveTextContent("被动检测");
+  expect(screen.getAllByRole("cell")).toHaveLength(5);
   expect(screen.getAllByRole("columnheader")[0]).toHaveTextContent("倍率");
   expect(screen.getAllByRole("cell")[0]).toHaveTextContent(/^0$/);
   expect(screen.getByText("90.0%")).toBeVisible();

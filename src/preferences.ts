@@ -1,3 +1,4 @@
+import { passiveFilters } from "./passive";
 import { ranges } from "./analytics";
 import { parseChannelSortRules } from "./channelSorting";
 export const defaultFilters = {
@@ -12,6 +13,7 @@ export const defaultFilters = {
   balanceThreshold: "",
   statusFilter: "",
   failureReason: "",
+  passiveFilter: "",
   search: "",
   sort: "config",
   sortRules: "",
@@ -105,6 +107,7 @@ export function validateFilters(value: unknown): Filters {
       "cancelled",
       "unknown",
     ]),
+    passiveFilter: field("passiveFilter", ["", ...Object.keys(passiveFilters)]),
     failureReason: (() => {
       const reason = field("failureReason");
       return /^[a-z][a-z0-9_]{0,79}$/.test(reason) ? reason : "";

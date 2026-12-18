@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode } from "react";
 import { channelLatency, channelLatencyKind } from "./channelLatency";
+import { PassiveDetection } from "./PassiveDetection";
 import { FailureCounts } from "./FailureCounts";
 import { BalanceAmount } from "./BalanceAmount";
 import { LatencyBadge } from "./LatencyBadge";
@@ -216,6 +217,7 @@ export function ChannelMetricHeaders({
           尝试成功率
         </Tip>
       </th>;
+      case "passive": return <th scope="col" className="column-run column-passive"><PassiveDetection channels={channels} header /></th>;
       case "attempts": return <th className="column-quality">尝试数</th>;
       case "wait": return <th className="column-quality">
         <Tip text="请求进入 uni-api → 渠道 HTTP 发起前。包含前序重试耗时，悬停或展开查看详情。">
@@ -320,6 +322,9 @@ export function ChannelMetricCells({
         </Tip>
       </td>;
       }
+      case "passive": return <td className="column-run column-passive">
+        <PassiveDetection channels={[row]} empty={row.history_configured === false ? "未接入" : stale ? "未同步" : metricsUnavailable ? "未取得" : undefined} />
+      </td>;
       case "attempts": return <td className="mono column-quality">
         {metricsUnavailable
           ? "—"

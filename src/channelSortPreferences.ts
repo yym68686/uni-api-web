@@ -34,6 +34,7 @@ export function channelSortScope(filters: Filters) {
   ];
   // Preserve existing saved scopes when the new filter is unused.
   if (filters.failureReason) scope.push(filters.failureReason);
+  if (filters.passiveFilter) scope.push(`passive:${filters.passiveFilter}`);
   if (filters.provider) scope.push(`provider:${filters.provider}`);
   if (filters.routeGroup) scope.push(`route-group:${filters.routeGroup}`);
   return JSON.stringify(scope);
@@ -76,7 +77,7 @@ function validate(value: unknown): ChannelSortPreferences {
         const parsed = JSON.parse(scope);
         if (
           !Array.isArray(parsed) ||
-          ![9, 10, 11, 12].includes(parsed.length) ||
+          ![9, 10, 11, 12, 13].includes(parsed.length) ||
           !parsed.every((v) => typeof v === "string")
         )
           return [];

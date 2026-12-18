@@ -4,6 +4,7 @@ export const observationColumns = [
   { id: "status", label: "路由状态", className: "" },
   { id: "inflight", label: "当前并发", className: "column-run observation-inflight" },
   { id: "success", label: "尝试成功率", className: "column-run column-success" },
+  { id: "passive", label: "被动检测", className: "column-run column-passive" },
   { id: "attempts", label: "尝试数", className: "column-quality" },
   { id: "wait", label: "请求前等待", className: "column-quality" },
   { id: "latency", label: "首字延迟", className: "column-run" },
@@ -27,10 +28,10 @@ export type ChannelMetricLayout = "run" | "quality" | "finance" | "all";
 
 export function observationPreset(layout: ChannelMetricLayout, compact = false, account = false): ObservationColumn[] {
   const remarks: ObservationColumn[] = account ? ["remark"] : [];
-  if (compact && layout === "run") return ["multiplier", "status", "success", "balance", ...remarks];
+  if (compact && layout === "run") return ["multiplier", "status", "success", "passive", "balance", ...remarks];
   const detection: ObservationColumn[] = account && (layout === "quality" || layout === "all") ? ["quality", "fingerprint"] : [];
   return ["multiplier", ...detection, ...observationColumns.filter(({ id, className }) =>
     id !== "remark" && id !== "multiplier" && id !== "quality" && id !== "fingerprint" && ((id === "fast" || id === "ultrafast" || id === "persistent") ? layout === "all" && account :
-      layout === "all" || id === "status" || id === "balance" || className.startsWith(`column-${layout}`)),
+      layout === "all" || (layout === "quality" && (id === "success" || id === "passive")) || id === "status" || id === "balance" || className.startsWith(`column-${layout}`)),
   ).map(({ id }) => id), ...remarks];
 }

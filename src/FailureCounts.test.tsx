@@ -1,5 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import { expect, it } from "vitest";
+import { StreamGapCounts } from "./StreamGapCounts";
 import { FailureCounts } from "./FailureCounts";
 import type { Channel } from "./types";
 
@@ -62,7 +63,7 @@ it("names compaction failures separately from successful fallback attempts", () 
 
 it("weights silence by measured attempts and separates missing history", () => {
   const legacy = { stats: { success: 200 } } as Channel;
-  const { rerender } = render(<FailureCounts channels={[legacy]} summary />);
+  const { rerender } = render(<StreamGapCounts channels={[legacy]} />);
   expect(screen.getByText("暂无样本")).toBeInTheDocument();
   expect(screen.queryByRole("table")).toBeNull();
   const row = (samples: number, n: number) => ({
@@ -72,7 +73,7 @@ it("weights silence by measured attempts and separates missing history", () => {
       transport_120_success: n, output_120_success: samples,
       max_transport_ms: n * 120000, max_output_ms: n * 120000 + 120000 } },
   }) as Channel;
-  rerender(<FailureCounts channels={[row(1,1), row(9,0), legacy]} summary />);
+  rerender(<StreamGapCounts channels={[row(1,1), row(9,0), legacy]} />);
   const table = within(screen.getByRole("table"));
   expect(table.getByRole("row", { name: /≥120 秒/ })).toHaveTextContent("1 次 (10.0%)10 次 (100.0%)");
   expect(table.getByRole("row", { name: /其中成功/ })).toHaveTextContent("1 次10 次");

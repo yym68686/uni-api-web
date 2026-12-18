@@ -137,13 +137,34 @@ func traceFinalFacts(in map[string]any) map[string]any {
 func traceTransport(raw string) map[string]any {
 	out := traceDetails(raw)
 	var timing struct {
+		Probe   bool `json:"probe"`
+		Passive *struct {
+			Access    string `json:"access"`
+			TopP      string `json:"top_p"`
+			Requested *bool  `json:"requested_098"`
+			Sent      *bool  `json:"sent_098"`
+		} `json:"passive"`
 		RawStream *struct {
 			Totals struct {
 				LastChunkMS *float64 `json:"last_chunk_ms"`
 			} `json:"totals"`
 		} `json:"raw_stream"`
 	}
-	if json.Unmarshal([]byte(raw), &timing) == nil && timing.RawStream != nil {
+	if json.Unmarshal([]byte(raw), &timing) != nil {
+		return out
+	}
+	if p := timing.Passive; !timing.Probe && p != nil && p.Requested != nil && p.Sent != nil {
+		switch p.Access {
+		case "standard", "null", "empty", "missing", "other":
+			out["access_programs"] = p.Access
+		}
+		switch p.TopP {
+		case "1", "0.98", "missing", "other":
+			out["top_p"] = p.TopP
+			out["specified_098"] = *p.Requested || *p.Sent
+		}
+	}
+	if timing.RawStream != nil {
 		if last := timing.RawStream.Totals.LastChunkMS; last != nil && *last >= 0 {
 			out["last_upstream_chunk_ms"] = *last
 		}

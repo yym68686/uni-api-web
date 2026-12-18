@@ -35,7 +35,26 @@ export interface StreamGapStats {
   max_transport_ms: number;
   max_output_ms: number;
 }
+export interface PassiveStats {
+  samples: number;
+  standard: number;
+  explicit_null: number;
+  empty: number;
+  access_missing: number;
+  top_one: number;
+  top_098: number;
+  top_missing: number;
+  requested_098: number;
+  wire_098: number;
+  top_checked: number;
+  unexpected_098: number;
+  checked: number;
+  suspect: number;
+  blocked: number;
+  successful?: number;
+}
 export interface Stats {
+  passive?: PassiveStats;
   stream_gaps?: StreamGapStats;
   token_verified_count?: number;
   token_abnormal_count?: number;
@@ -102,6 +121,11 @@ export interface Channel {
   stats: Stats;
   points?: (Stats & {
     timestamp: number;
+    passive_checked?: number;
+    passive_suspect?: number;
+    passive_rate?: number;
+    passive_null?: number;
+    passive_098?: number;
     bucket_start?: number;
     bucket_end?: number;
     covered: boolean;

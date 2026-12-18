@@ -11,6 +11,10 @@ export const channelSortFields = [
   { value: "latency", label: "成功尝试首字 P50", direction: "asc" },
   { value: "cache", label: "缓存率", direction: "desc" },
   { value: "success", label: "成功率", direction: "desc" },
+  { value: "passive", label: "疑似降智占比", direction: "desc" },
+  { value: "accessNull", label: "access_programs 为 null 占比", direction: "desc" },
+  { value: "sampling", label: "非指定 top_p 0.98 占比", direction: "desc" },
+  { value: "tokenAbnormal", label: "OpenAI Token 异常占比", direction: "desc" },
   { value: "transportGap", label: "传输静默 ≥120 秒占比", direction: "desc" },
   { value: "outputGap", label: "输出静默 ≥120 秒占比", direction: "desc" },
   { value: "wait", label: "请求前等待 P50", direction: "asc" },
@@ -100,6 +104,18 @@ function sortValue(
       return row.stats?.request_to_dispatch?.p50_ms ?? null;
     case "cache":
       return row.stats?.cache_rate ?? null;
+    case "tokenAbnormal":
+      return row.stats?.token_verified_count ? (row.stats.token_abnormal_count ?? 0) / row.stats.token_verified_count : null;
+    case "passive":
+    case "sampling":
+    case "accessNull": {
+      const p = row.stats?.passive;
+      if (!p) return null;
+      if (field === "passive") return p.checked ? (p.suspect ?? 0) / p.checked : null;
+      if (field === "sampling") return p.top_checked ? (p.unexpected_098 ?? 0) / p.top_checked : null;
+      const n = (p.standard ?? 0) + (p.explicit_null ?? 0);
+      return n ? (p.explicit_null ?? 0) / n : null;
+    }
     case "transportGap":
     case "outputGap": {
       const gaps = row.stats?.stream_gaps;

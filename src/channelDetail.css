@@ -57,3 +57,28 @@
 .stream-gaps th:first-child { text-align: left; width: 24%; }
 .stream-gaps tbody tr:nth-child(3) > * { color: var(--ink); font-weight: 600; }
 .stream-gaps p { font-size: 11px; line-height: 1.45; }
+
+.column-passive { width: 6.4rem; min-width: 6.4rem; }
+.passive-trigger {
+  color: inherit; cursor: pointer; background: transparent; border: 0;
+  font: inherit; font-variant-numeric: tabular-nums; white-space: nowrap;
+  padding: 0; width: 5rem; height: 1.7rem; text-align: inherit;
+}
+.passive-trigger[data-tone="warning"] { color: var(--danger); font-weight: 600; }
+.passive-trigger[data-tone="healthy"] { color: var(--green); }
+.passive-trigger[data-tone="muted"] { color: var(--muted); }
+.passive-trigger:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 4px; }
+.guide-dialog.passive-dialog {
+  width: min(30rem, calc(100vw - 24px)); max-height: min(86dvh, 50rem);
+  overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain;
+  padding: 18px; font-size: 13px;
+}
+.passive-dialog > header { display: flex; align-items: center; justify-content: space-between; }
+.passive-dialog > header h2 { margin: 0; font-size: 17px; }
+.passive-dialog > p, .passive-details p { color: var(--muted); line-height: 1.55; margin: 6px 0; }
+.passive-details dl + h4, .passive-details .stream-gaps { margin-top: 16px; }
+.passive-details dl > div { gap: 6px; flex-wrap: wrap; }
+.passive-details dd { margin-left: auto; }
+.passive-details h4 { flex-wrap: wrap; }
+.passive-details :is(dt, dd, td, th), .trace-passive { overflow-wrap: anywhere; white-space: normal; }
+.tooltip .passive-details { width: min(21rem, calc(100vw - 56px)); }

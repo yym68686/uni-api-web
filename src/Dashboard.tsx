@@ -5,6 +5,8 @@ import { PageLoading, TableLoading, DetailLoading } from "./PageLoading";
 import { LoadingIndicator } from "./LoadingIndicator";
 import { CompactDialogHeader } from "./CompactDialog";
 import { endpointChoices, readKeys } from "./requestFilters";
+import { PassiveDetails } from "./PassiveDetection";
+import { matchesPassive, passiveFilters } from "./passive";
 import { FailureCounts, failureReasonLabel } from "./FailureCounts";
 import { refreshAccountBalanceAfterLogin } from "./accountBalance";
 import type { SiteWallet } from "./types";
@@ -633,6 +635,10 @@ function Detail({
                 <h3 title="同一站点账号下的渠道共享余额；负余额不会自动停用渠道。">站点余额</h3>
                 <BalanceValue balance={balance?.data} loading={imports?.isPending} bindingUnavailable={imports?.isLoadingError} detail />
               </div>
+              <div className="detail-section">
+                <h3>被动检测</h3>
+                <PassiveDetails channels={[row]} />
+              </div>
               <ChannelDetailTrends key={`${providerId(row)}:${row.model}:trends`} row={row} {...trend} />
         </> },
         ...(imports ? [{ id: "models", label: "模型", content: <ChannelModels key={`models:${providerId(row)}`} row={row} imports={imports} catalog={catalog} keyId={trend.keyId} session={session} /> }] : []),
@@ -828,7 +834,7 @@ export default function Dashboard({
     balanceTopN,
     balanceThreshold,
     statusFilter,
-    failureReason,
+    failureReason, passiveFilter,
     search,
     endpoint,
     stream,
@@ -862,7 +868,7 @@ export default function Dashboard({
   const activeFilters = (Object.keys(defaultFilters) as (keyof Filters)[]).filter(
     (key) =>
       ((view === "channels" && key === "provider") ||
-        (channelView && ["keyId", "sourceId", "model", "routeGroup", "window", "search", "balanceFilter", "statusFilter", "failureReason", "endpoint", "stream", "sort", "sortRules"].includes(key)) ||
+        (channelView && ["keyId", "sourceId", "model", "routeGroup", "window", "search", "balanceFilter", "statusFilter", "failureReason", "passiveFilter", "endpoint", "stream", "sort", "sortRules"].includes(key)) ||
         (view === "balances" && ["keyId", "sourceId", "model", "window", "search", "balanceTopN", "balanceThreshold"].includes(key))) &&
       !["sort", "sortRules", "window"].includes(key) && filters[key] !== defaultFilters[key],
   );
@@ -1177,6 +1183,7 @@ export default function Dashboard({
     (!exactProvider || matchesProvider(row)) &&
     (!text || `${channelName(row)} ${row.provider} ${row.model} ${row.upstream_model}`.toLowerCase().includes(text)) &&
     (!channelView || !statusFilter || (statusFilter === "eligible") === (row.eligible && !fingerprints.groupRejections.has(providerId(row)))) &&
+    (!channelView || !passiveFilter || matchesPassive(row, passiveFilter)) &&
     (!channelView || !failureReason || (() => {
       const failures = row.stats?.failure_reasons || {};
       if (failureReason === "unknown")
@@ -1189,7 +1196,7 @@ export default function Dashboard({
   const balanceCatalog = balanceRanks?.providers || [...new Set(candidateRows.map(providerId))];
   const pageBounds = (n: number) => Math.min(page,Math.max(0,Math.ceil(n/25)-1))*25;
   const actualRange = useMemo(() => actualCostRange(window), [window]);
-  const auditScope = JSON.stringify([view, preferenceScope, selectedConnectionSource, observationGroup, keyId, model, exactProvider, window, endpoint, stream, search, statusFilter, failureReason, balanceFilter, balanceTopN, balanceThreshold, actualRange.startDate, actualRange.endDate]);
+  const auditScope = JSON.stringify([view, preferenceScope, selectedConnectionSource, observationGroup, keyId, model, exactProvider, window, endpoint, stream, search, statusFilter, failureReason, passiveFilter, balanceFilter, balanceTopN, balanceThreshold, actualRange.startDate, actualRange.endDate]);
   const [balanceAudit, setBalanceAudit] = useState<{ scope: string; targets: string[] } | null>(null);
   const activeAudit = balanceAudit?.scope === auditScope ? balanceAudit : null;
   useEffect(() => setBalanceAudit(previous => previous?.scope === auditScope ? previous : null), [auditScope]);
@@ -2188,6 +2195,13 @@ export default function Dashboard({
                       </select>
                       <ChevronDown size={12} />
                     </span></label>
+                    <label className="channel-filter-field">被动检测<span className="select-field">
+                      <select aria-label="被动检测筛选" value={passiveFilter} onChange={e => setFilter("passiveFilter", e.target.value)}>
+                        <option value="">全部检测结果</option>
+                        {Object.entries(passiveFilters).map(([value,label]) => <option key={value} value={value}>{label}</option>)}
+                      </select>
+                      <ChevronDown size={12} />
+                    </span></label>
                     <label className="channel-filter-field">失败原因<span className="select-field">
                       <select
                         aria-label="失败原因筛选"
@@ -2271,6 +2285,7 @@ export default function Dashboard({
                       stream === "all" ? "全部流式状态" : stream === "true" ? "流式" : "非流式",
                       statusFilter ? statusFilter === "eligible" ? "可用渠道" : "不可用渠道" : "全部状态",
                       ...(balanceFilter ? ["余额不足"] : []),
+                      ...(passiveFilter ? [passiveFilters[passiveFilter as keyof typeof passiveFilters]] : []),
                       ...(failureReason ? [`包含${failureReason === "compaction" ? "压缩失败" : failureReasonLabel(failureReason)}`] : []),
                       ...(search ? [`搜索：${search}`] : []),
                     ].join(" · ")}

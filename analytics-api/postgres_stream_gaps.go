@@ -21,20 +21,25 @@ func (e *Engine) initializeStreamGapRollups(ctx context.Context) error {
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(8395014)"); err != nil {
 		return err
 	}
-	var exists bool
-	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM schema_versions WHERE version='stream_gaps_1')").Scan(&exists); err != nil {
-		return err
-	}
-	if !exists {
-		var add []string
-		for _, name := range strings.Split(gapColumns, ",") {
-			add = append(add, "ADD COLUMN "+name+" BIGINT NOT NULL DEFAULT 0")
-		}
-		if _, err = tx.ExecContext(ctx, "ALTER TABLE rollups "+strings.Join(add, ",")); err != nil {
+	for _, m := range []struct{ version, checksum, columns string }{
+		{"stream_gaps_1", "attempt_gap_ms", gapColumns},
+		{"passive_1", "attempt_receipts", passiveColumns},
+	} {
+		var exists bool
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM schema_versions WHERE version=$1)", m.version).Scan(&exists); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO schema_versions(version,checksum) VALUES('stream_gaps_1','attempt_gap_ms')"); err != nil {
-			return err
+		if !exists {
+			var add []string
+			for _, name := range strings.Split(m.columns, ",") {
+				add = append(add, "ADD COLUMN "+name+" BIGINT NOT NULL DEFAULT 0")
+			}
+			if _, err = tx.ExecContext(ctx, "ALTER TABLE rollups "+strings.Join(add, ",")); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, "INSERT INTO schema_versions(version,checksum) VALUES($1,$2)", m.version, m.checksum); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -43,7 +48,13 @@ func (e *Engine) initializeStreamGapRollups(ctx context.Context) error {
 // Project the timing once before expanding into the three periods. Both clocks
 // must be valid: partial/legacy data must never improve a channel's rate.
 func gapSource(source string) string {
-	return `(SELECT *,CASE WHEN transport_ms>=0 AND output_ms>=transport_ms AND output_ms<=9223372036854775807
+	return `(SELECT *,CASE WHEN endpoint='/v1/responses' AND timing->>'probe' IS DISTINCT FROM 'true'
+            AND timing->'passive'->>'access' IN ('standard','null','empty','missing','other')
+            AND timing->'passive'->>'top_p' IN ('1','0.98','missing','other')
+            AND jsonb_typeof(timing->'passive'->'requested_098')='boolean'
+            AND jsonb_typeof(timing->'passive'->'sent_098')='boolean'
+            THEN timing->'passive' END AS p,
+        CASE WHEN timing->>'probe' IS DISTINCT FROM 'true' AND transport_ms>=0 AND output_ms>=transport_ms AND output_ms<=9223372036854775807
         AND trunc(transport_ms)=transport_ms AND trunc(output_ms)=output_ms THEN true ELSE false END AS measured
         FROM (SELECT *,
           CASE WHEN jsonb_typeof(timing->'max_transport_gap_ms')='number' THEN (timing->>'max_transport_gap_ms')::numeric END AS transport_ms,

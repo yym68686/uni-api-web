@@ -48,6 +48,11 @@ const latencySeries = (kind: ChannelLatencyKind): Series[] => [
 const successSeries: Series[] = [
   { label: "成功率", value: successRate, color: "var(--green)" },
 ];
+const passiveSeries: Series[] = [
+  { label: "疑似降智占比", value: p => p.passive_rate ?? null, color: "var(--danger)" },
+];
+const passiveDetail = (p: Point) =>
+  `疑似 ${count(p.passive_suspect || 0)} / 有效 ${count(p.passive_checked || 0)} · null ${count(p.passive_null || 0)} · 非指定 0.98 ${count(p.passive_098 || 0)}`;
 const cacheSeries: Series[] = [
   {
     label: "缓存率",
@@ -246,7 +251,7 @@ function ChannelTrendTable({ points, kind }: { points: Point[]; kind: ChannelLat
   return (
     <TrendDataTable
       label="渠道分时数据"
-      columns={["时间段", latencyTitle(kind), "成功率", "缓存率"]}
+      columns={["时间段", latencyTitle(kind), "成功率", "缓存率", "疑似降智占比"]}
     >
       {points.map((p) => {
         const latency = channelLatency(p, kind);
@@ -298,6 +303,10 @@ function ChannelTrendTable({ points, kind }: { points: Point[]; kind: ChannelLat
                   <small>{cacheDetail(p)}</small>
                 </>
               )}
+            </td>
+            <td>
+              {p.passive_rate == null ? <span className="muted">无有效样本</span> :
+                <><span className="trend-reading">{rate(p.passive_rate)}</span><small>{passiveDetail(p)}</small></>}
             </td>
           </tr>
         );
@@ -392,6 +401,8 @@ export function ChannelDetailTrends(props: ChannelTimeseriesProps) {
               percentage
               empty="此时间范围暂无缓存用量数据。"
             />
+            <Curve title="疑似降智占比" points={points} series={passiveSeries} from={from} to={to}
+              bucket={bucket} detail={passiveDetail} percentage empty="此时间范围暂无可判读的流式回执。" />
           </div>
           {mode === "table" && points.length > 0 && (
             <ChannelTrendTable points={points} kind={kind} />

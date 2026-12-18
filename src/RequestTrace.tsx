@@ -292,6 +292,12 @@ function EventDetails({ event: e }: { event: TraceEvent }) {
             e.terminal_kind ||
             "未记录"}
         </dd>
+        {e.transport.access_programs != null && <>
+          <dt>被动检测</dt>
+          <dd className="trace-passive"><span>access_programs {String(e.transport.access_programs)}</span>{" · "}
+            <span>top_p {String(e.transport.top_p ?? "missing")}{e.transport.specified_098 && e.transport.top_p === "0.98" ? "（已指定）" : ""}</span>
+          </dd>
+        </>}
         <dt>尝试 ID</dt>
         <dd>{e.attempt_id || "—"}</dd>
         <dt>上游模型</dt>

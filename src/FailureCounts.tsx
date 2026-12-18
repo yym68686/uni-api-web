@@ -1,5 +1,4 @@
 import type { Channel } from "./types";
-import { StreamGapCounts } from "./StreamGapCounts";
 import { count } from "./format";
 
 export const failureReasonLabels: Record<string, string> = {
@@ -35,12 +34,7 @@ export function FailureCounts({
     return <span>失败统计暂不可用</span>;
   }
   const totals: Record<string, number> = {};
-  let verified = 0, abnormal = 0, ratioSum = 0;
   for (const channel of channels) {
-    const anomalies = channel.stats.token_abnormal_count ?? 0;
-    verified += channel.stats.token_verified_count ?? 0;
-    abnormal += anomalies;
-    ratioSum += anomalies * (channel.stats.token_abnormal_mean_ratio ?? 0);
     const reasons = channel.stats?.failure_reasons || {};
     let classified = 0;
     for (const [reason, n] of Object.entries(reasons)) {
@@ -74,14 +68,6 @@ export function FailureCounts({
           </div>
         </dl>
       )}
-      {summary && (
-        <dl className="attempt-counts">
-          <div><dt>OpenAI 已核验</dt><dd>{count(verified)} 次</dd></div>
-          <div><dt>Token 异常</dt><dd>{verified ? `${count(abnormal)} 次` : "—"}</dd></div>
-          <div><dt>异常平均倍数</dt><dd>{abnormal ? `${(ratioSum / abnormal).toFixed(2)}×` : "—"}</dd></div>
-        </dl>
-      )}
-      <StreamGapCounts channels={channels} />
       <h4>
         失败原因{" "}
         <span className="muted">
