@@ -27,7 +27,7 @@ export function PassiveDetails({
     p,
     verified,
     abnormal,
-    ratioSum,
+    meanRatio,
     gaps,
     stalls,
     rejected,
@@ -57,14 +57,16 @@ export function PassiveDetails({
         )}
         <div>
           <dt>OpenAI Token 异常</dt>
-          <dd>{ratio(abnormal, verified)}</dd>
+          <dd>
+            {ratio(abnormal, verified)}
+            {meanRatio != null && (
+              <span title="异常样本的平均放大倍数">
+                {" "}
+                · {meanRatio.toFixed(2)}×
+              </span>
+            )}
+          </dd>
         </div>
-        {!compact && !!abnormal && (
-          <div>
-            <dt>异常平均倍数</dt>
-            <dd>{(ratioSum / abnormal).toFixed(2)}×</dd>
-          </div>
-        )}
         <div>
           <dt>输出静默 ≥120 秒</dt>
           <dd>{ratio(stalls, gaps)}</dd>

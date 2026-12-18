@@ -14,6 +14,7 @@ export function passiveSummary(rows: Channel[]) {
   let verified = 0,
     abnormal = 0,
     ratioSum = 0,
+    ratioSamples = 0,
     gaps = 0,
     stalls = 0,
     rejected = 0;
@@ -40,7 +41,11 @@ export function passiveSummary(rows: Channel[]) {
     const n = stats.token_abnormal_count ?? 0;
     verified += stats.token_verified_count ?? 0;
     abnormal += n;
-    ratioSum += n * (stats.token_abnormal_mean_ratio ?? 0);
+    const mean = stats.token_abnormal_mean_ratio;
+    if (mean != null && Number.isFinite(mean) && mean > 0) {
+      ratioSum += n * mean;
+      ratioSamples += n;
+    }
     gaps += stats.stream_gaps?.samples ?? 0;
     stalls += stats.stream_gaps?.output_120 ?? 0;
     rejected += stats.failure_reasons?.empty_access_programs ?? 0;
@@ -68,7 +73,7 @@ export function passiveSummary(rows: Channel[]) {
     p,
     verified,
     abnormal,
-    ratioSum,
+    meanRatio: ratioSamples ? ratioSum / ratioSamples : null,
     gaps,
     stalls,
     rejected,

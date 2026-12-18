@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { expect, it } from "vitest";
-import { PassiveDetection } from "./PassiveDetection";
+import { PassiveDetails, PassiveDetection } from "./PassiveDetection";
 import { matchesPassive, passiveSummary } from "./passive";
 import { sortChannels } from "./channelSorting";
 import { validateFilters } from "./preferences";
@@ -80,3 +80,29 @@ it("distinguishes partial, missing and complete measurements", () => {
       }).map((r) => r.provider),
     ).toEqual(["dual", "all", "old"]);
 });
+
+it.each([true, false])(
+  "appends the weighted Token multiplier to the count (compact=%s)",
+  (compact) => {
+    const item = (n: number, mean: number | null) =>
+      row("token", {
+        token_verified_count: 10,
+        token_abnormal_count: n,
+        token_abnormal_mean_ratio: mean,
+      });
+    const { rerender } = render(
+      <PassiveDetails
+        compact={compact}
+        channels={[item(1, 2), item(3, 1.5)]}
+      />,
+    );
+    const value = () =>
+      screen.getByText("OpenAI Token 异常").nextElementSibling;
+    expect(value()).toHaveTextContent("4 / 20 · 20.0% · 1.63×");
+    expect(screen.queryByText("异常平均倍数")).not.toBeInTheDocument();
+    rerender(<PassiveDetails compact={compact} channels={[item(1, null)]} />);
+    expect(value()).not.toHaveTextContent("×");
+    rerender(<PassiveDetails compact={compact} channels={[item(0, 2)]} />);
+    expect(value()).not.toHaveTextContent("×");
+  },
+);
