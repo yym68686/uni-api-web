@@ -58,6 +58,10 @@ it("shows receipt rate with a discrepancy annotation only in management", () => 
 });
 
 it("keeps unknown models unverified and uses the highest observed rate for a mixed model group", () => {
+  render(<BillingRate target={{ ...target, rate_coefficient: 0.1 }} model="missing" />);
+  expect(screen.getByText("0.3")).toBeVisible();
+  expect(screen.getByText("默认")).toBeVisible();
+  expect(matchesBillingRateFilter(billingRate(target, "missing"), "1")).toBe(false);
   expect(billingRate(target, "missing")).toMatchObject({
     rate: null,
     observed: false,
@@ -77,6 +81,17 @@ it("keeps unknown models unverified and uses the highest observed rate for a mix
     rate: 3,
     observed: true,
   });
+});
+
+it.each([
+  [{ rate: 0.12, billing: null }, 0.12],
+  [{ rate: 0.12, billing: { rate: 0, source: "panel", checked_at: 1 } }, 0],
+  [{ rate: 0, billing: null }, 1],
+  [{ rate: 0.12, group_id: 0, billing: null }, 1],
+] as const)("displays a numeric default for a queued model (%j)", (patch, expected) => {
+  render(<BillingRate target={{ ...target, ...patch, rate_coefficient: 0.1 }} model="missing" />);
+  expect(screen.getByText(String(expected))).toBeVisible();
+  expect(screen.getByText("默认")).toBeVisible();
 });
 
 it("filters only verified discrepancies for the selected model or any model", () => {
@@ -101,6 +116,7 @@ it("does not reuse one group's multiplier for a provider with multiple bound gro
     rate: null,
     observed: false,
     advertised: null,
+    groupRate: null,
   });
 });
 

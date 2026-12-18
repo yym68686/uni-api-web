@@ -50,6 +50,10 @@ export function billingRate(
   const mixed = groups.size > 1;
   const advertised =
     !mixed && validRate(target?.billing?.rate) ? target.billing.rate : null;
+  // The legacy group field uses 0 when the upstream omits the multiplier.
+  const savedGroupRate = target?.rate;
+  const groupRate = advertised ??
+    (!mixed && (target?.group_id ?? 0) > 0 && validRate(savedGroupRate) && savedGroupRate > 0 ? savedGroupRate : null);
   const upstream = configured?.model_mappings?.[model] || model;
   const allowedModels = configured
     ? new Set(
@@ -90,6 +94,7 @@ export function billingRate(
     rate: best?.rate ?? null,
     minimum, quote: best?.quote, model: best?.model,
     advertised: advertised == null ? null : adjustedSiteRate(advertised, coefficient)!,
+    groupRate,
     coefficient,
     observed: !!best && best.quote.source !== "advertised",
     observedAt: best?.quote.at ?? null,
