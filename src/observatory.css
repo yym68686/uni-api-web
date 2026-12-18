@@ -188,7 +188,7 @@
 .channel-add-receipt > span {flex:1;min-width:min(10rem,100%);overflow-wrap:anywhere}
 .management-toolbar :is(.search-field,.select-field,.button) {min-height:34px}
 .management-toolbar .select-field select {text-overflow:ellipsis;max-width:8rem}
-.workspace .sub-results-table {max-width:100%;border-top:1px solid var(--line)}
+.workspace .sub-results-table {max-width:100%;border-top:1px solid var(--line);contain:paint}
 .workspace .sub-table {background:var(--surface)}
 .workspace .sub-table :is(th,td) {padding:7px 10px}
 .workspace .sub-table .check-source {margin-top:2px}
