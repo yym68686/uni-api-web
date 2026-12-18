@@ -541,5 +541,6 @@
 .rate-details {display:block;white-space:pre-line;overflow-wrap:anywhere;max-width:min(390px,calc(100vw - 54px));line-height:1.65;font-variant-numeric:tabular-nums}
 .tooltip .rate-details {max-height:min(68vh,480px);overflow:auto}
 .normalized-cost small {color:var(--muted);font-size:.8em}
-.workspace .sub-table .normalized-cost {max-width:100%;gap:3px}
+.workspace .sub-table .normalized-cost {inline-size:7rem;max-inline-size:100%;justify-content:flex-end;gap:3px}
+.workspace .sub-table .normalized-cost > :is(small,svg) {flex:none}
 .normalized-cost > span {overflow:hidden;text-overflow:ellipsis;min-width:0}
