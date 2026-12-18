@@ -23,7 +23,7 @@ import { capabilityCheckScope, isCapabilityCheckModel, isToolUseCheckModel, tool
 import { toolUseLabels } from "./toolUse";
 import type { Channel } from "./types";
 import { Spinner } from "./ui";
-import { isServiceTier, serviceTierFilterLabels } from "./serviceTierStatus";
+import { isCapabilityCheck, serviceTierFilterLabels } from "./serviceTierStatus";
 import { observedTierTarget, refreshTierViews, submitTierChecks, tierRecord, tierResultStatus,
   useTierChecks, useTierMembers, type TierTarget } from "./serviceTierTable";
 import { astraQualityModels, isAstraQualityModel, isAstraQualityRow, legacyQualityModel, modelQualityBatchLimit, type AstraQualityModel } from "./modelQuality";
@@ -68,11 +68,11 @@ export function useObservedDetection(
   const additional = visible && expanded && project !== "quality";
   const detection = useChannelDetection(owner, additional);
   const capability = project === "compaction" || project === "tool-use";
-  const tier = isServiceTier(project) ? project : undefined;
+  const tier = isCapabilityCheck(project) ? project : undefined;
   const tierEnabled = visible && (tierColumns || (expanded && !!tier));
   const tierChecks = useTierChecks(owner, tierEnabled);
   const tierMembers = useTierMembers(owner, tierEnabled);
-  const tierTargetFor = (row: Channel) => observedTierTarget(row, tierMembers.members.get(providerId(row)));
+  const tierTargetFor = (row: Channel, kind = tier) => observedTierTarget(row, tierMembers.members.get(providerId(row)), kind);
   const configured = useConfiguredChecks(additional && capability);
   const configuredIndex = useMemo(
     () =>
@@ -376,7 +376,7 @@ export function ObservedDetectionRow({
           disabled={!action.applicable || action.busy}
           aria-busy={action.busy}
           title={
-            detection.project === "fingerprint" || isServiceTier(detection.project)
+            detection.project === "fingerprint" || isCapabilityCheck(detection.project)
               ? undefined
               : detection.project === "compaction" ? capabilityCheckScope : toolUseCheckScope
           }

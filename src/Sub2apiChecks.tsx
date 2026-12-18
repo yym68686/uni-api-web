@@ -47,7 +47,7 @@ import { ChannelConfigurationDialog, ChannelSettings } from "./ChannelSettings";
 import { ChannelOptimization } from "./ChannelOptimization";
 import { ChannelProtocolSummary } from "./ChannelProtocolSummary";
 import { ServiceTierChecks } from "./ServiceTierChecks";
-import { isServiceTier, serviceTierFilterLabels, serviceTierName, serviceTiers, type ServiceTier } from "./serviceTierStatus";
+import { isCapabilityCheck, serviceTierFilterLabels, serviceTierName, serviceTiers, type ServiceTier, type ChannelCapabilityCheck } from "./serviceTierStatus";
 import { managementTierTargets, refreshTierViews, ServiceTierCell, siteTierStatus, submitTierChecks, TierCheckSubmissionError, tierIndex, tierPending, tierTarget,
   tierRecord, tierTargetKey, useTierChecks, type TierTarget } from "./serviceTierTable";
 import type { InstalledChannel } from "./sub2apiImports";
@@ -114,6 +114,7 @@ const managementColumnChoices = [
   {id: "tool-use", label: "Tool use"},
   {id: "fast", label: "Fast"},
   {id: "ultrafast", label: "Ultrafast"},
+  {id: "persistent", label: "持续模式"},
   {id: "diagnostics", label: "回复 / 诊断"},
   {id: "checked", label: "最近检测"},
   {id: "batch", label: "批量检测"},
@@ -121,7 +122,7 @@ const managementColumnChoices = [
 type ManagementColumn = (typeof managementColumnChoices)[number]["id"];
 const managementPresets = {
   operations: ["model", "platform", "rate", "availability", "latency", "fingerprint", "checked", "batch"],
-  checks: ["model", "platform", "rate", "availability", "latency", "fingerprint", "protocol", "match", "quality", "compaction", "tool-use", "fast", "ultrafast", "diagnostics", "checked", "batch"],
+  checks: ["model", "platform", "rate", "availability", "latency", "fingerprint", "protocol", "match", "quality", "compaction", "tool-use", "fast", "ultrafast", "persistent", "diagnostics", "checked", "batch"],
   finance: ["model", "rate", "price", "availability", "fingerprint", "checked", "batch"],
   all: managementColumnChoices.map(({id}) => id),
 } satisfies Record<string, readonly ManagementColumn[]>;
@@ -935,7 +936,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
   const [managementPreset, setManagementPreset] = useState<keyof typeof managementPresets>("operations");
   const [customColumns, setCustomColumns] = useTableColumns(managementColumnsStorageKey, managementColumnChoices);
   const activeColumns: readonly ManagementColumn[] = customColumns ?? managementPresets[managementPreset];
-  const tableTiers = useTierChecks(user, section === "channels" && activeColumns.some(isServiceTier));
+  const tableTiers = useTierChecks(user, section === "channels" && activeColumns.some(isCapabilityCheck));
   const includePrices = activeColumns.includes("price") || !!filters.priceStatus;
   const overview = managementOverviewForColumns(filters.model, activeColumns);
   const pageQuery=useManagementPage(user,filters,cursor,navigation,includePrices,overview);
@@ -1263,7 +1264,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
     }
   }
   type CheckKind = "check" | "quality" | "compaction" | "tool-use";
-  type BatchKind = CheckKind | "fingerprint" | ServiceTier;
+  type BatchKind = CheckKind | "fingerprint" | ChannelCapabilityCheck;
   type BatchPreview = { kind: BatchKind; scope: string; revision: string; total: number; items: {id:string; label:string; models:string[]}[]; targets: CheckSelection; fingerprintTargets: ReturnType<typeof fingerprintTargets>; tierTargets: TierTarget[] };
   const [batchPreview,setBatchPreview] = useState<BatchPreview|null>(null);
   const [unconfirmedReceipts,setUnconfirmedReceipts] = useState<{label:string;accepted:boolean;message:string}[]>([]);
@@ -1419,7 +1420,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
     if (ready.length > FINGERPRINT_BATCH_LIMIT) throw Error(`单次最多提交 ${FINGERPRINT_BATCH_LIMIT} 项指纹检测，请缩小渠道或模型范围。`);
     return ready;
   }
-  function tierPreview(selection: ManagementTierSelection, tier: ServiceTier) {
+  function tierPreview(selection: ManagementTierSelection, tier: ChannelCapabilityCheck) {
     const index = tierIndex(selection.checks);
     const groupKey = (account: string, group: number) => JSON.stringify([account, group]);
     const importsByGroup = new Map<string, ManagementTierSelection["imports"]>();
@@ -1439,7 +1440,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
     const items: BatchPreview["items"] = [];
     for (const row of selection.eligible) {
       if (detection.isSaving(row) || !detection.isEnabled(row)) continue;
-      const members = managementTierTargets(row, importsByGroup.get(groupKey(row.account.id, row.target.group_id)) || [], filters.model, filters.accountId)
+      const members = managementTierTargets(row, importsByGroup.get(groupKey(row.account.id, row.target.group_id)) || [], filters.model, filters.accountId, tier)
         .filter(target => (filters.model || selectedModels.has(target.model) || !row.configured && selectedAliases.has(tierTargetKey(target))) &&
           !detection.disabled.has(detectionKey(target)) && !tierPending(tierRecord(index, tier, target)));
       for (const target of members) targets.set(tierTargetKey(target), target);
@@ -1452,7 +1453,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
     if(selectionRead.current || !usablePage || detection.isPending || detection.isError)return;
     selectionRead.current=true;setReadingSelection(true);setError("");setBatchError("");setBatchNotice("");setUnconfirmedReceipts([]);
     try{
-      if (isServiceTier(kind)) {
+      if (isCapabilityCheck(kind)) {
         const selected=await completeSelection(readManagementTierSelection);
         const preview = tierPreview(selected, kind);
         setBatchPreview({kind,scope:batchScope,revision:selected.revision,total:selected.total,items:preview.items,
@@ -1493,7 +1494,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
         await controlRequest("/v1/model-fingerprints", {method:"POST",body:JSON.stringify({targets:plan.fingerprintTargets})});
         setBatchNotice(`已提交 ${plan.fingerprintTargets.length} 项指纹检测`);
         void client.invalidateQueries({queryKey:["model-fingerprints"]});
-      } else if (isServiceTier(plan.kind)) {
+      } else if (isCapabilityCheck(plan.kind)) {
         const verified=await completeSelection(readManagementTierSelection, plan.revision);
         const fresh = tierPreview(verified, plan.kind).targets;
         const signature = (entries: TierTarget[]) => entries.map(t => `${tierTargetKey(t)}:${t.scope}`).sort().join("\n");
@@ -1526,7 +1527,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
   const batchBusy=readingSelection || batchSubmitting;
   const batchUnconfirmed = unconfirmedReceipts.length > 0;
   const batchDisabled=(kind:BatchKind)=>resultsUnavailable || !eligibleCount || detection.isPending || detection.isError || batchBusy || (
-    isServiceTier(kind) ? !filters.model && !modelsToCheck.length :
+    isCapabilityCheck(kind) ? !filters.model && !modelsToCheck.length :
     kind === "fingerprint"
       ? !fingerprintModelsToCheck.length || (rows.length === total && !rows.some(row => batchFingerprintTargets(row).length))
       : (kind==="check"&&!modelsToCheck.length) || (kind==="compaction"&&!!model&&!isCapabilityCheckModel(model)) || (kind==="tool-use"&&!!model&&!isToolUseCheckModel(model)) || (rows.length===total && !rows.some(row=>!detection.isSaving(row)&&detectionEnabled(row,detection.disabled)&&canCheck(row.account,row.target,kind,row.configured)))
@@ -1808,7 +1809,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
               <span>本次计划 {batchPreview.items.length} / {batchPreview.total} 个渠道；跳过 {Math.max(0,batchPreview.total-batchPreview.items.length)} 个</span>
               <span>{new Set(batchPreview.items.flatMap(item => item.models)).size} 个模型</span>
               <span>{batchPreview.kind==="fingerprint" ? `去重后 ${batchPreview.fingerprintTargets.length} 项` :
-                isServiceTier(batchPreview.kind) ? `${batchPreview.tierTargets.length} 个检测项` :
+                isCapabilityCheck(batchPreview.kind) ? `${batchPreview.tierTargets.length} 个检测项` :
                 `${batchPreview.items.reduce((count,item)=>count+item.models.length,0)} 个检测项`}</span>
             </p>
             <details className="data-disclosure"><summary>渠道与模型</summary><ul className="dialog-preview-list">
@@ -2292,13 +2293,14 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                           const content = () => {
                             switch (id) {
                               case "fast":
-                              case "ultrafast": {
+                              case "ultrafast":
+                              case "persistent": {
                                 const siteModels = configured ? [] : selected ? [selected] : checks;
-                                const hasSiteEvidence = siteModels.some(check => Object.values(check.result?.service_tiers || {}).some(siteTierStatus));
+                                const hasSiteEvidence = id !== "persistent" && siteModels.some(check => Object.values(check.result?.service_tiers || {}).some(siteTierStatus));
                                 return <ServiceTierCell tier={id}
-                                  targets={hasSiteEvidence ? [] : managementTierTargets(managementRow, displayedPage?.context.imports || [], tableModel, filters.accountId)}
+                                  targets={hasSiteEvidence ? [] : managementTierTargets(managementRow, displayedPage?.context.imports || [], tableModel, filters.accountId, id)}
                                   siteStatuses={siteModels.flatMap(check => {
-                                    const status = siteTierStatus(check.result?.service_tiers?.[id]);
+                                    const status = siteTierStatus(id === "persistent" ? undefined : check.result?.service_tiers?.[id]);
                                     return status ? [status] : [];
                                   })}
                                   index={tableTiers.index} loading={tableTiers.isPending} failed={tableTiers.isError} />;

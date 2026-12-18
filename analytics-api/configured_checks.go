@@ -73,7 +73,7 @@ func (s *Service) queueConfiguredChecks(w http.ResponseWriter, r *http.Request) 
 	if !decodeConfiguration(w, r, &in) {
 		return
 	}
-	tier := isServiceTier(in.Kind)
+	tier := isChannelCapabilityCheck(in.Kind)
 	if (in.Kind != "check" && in.Kind != "availability" && in.Kind != "quality" && in.Kind != "compaction" && in.Kind != "tool-use" && !tier) || len(in.Targets) == 0 || tier && !in.Manual && !in.Confirmed {
 		http.Error(w, "无效检测任务", 400)
 		return
@@ -267,7 +267,7 @@ func (s *Service) configuredCheckOne(parent context.Context) bool {
 	run = randomID()
 	err := s.control.db.QueryRowContext(parent, `WITH job AS (
  SELECT source_id,provider,kind,model FROM console_configured_checks c WHERE state='queued' AND kind<>$2
- AND (kind IN ('model','availability','fast','ultrafast') OR NOT EXISTS(SELECT 1 FROM console_configured_checks m WHERE m.source_id=c.source_id AND m.provider=c.provider AND m.kind IN ('model','availability') AND m.state IN ('queued','running')))
+ AND (kind IN ('model','availability','fast','ultrafast','persistent') OR NOT EXISTS(SELECT 1 FROM console_configured_checks m WHERE m.source_id=c.source_id AND m.provider=c.provider AND m.kind IN ('model','availability') AND m.state IN ('queued','running')))
  ORDER BY updated_at,source_id,provider,model FOR UPDATE SKIP LOCKED LIMIT 1)
  UPDATE console_configured_checks c SET state='running',run_id=$1,deadline=now()+interval '210 seconds'
  FROM job j WHERE c.source_id=j.source_id AND c.provider=j.provider AND c.kind=j.kind AND c.model=j.model
@@ -299,7 +299,7 @@ func (s *Service) finishConfiguredCheck(parent context.Context, c configuredChec
 	if result != nil {
 		raw = mustJSON(result)
 	}
-	if isServiceTier(c.Kind) {
+	if isChannelCapabilityCheck(c.Kind) {
 		s.saveServiceTierResult(finish, c, run, state, message, raw)
 		return
 	}
@@ -322,8 +322,8 @@ func (s *Service) runConfiguredCheck(ctx context.Context, c *configuredCheck, ta
 	if err != nil || controlTarget(src) != target {
 		return errors.New("来源已变更，请刷新后重新检测")
 	}
-	if isServiceTier(c.Kind) {
-		return s.runServiceTierCheck(ctx, src, c, result)
+	if isChannelCapabilityCheck(c.Kind) {
+		return s.runServiceTierCheck(ctx, src, c, run, result)
 	}
 	preflight, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

@@ -5,8 +5,8 @@ import { ApiError, controlRequest } from "./api";
 import { channelMembers, type ConfiguredCheck, type ManagementRow } from "./channelManagement";
 import type { InstalledChannel } from "./sub2apiImports";
 import type { Channel } from "./types";
-import { isServiceTier, serviceTierBatchLimit, serviceTierFilterLabels, serviceTierFresh, serviceTierName, serviceTierVerified,
-  type ServiceTier, type ServiceTierResult } from "./serviceTierStatus";
+import { isCapabilityCheck, persistentModel, serviceTierBatchLimit, serviceTierFilterLabels, serviceTierFresh, serviceTierName, serviceTierVerified,
+  type ChannelCapabilityCheck, type ServiceTierResult } from "./serviceTierStatus";
 
 export const tierMemberKey = (member: { source_id?: string; provider: string }) =>
   JSON.stringify([member.source_id, member.provider]);
@@ -22,34 +22,35 @@ export const tierPending = (c?: ConfiguredCheck) => c?.state === "queued" || c?.
 const checkKey = (kind: string, target: string) => kind + ":" + target;
 
 export function tierIndex(checks: ConfiguredCheck[]) {
-  return new Map(checks.filter(c => isServiceTier(c.kind)).map(c => [
+  return new Map(checks.filter(c => isCapabilityCheck(c.kind)).map(c => [
     checkKey(c.kind, JSON.stringify([c.source_id, c.provider, c.model])), c,
   ]));
 }
-export const tierRecord = (index: ReturnType<typeof tierIndex>, tier: ServiceTier, target: TierTarget) =>
+export const tierRecord = (index: ReturnType<typeof tierIndex>, tier: ChannelCapabilityCheck, target: TierTarget) =>
   index.get(checkKey(tier, tierTargetKey(target)));
 
-export function tierTarget(member: InstalledChannel | undefined, model: string): TierTarget | undefined {
+export function tierTarget(member: InstalledChannel | undefined, model: string, kind?: ChannelCapabilityCheck): TierTarget | undefined {
   if (!member?.service_tier_scope || !member.models.includes(model)) return;
   if (member.engine !== "gpt" && member.engine !== "codex") return;
   const upstream = member.model_mappings?.[model] || model;
+  if (kind === "persistent" && upstream !== persistentModel) return;
   if (!/^(gpt|codex)(?:$|[._/-])/i.test(upstream)) return;
   return {source_id: member.source_id, provider: member.provider, model, scope: member.service_tier_scope};
 }
 
-export function observedTierTarget(row: Channel, member?: InstalledChannel) {
+export function observedTierTarget(row: Channel, member?: InstalledChannel, kind?: ChannelCapabilityCheck) {
   if (!member || row.upstream_model && row.upstream_model !== (member.model_mappings?.[row.model] || row.model)) return;
-  return tierTarget(member, row.model);
+  return tierTarget(member, row.model, kind);
 }
 
-export function managementTierTargets(row: ManagementRow, imports: InstalledChannel[], model?: string, account?: string) {
+export function managementTierTargets(row: ManagementRow, imports: InstalledChannel[], model?: string, account?: string, kind?: ChannelCapabilityCheck) {
   const members = row.configured
     ? channelMembers(row.configured).filter(m => !account || m.account_id === account || m.account_ids?.includes(account) ||
         account === "__unassigned__" && !m.account_ids?.length)
     : imports.filter(m => m.kind !== "configured" && m.account_id === row.account.id && m.group_id === row.target.group_id);
   return members.flatMap(member => member.models.flatMap(name => {
     const matches = !model || model === (row.configured ? name : member.model_mappings?.[name] || name);
-    const target = matches ? tierTarget(member, name) : undefined;
+    const target = matches ? tierTarget(member, name, kind) : undefined;
     return target ? [target] : [];
   }));
 }
@@ -62,12 +63,12 @@ export function tierResultStatus(check: ConfiguredCheck | undefined, target: Tie
   return tierPending(check) ? "pending" : "unknown";
 }
 
-export function observedTierStatus(tier: ServiceTier, row: Channel, member: InstalledChannel | undefined, index: ReturnType<typeof tierIndex>): ReturnType<typeof siteTierStatus> {
-  const target = observedTierTarget(row, member);
+export function observedTierStatus(tier: ChannelCapabilityCheck, row: Channel, member: InstalledChannel | undefined, index: ReturnType<typeof tierIndex>): ReturnType<typeof siteTierStatus> {
+  const target = observedTierTarget(row, member, tier);
   if (!target) return;
   const check = tierRecord(index, tier, target);
   if (check?.fingerprint === target.scope && tierPending(check)) return;
-  const group = member?.group_tier_results?.[row.model]?.[tier];
+  const group = tier === "persistent" ? undefined : member?.group_tier_results?.[row.model]?.[tier];
   const shared = siteTierStatus(group);
   const own = check?.fingerprint === target.scope ? check.result as ServiceTierResult | null : null;
   const ownStatus = tierResultStatus(check, target);
@@ -81,7 +82,7 @@ export function siteTierStatus(result?: {status: string; checked_at: number}): "
 }
 
 export function ServiceTierCell({tier, targets, index, loading, failed, siteStatuses = []}: {
-  tier: ServiceTier; targets: TierTarget[]; index: ReturnType<typeof tierIndex>; loading?: boolean; failed?: boolean;
+  tier: ChannelCapabilityCheck; targets: TierTarget[]; index: ReturnType<typeof tierIndex>; loading?: boolean; failed?: boolean;
   siteStatuses?: NonNullable<ReturnType<typeof siteTierStatus>>[];
 }) {
   if (!siteStatuses.length && targets.length > 0 && (failed || loading)) return <span className="muted">{failed ? "读取失败" : "读取中…"}</span>;
@@ -92,7 +93,8 @@ export function ServiceTierCell({tier, targets, index, loading, failed, siteStat
     return <span className="positive" title={`${verified}/${statuses.length} 个渠道模型已验证支持${detail}`}>部分支持 · {verified}/{statuses.length}</span>;
   const status = statuses.length && statuses.every(s => s === statuses[0]) ? statuses[0] :
     statuses.includes("pending") ? "pending" : "unknown";
-  const label = status === "pending" ? "检测中" : serviceTierFilterLabels[status];
+  const label = status === "pending" ? "检测中" :
+    tier === "persistent" && status === "not_honored" ? "参数被改写" : serviceTierFilterLabels[status];
   return <span className={status === "supported" ? "check-status pass" : status === "unsupported" ? "negative" : "muted"}
     title={`${serviceTierName[tier]} · ${label}${detail}`}>
     {status === "supported" && <Check size={15} aria-hidden="true" />}{label}
@@ -147,7 +149,7 @@ export class TierCheckSubmissionError extends Error {
   readonly title: string;
 }
 
-export async function submitTierChecks(tier: ServiceTier, targets: TierTarget[], manual: boolean, refresh?: () => void) {
+export async function submitTierChecks(tier: ChannelCapabilityCheck, targets: TierTarget[], manual: boolean, refresh?: () => void) {
   let queued = 0;
   // The API limit applies to one request, not to the confirmed selection.
   for (let start = 0; start < targets.length; start += serviceTierBatchLimit) {

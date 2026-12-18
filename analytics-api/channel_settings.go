@@ -227,6 +227,12 @@ func (s *Service) applyChannelSettings(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer unlock()
+	s.applyLockedChannelSettings(w, r.WithContext(ctx), src, owner, in)
+}
+
+func (s *Service) applyLockedChannelSettings(w http.ResponseWriter, r *http.Request, src controlSource, owner string, in channelSettingMutation) {
+	ctx := r.Context()
+	var err error
 	hash := tokenHash(mustJSON(in))
 	var oldHash, status string
 	var oldResult []byte

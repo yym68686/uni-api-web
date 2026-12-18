@@ -56,7 +56,7 @@ import {
 } from "./api";
 import { ObservedDetectionActions, ObservedDetectionRow, useObservedDetection } from "./ObservedDetection";
 import { observedTierStatus, ServiceTierCell } from "./serviceTierTable";
-import { isServiceTier, serviceTierName } from "./serviceTierStatus";
+import { isCapabilityCheck, serviceTierName } from "./serviceTierStatus";
 import {
   ChannelCheckAction,
   LatestChannelCheck,
@@ -881,7 +881,7 @@ export default function Dashboard({
     { key: "uni-console:channel-columns:v1", prepend: ["multiplier"] });
   const compactViewport = useCompactWorkbench();
   const compactObservation = compactViewport && !customColumns && columnView === "run";
-  const columnChoices = baseConnection.account ? observationColumns : observationColumns.filter(({ id }) => id !== "remark" && id !== "quality" && id !== "fingerprint" && !isServiceTier(id));
+  const columnChoices = baseConnection.account ? observationColumns : observationColumns.filter(({ id }) => id !== "remark" && id !== "quality" && id !== "fingerprint" && !isCapabilityCheck(id));
   const visibleColumns = customColumns ? customColumns.filter(id => columnChoices.some(choice => choice.id === id)) : observationPreset(columnView, compactObservation, !!baseConnection.account);
   const observationLayout = customColumns ? "custom" : columnView;
   const showBalanceColumn = visibleColumns.includes("balance");
@@ -1011,7 +1011,7 @@ export default function Dashboard({
   const tierThroughput = useChannelTierTPS(connection, {
     range: effectiveWindow, model: statisticsModel, endpoint: effectiveEndpoint, stream: effectiveStream,
     keyId, to: metrics.data?.to,
-  }, channelView && !keyRemoved && !invalidGroupScope && !noSources && visibleColumns.some(isServiceTier));
+  }, channelView && !keyRemoved && !invalidGroupScope && !noSources && visibleColumns.some(isCapabilityCheck));
   const liveMetrics = useQuery({
     queryKey: ["live-metrics", connection.session, keyId, effectiveEndpoint, effectiveStream],
     queryFn: ({ signal }) =>
@@ -1410,7 +1410,7 @@ export default function Dashboard({
     }
     return result;
   }, [historicalCostMap, balanceRanks, baseConnection.account, channelSpend, filtered, balanceDetails]);
-  const observedDetection = useObservedDetection(baseConnection.session, channelView && !!baseConnection.account, filtered, checks, fingerprints, visibleColumns.some(isServiceTier));
+  const observedDetection = useObservedDetection(baseConnection.session, channelView && !!baseConnection.account, filtered, checks, fingerprints, visibleColumns.some(isCapabilityCheck));
   const checkingChannels = observedDetection.expanded;
   const total = channelView ? filtered.length : balanceProviders.length;
   const pageCount = Math.max(1, Math.ceil(total / 25)),
@@ -2509,14 +2509,14 @@ export default function Dashboard({
                                 error={fingerprints.error} loading={fingerprints.isPending}
                                 supportedModels={fingerprints.supportedModels}
                               /></td> : <td className="column-quality column-service-tier"><div className="channel-tier-verdict"><ServiceTierCell tier={id}
-                                targets={[observedDetection.tierTargetFor(row)].filter(target => target !== undefined)}
+                                targets={[observedDetection.tierTargetFor(row, id)].filter(target => target !== undefined)}
                                 index={observedDetection.tierChecks.index}
                                 siteStatuses={[observedTierStatus(id, row, observedDetection.tierMembers.members.get(providerId(row)),
                                   observedDetection.tierChecks.index)].filter(status => status !== undefined)}
                                 loading={observedDetection.tierMembers.isPending || observedDetection.tierChecks.isPending}
                                 failed={observedDetection.tierMembers.isError || observedDetection.tierChecks.isError ||
                                   observedDetection.tierMembers.unavailable.includes(row.source_id || "")}
-                              /></div><ChannelTierTPS value={tierThroughput.get(row, id)} loading={tierThroughput.loading} failed={tierThroughput.failed} /></td>}
+                              /></div>{id !== "persistent" && <ChannelTierTPS value={tierThroughput.get(row, id)} loading={tierThroughput.loading} failed={tierThroughput.failed} />}</td>}
                             />
                           </tr>
                         );

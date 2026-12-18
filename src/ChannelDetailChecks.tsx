@@ -16,13 +16,13 @@ import { Spinner, Tip } from "./ui";
 import { providerId, time } from "./format";
 import { WorkbenchNotice } from "./Workbench";
 import { detectionProjectLabels } from "./DetectionAction";
-import { isServiceTier, serviceTierFilterLabels, serviceTierFresh, serviceTierVerified, serviceTiers, type ServiceTier, type ServiceTierResult } from "./serviceTierStatus";
+import { isCapabilityCheck, serviceTierFilterLabels, serviceTierFresh, serviceTierVerified, capabilityChecks, persistentModel, type ChannelCapabilityCheck, type ServiceTierResult } from "./serviceTierStatus";
 import { refreshTierViews, submitTierChecks } from "./serviceTierTable";
 import { QualityEvidence, qualityVerdictLabels, type ChannelCheck } from "./ChannelChecks";
 import { QualityHistory, QualityProbability } from "./QualityHistory";
 import { isAstraQualityRow, type AstraQuality } from "./modelQuality";
 
-type Kind = "availability" | "quality" | "tool-use" | "compaction" | ServiceTier;
+type Kind = "availability" | "quality" | "tool-use" | "compaction" | ChannelCapabilityCheck;
 const items: { kind: Kind; label: string; description: string }[] = [
   {
     kind: "availability",
@@ -44,7 +44,7 @@ const items: { kind: Kind; label: string; description: string }[] = [
     label: "远程压缩检测",
     description: "自动选择本渠道 gpt / codex 模型验证",
   },
-  ...serviceTiers.map(kind => ({ kind, label: detectionProjectLabels[kind], description: "当前渠道 · 当前模型" })),
+  ...capabilityChecks.map(kind => ({ kind, label: detectionProjectLabels[kind], description: "当前渠道 · 当前模型" })),
 ];
 const pending = (state?: string) => state === "queued" || state === "running";
 const qualityLabels = qualityVerdictLabels;
@@ -63,7 +63,7 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
     refetchOnWindowFocus: false,
     queryFn: ({signal}) => controlRequest<{
       applicable: boolean; scope: string;
-      group_results?: Partial<Record<ServiceTier, ServiceTierResult>>;
+      group_results?: Partial<Record<ChannelCapabilityCheck, ServiceTierResult>>;
     }>(`/v1/sources/${encodeURIComponent(row.source_id!)}/service-tier-target?` +
       new URLSearchParams({provider: row.provider, model: row.model}), {signal}),
   });
@@ -78,7 +78,7 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
     (c) => c.source_id === row.source_id && c.provider === row.provider,
   );
   const completed = checks
-    .filter((c) => !isServiceTier(c.kind) && !pending(c.state))
+    .filter((c) => !isCapabilityCheck(c.kind) && !pending(c.state))
     .map((c) => `${c.kind}:${c.model}:${c.state}:${c.result?.checked_at}`)
     .sort()
     .join("|");
@@ -91,7 +91,7 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
     ])
       void client.invalidateQueries({ queryKey: [key] });
   }, [client, completed]);
-  const tierCompleted = checks.filter(c => isServiceTier(c.kind) && c.model === row.model && !pending(c.state))
+  const tierCompleted = checks.filter(c => isCapabilityCheck(c.kind) && c.model === row.model && !pending(c.state))
     .map(c => `${c.kind}:${c.state}:${c.result?.checked_at}`).sort().join("|");
   useEffect(() => {
     if (tierCompleted) void refreshTierViews(client, owner);
@@ -126,7 +126,7 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
     return exact;
   }
   const applicable = (kind: Kind) =>
-    isServiceTier(kind) ? !!tierTarget :
+    isCapabilityCheck(kind) ? !!tierTarget && (kind !== "persistent" || (row.upstream_model || row.model) === persistentModel) :
       kind === "compaction" ? isCapabilityCheckModel(row.model) :
       kind === "tool-use" ? isToolUseCheckModel(row.model) : true;
   const tierLoading = mayProbeTier && (target.isPending || query.isPending);
@@ -139,14 +139,14 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
       !row.source_id
     )
       return;
-    if (isServiceTier(kind) && (!tierTarget || tierBlocked)) return;
+    if (isCapabilityCheck(kind) && (!tierTarget || tierBlocked)) return;
     if (kind === "quality" && modelQuality && (!astra || modelPending || astra.error || astra.loading)) return;
     active.current.add(kind);
     setSubmitting(new Set(active.current));
     setErrors((old) => ({ ...old, [kind]: undefined }));
     setAccepted((old) => ({ ...old, [kind]: false }));
     try {
-      if (isServiceTier(kind) && tierTarget) {
+      if (isCapabilityCheck(kind) && tierTarget) {
         await submitTierChecks(kind, [tierTarget], true);
       } else if (kind === "quality" && modelQuality) {
         await astra?.submit([row], true, false);
@@ -168,7 +168,7 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
         }),
       });
       setAccepted((old) => ({ ...old, [kind]: true }));
-      if (!isServiceTier(kind) && !(kind === "quality" && modelQuality)) await Promise.all([
+      if (!isCapabilityCheck(kind) && !(kind === "quality" && modelQuality)) await Promise.all([
         client.invalidateQueries({ queryKey: ["configured-checks"] }),
         client.invalidateQueries({ queryKey: ["channel-checks"] }),
         client.invalidateQueries({ queryKey: ["sub2api"] }),
@@ -179,7 +179,7 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
         [kind]: e instanceof Error ? e.message : "检测提交失败",
       }));
     } finally {
-      if (isServiceTier(kind)) {
+      if (isCapabilityCheck(kind)) {
         // A lost receipt can still mean the job was queued. Refresh without replaying it.
         void refreshTierViews(client, owner);
         await client.invalidateQueries({ queryKey: ["configured-checks"] }, { cancelRefetch: false });
@@ -190,7 +190,7 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
   }
   const tierResult = (c?: ConfiguredCheck) =>
     c && tierTarget && c.fingerprint === tierTarget.scope ? c.result as ServiceTierResult | null : null;
-  const displayedTier = (kind: ServiceTier, c?: ConfiguredCheck) => {
+  const displayedTier = (kind: ChannelCapabilityCheck, c?: ConfiguredCheck) => {
     const own = tierResult(c);
     const shared = target.data?.group_results?.[kind];
     return shared && serviceTierFresh(shared.checked_at) &&
@@ -198,7 +198,7 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
       ? {result: shared, shared: true} : {result: own, shared: false};
   };
   const text = (kind: Kind, c: ConfiguredCheck | undefined, tier: ReturnType<typeof displayedTier> | null, latestQuality?: ChannelCheck) => {
-    if (isServiceTier(kind)) {
+    if (isCapabilityCheck(kind)) {
       if (tierReadFailed || query.isError) return "读取失败";
       if (tierLoading) return "读取中…";
     }
@@ -220,7 +220,7 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
       if (result.status === "not_applicable") return "不适用";
       if (result.status === "inconclusive") return "结果未确认";
       if (result.status === "supported" && !shared && !serviceTierVerified(result)) return "未确认";
-      return serviceTierFilterLabels[result.status] || "未确认";
+      return kind === "persistent" && result.status === "not_honored" ? "参数被改写" : serviceTierFilterLabels[result.status] || "未确认";
     }
     if (latestQuality) return qualityLabels[latestQuality.verdict];
     if (!c || c.state === "error") return "检测失败";
@@ -265,8 +265,8 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
               ? (c?.result as SubTarget["result"])?.availability?.message
               : kind === "quality"
                 ? (c?.result as SubTarget["result"])?.quality?.message
-                : !isServiceTier(kind) ? (c?.result as ToolUseResult)?.message : undefined);
-          const tier = isServiceTier(kind) ? displayedTier(kind, c) : null;
+                : !isCapabilityCheck(kind) ? (c?.result as ToolUseResult)?.message : undefined);
+          const tier = isCapabilityCheck(kind) ? displayedTier(kind, c) : null;
           const status = text(kind, c, tier, latestQuality);
           const tierEvidence = tier?.result;
           const observed = tierEvidence?.observed;
@@ -276,9 +276,9 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
               <button
                 className="button small"
                 aria-label={label}
-                title={newQuality ? row.model : applicable(kind) || isServiceTier(kind) ? description : kind === "tool-use" ? toolUseCheckScope : capabilityCheckScope}
+                title={newQuality ? row.model : applicable(kind) || isCapabilityCheck(kind) ? description : kind === "tool-use" ? toolUseCheckScope : capabilityCheckScope}
                 aria-busy={busy}
-                disabled={!applicable(kind) || busy || !row.source_id || isServiceTier(kind) && tierBlocked || newQuality && (!astra || astra.error || astra.loading)}
+                disabled={!applicable(kind) || busy || !row.source_id || isCapabilityCheck(kind) && tierBlocked || newQuality && (!astra || astra.error || astra.loading)}
                 onClick={() => void run(kind)}
               >
                 {busy ? <Spinner small /> : <Play size={13} />} {label}

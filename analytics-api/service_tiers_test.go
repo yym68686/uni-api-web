@@ -279,7 +279,7 @@ func TestGPT63AstraTierProbeDoesNotSendUltrafast(t *testing.T) {
 	src := controlSource{sourceView: sourceView{ID: "s", Base: upstream.URL}, ConfigKey: "fixture-key"}
 	job := configuredCheck{Source: "s", Provider: "p", Model: "public-alias", Kind: "ultrafast"}
 	var result any
-	if err := (&Service{}).runServiceTierCheck(context.Background(), src, &job, &result); err != nil {
+	if err := (&Service{}).runServiceTierCheck(context.Background(), src, &job, "run", &result); err != nil {
 		t.Fatal(err)
 	}
 	if got := result.(serviceTierResult); got.Status != "not_applicable" || got.UpstreamModel != model || job.Fingerprint != serviceTierScope(src, scope) {
@@ -327,18 +327,18 @@ func TestServiceTierProbeNegotiationDoesNotRepeatOrImportVerification(t *testing
 	job := configuredCheck{Source: "s", Provider: "p", Model: "m", Kind: "ultrafast"}
 	var got any
 	svc := &Service{}
-	if err := svc.runServiceTierCheck(context.Background(), src, &job, &got); err == nil || realCalls != 0 || checks != 0 {
+	if err := svc.runServiceTierCheck(context.Background(), src, &job, "run", &got); err == nil || realCalls != 0 || checks != 0 {
 		t.Fatal("old gateway did not fail closed", err, realCalls, checks)
 	}
 	version = 1
-	if err := svc.runServiceTierCheck(context.Background(), src, &job, &got); err != nil {
+	if err := svc.runServiceTierCheck(context.Background(), src, &job, "run", &got); err != nil {
 		t.Fatal(err)
 	}
 	if out := got.(serviceTierResult); out.VerifiedBinding != binding || out.Scope != "" || job.Fingerprint != serviceTierScope(src, scope) || realCalls != 1 || checks != 1 {
 		t.Fatal("wrong call or verification", out, realCalls, checks)
 	}
 	status, observed = "not_honored", "default"
-	if err := svc.runServiceTierCheck(context.Background(), src, &job, &got); err != nil {
+	if err := svc.runServiceTierCheck(context.Background(), src, &job, "run", &got); err != nil {
 		t.Fatal(err)
 	}
 	if out := got.(serviceTierResult); out.Status != "not_honored" || out.VerifiedAt != 0 || out.VerifiedBinding != "" || realCalls != 2 {

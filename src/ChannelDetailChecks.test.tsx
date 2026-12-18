@@ -234,7 +234,7 @@ it.each(["claude-opus-4-8","gemini-4-neon","deepseek"])('applies model-specific 
   }]));
  } else {
   for(const button of [toolUse,compaction]) {expect(button).toBeDisabled();await user.click(button);}
-  await waitFor(() => expect(screen.getAllByText('不适用')).toHaveLength(5));
+  await waitFor(() => expect(screen.getAllByText('不适用')).toHaveLength(6));
   expect(fetcher.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
  }
  expect(screen.getByRole('button',{name:'可用性检测'})).toBeEnabled();

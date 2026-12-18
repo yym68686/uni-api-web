@@ -1,6 +1,11 @@
 export const serviceTiers = ["fast", "ultrafast"] as const;
 export type ServiceTier = typeof serviceTiers[number];
-export const serviceTierName = { fast: "Fast", ultrafast: "Ultrafast" } as const;
+export const capabilityChecks = [...serviceTiers, "persistent"] as const;
+export type ChannelCapabilityCheck = typeof capabilityChecks[number];
+export const persistentModel = "gpt-6.3-astra";
+export const serviceTierName = { fast: "Fast", ultrafast: "Ultrafast", persistent: "持续模式" } as const;
+export const isCapabilityCheck = (value: string): value is ChannelCapabilityCheck =>
+  isServiceTier(value) || value === "persistent";
 export const acceleratedOnlyLabel = "仅对 Ultrafast/Fast 请求开启";
 export const isServiceTier = (value: string): value is ServiceTier => value === "fast" || value === "ultrafast";
 export const serviceTierBatchLimit = 30;

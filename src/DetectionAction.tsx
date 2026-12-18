@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from "react";
 import { ChevronDown } from "./icons";
-import { serviceTiers } from "./serviceTierStatus";
+import { capabilityChecks } from "./serviceTierStatus";
 
 export const detectionProjects = [
   "quality",
   "fingerprint",
   "tool-use",
   "compaction",
-  ...serviceTiers,
+  ...capabilityChecks,
 ] as const;
 export type DetectionProject = (typeof detectionProjects)[number];
 
@@ -18,6 +18,7 @@ export const detectionProjectLabels: Record<DetectionProject, string> = {
   compaction: "压缩检测",
   fast: "Fast 检测",
   ultrafast: "Ultrafast 检测",
+  persistent: "持续模式检测",
 };
 
 export function useDetectionProject<T extends DetectionProject>(

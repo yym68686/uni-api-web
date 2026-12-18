@@ -17,10 +17,11 @@ export const observationColumns = [
   { id: "fingerprint", label: "指纹", className: "column-quality" },
   { id: "fast", label: "Fast", className: "column-quality" },
   { id: "ultrafast", label: "Ultrafast", className: "column-quality" },
+  { id: "persistent", label: "持续模式", className: "column-quality" },
 ] as const;
 
 export type ObservationColumn = typeof observationColumns[number]["id"];
-export type DetectionColumn = "quality" | "fingerprint" | "fast" | "ultrafast";
+export type DetectionColumn = "quality" | "fingerprint" | "fast" | "ultrafast" | "persistent";
 export const observationColumnClass = Object.fromEntries(observationColumns.map(({ id, className }) => [id, className])) as Record<ObservationColumn, string>;
 export type ChannelMetricLayout = "run" | "quality" | "finance" | "all";
 
@@ -29,7 +30,7 @@ export function observationPreset(layout: ChannelMetricLayout, compact = false, 
   if (compact && layout === "run") return ["multiplier", "status", "success", "balance", ...remarks];
   const detection: ObservationColumn[] = account && (layout === "quality" || layout === "all") ? ["quality", "fingerprint"] : [];
   return ["multiplier", ...detection, ...observationColumns.filter(({ id, className }) =>
-    id !== "remark" && id !== "multiplier" && id !== "quality" && id !== "fingerprint" && ((id === "fast" || id === "ultrafast") ? layout === "all" && account :
+    id !== "remark" && id !== "multiplier" && id !== "quality" && id !== "fingerprint" && ((id === "fast" || id === "ultrafast" || id === "persistent") ? layout === "all" && account :
       layout === "all" || id === "status" || id === "balance" || className.startsWith(`column-${layout}`)),
   ).map(({ id }) => id), ...remarks];
 }
