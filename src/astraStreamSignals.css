@@ -1,0 +1,57 @@
+.tooltip .quality-evidence {
+  max-height: min(68vh, 480px, calc(var(--radix-tooltip-content-available-height, 100vh) - 22px));
+  overflow: auto;
+}
+.astra-stream-evidence {
+  margin-block: 6px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.astra-stream-warning, .data-disclosure > summary.astra-stream-warning { color: var(--warning); }
+.astra-stream-comparison { margin-top: 10px; font-size: 12px; }
+.astra-stream-comparison > summary { cursor: pointer; font-weight: 500; }
+.astra-stream-comparison > div {
+  margin-top: 6px;
+  background: var(--subtle);
+  border-radius: 8px;
+  padding: 8px 10px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.astra-stream-comparison > div > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 8em;
+  gap: 6px;
+  padding-block: 3px;
+}
+.astra-stream-comparison > div > div > span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.astra-stream-comparison p { margin: 6px 0 0; }
+
+/* In a narrow drawer the event lines need the full width of the row. */
+[data-stream-history] { container: stream-history / inline-size; }
+@container stream-history (max-width: 440px) {
+  .quality-history-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 7em;
+  }
+  .quality-history-table :is(td, th) {
+    min-width: 0;
+    text-align: left;
+  }
+  .quality-history-table :is(td, th):first-child {
+    grid-row: 1;
+    grid-column: 1;
+  }
+  .quality-history-table th:last-child {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  .quality-history-table td:not(:last-child) {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+  .quality-history-table td:last-child {
+    grid-column: 1 / -1;
+    padding-top: 2px;
+  }
+}

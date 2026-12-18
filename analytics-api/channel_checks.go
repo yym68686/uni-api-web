@@ -20,21 +20,22 @@ const checkPrompt = `在一个黑色的袋子里放有三种口味的糖果，�
 五角星形 7 6 4`
 
 type ChannelCheck struct {
-	Shape        *shapeEvidence  `json:"shape,omitempty"`
-	CurlToken    string          `json:"curl_token,omitempty"`
-	QualityProbe *subProbe       `json:"quality_probe,omitempty"`
-	HistoryScope string          `json:"history_scope,omitempty"`
-	Origin       string          `json:"origin,omitempty"`
-	History      *qualitySummary `json:"history,omitempty"`
-	SourceID     string          `json:"source_id"`
-	Provider     string          `json:"provider"`
-	Model        string          `json:"model"`
-	Verdict      string          `json:"verdict"`
-	Text         string          `json:"text"`
-	Message      string          `json:"message,omitempty"`
-	CheckedAt    int64           `json:"checked_at"`
-	DurationMS   int64           `json:"duration_ms"`
-	RequestID    string          `json:"request_id,omitempty"`
+	StreamSignals *astraStreamSignals `json:"stream_signals,omitempty"`
+	Shape         *shapeEvidence      `json:"shape,omitempty"`
+	CurlToken     string              `json:"curl_token,omitempty"`
+	QualityProbe  *subProbe           `json:"quality_probe,omitempty"`
+	HistoryScope  string              `json:"history_scope,omitempty"`
+	Origin        string              `json:"origin,omitempty"`
+	History       *qualitySummary     `json:"history,omitempty"`
+	SourceID      string              `json:"source_id"`
+	Provider      string              `json:"provider"`
+	Model         string              `json:"model"`
+	Verdict       string              `json:"verdict"`
+	Text          string              `json:"text"`
+	Message       string              `json:"message,omitempty"`
+	CheckedAt     int64               `json:"checked_at"`
+	DurationMS    int64               `json:"duration_ms"`
+	RequestID     string              `json:"request_id,omitempty"`
 }
 
 var checkHTTP = &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

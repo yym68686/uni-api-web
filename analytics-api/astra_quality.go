@@ -421,6 +421,10 @@ func runAstraQuality(ctx context.Context, target astraQualityTarget, model strin
 		return req, nil
 	})
 	out.Message = probe.Message
+	out.StreamSignals = probe.streamSignals
+	if out.StreamSignals != nil {
+		out.StreamSignals.Requested098 = astraRequested098
+	}
 	switch probe.Status {
 	case "not_applicable":
 		out.Verdict = "not_applicable"

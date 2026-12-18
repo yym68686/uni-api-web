@@ -316,7 +316,8 @@ func TestAstraQualityDurableQueueAndHistoryIsolation(t *testing.T) {
 				fmt.Fprint(w, "data: {\"type\":\"response.incomplete\"}\n\n")
 				return
 			}
-			out := map[string]any{"type": "response.completed", "response": map[string]any{"status": "completed",
+			fmt.Fprint(w, "data: "+`{"type":"response.created","response":{"top_p":0.98,"access_programs":{"cyber":"standard"}}}`+"\n\n")
+			out := map[string]any{"type": "response.completed", "response": map[string]any{"status": "completed", "top_p": 1,
 				"output": []any{map[string]any{"type": "message", "role": "assistant",
 					"content": []any{map[string]string{"type": "output_text", "text": astraShapeReference}}}}}}
 			fmt.Fprintf(w, "data: %s\n\n", mustJSON(out))
@@ -388,7 +389,7 @@ func TestAstraQualityDurableQueueAndHistoryIsolation(t *testing.T) {
 		})
 	}
 	runOne()
-	if state := read(path); state.State != "done" || state.Result == nil || state.Result.Verdict != "pass" ||
+	if state := read(path); state.State != "done" || state.Result == nil || state.Result.Verdict != "pass" || state.Result.StreamSignals != nil ||
 		state.History != (qualitySummary{Total: 1, Successful: 1, Passed: 1}) {
 		t.Fatalf("unexpected result: %+v", state)
 	}
@@ -429,6 +430,7 @@ func TestAstraQualityDurableQueueAndHistoryIsolation(t *testing.T) {
 	}
 	runOne()
 	if state := read(astraQualityPath63); state.State != "done" || state.Result == nil || state.Result.Model != astraQualityModel63 ||
+		state.Result.StreamSignals == nil || !state.Result.StreamSignals.Hit098 || state.Result.StreamSignals.ExplicitNull ||
 		state.History != (qualitySummary{Total: 1, Successful: 1, Passed: 1}) {
 		t.Fatalf("unexpected 6.3 result: %+v", state)
 	}
@@ -436,6 +438,7 @@ func TestAstraQualityDurableQueueAndHistoryIsolation(t *testing.T) {
 		t.Fatalf("6.2 changed or request replayed: %+v calls=%d", state, calls.Load())
 	}
 	if w := request("GET", history+"&model="+astraQualityModel63, "", true); w.Code != 200 ||
+		!strings.Contains(w.Body.String(), `"hit_098":true`) ||
 		!strings.Contains(w.Body.String(), `"total":1`) || !strings.Contains(w.Body.String(), astraQualityModel63) || strings.Contains(w.Body.String(), astraQualityModel) {
 		t.Fatalf("6.3 history status=%d body=%s", w.Code, w.Body.String())
 	}

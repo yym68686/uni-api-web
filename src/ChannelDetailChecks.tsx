@@ -20,7 +20,7 @@ import { isCapabilityCheck, serviceTierFilterLabels, serviceTierFresh, serviceTi
 import { refreshTierViews, submitTierChecks } from "./serviceTierTable";
 import { QualityEvidence, qualityVerdictLabels, type ChannelCheck } from "./ChannelChecks";
 import { QualityHistory, QualityProbability } from "./QualityHistory";
-import { isAstraQualityRow, type AstraQuality } from "./modelQuality";
+import { astraQualityModel63, isAstraQualityRow, type AstraQuality } from "./modelQuality";
 
 type Kind = "availability" | "quality" | "tool-use" | "compaction" | ChannelCapabilityCheck;
 const items: { kind: Kind; label: string; description: string }[] = [
@@ -307,7 +307,7 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
         })}
         {row.source_id && <FingerprintPanel inline targets={[{source_id:row.source_id,provider:row.provider,model:row.model}]}/>}
       </div>
-      {modelQuality && row.source_id && <QualityHistory path={`/v1/sources/${encodeURIComponent(row.source_id)}/channel-checks/history?` +
+      {modelQuality && row.source_id && <QualityHistory compareStreams={row.model === astraQualityModel63} path={`/v1/sources/${encodeURIComponent(row.source_id)}/channel-checks/history?` +
         new URLSearchParams({ provider: row.provider, model: row.model })} revision={quality?.history?.total} />}
     </section>
   );

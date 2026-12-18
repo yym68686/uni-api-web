@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, X, CircleHelp, Play } from "./icons";
+import { Check, X, CircleHelp, Play, TriangleAlert } from "./icons";
+import { hasStreamWarning, StreamEvidence, type AstraStreamSignals } from "./AstraStreamSignals";
 import { controlRequest } from "./api";
 import { LoadingIndicator } from "./LoadingIndicator";
 import { providerId, channelName } from "./format";
@@ -13,6 +14,7 @@ import type { QualitySummary } from "./QualityHistory";
 import { isAstraQualityRow, type AstraQuality, type AstraQualityModel } from "./modelQuality";
 
 export interface ChannelCheck {
+  stream_signals?: AstraStreamSignals;
   curl_token?: string;
 	 history_scope?: "account_group";
   history?: QualitySummary;
@@ -231,7 +233,9 @@ export const qualityVerdictLabels = {
 export function CheckVerdict({ result }: { result: ChannelCheck }) {
   return (
     <span className={`check-status ${result.verdict}`}>
-      {result.verdict === "pass" ? (
+      {hasStreamWarning(result.stream_signals) ? (
+        <TriangleAlert className="astra-stream-warning" aria-label="流式回执需复核" />
+      ) : result.verdict === "pass" ? (
         <Check size={18} />
       ) : result.verdict === "fail" ? (
         <X size={18} />
@@ -246,6 +250,7 @@ export function QualityEvidence({ result, reference }: { result: ChannelCheck; r
   return <div className="quality-evidence">
     {result.checked_at > 0 && <div>最近检测：{new Date(result.checked_at * 1000).toLocaleString("zh-CN", { hour12: false })}</div>}
     <div>检测模型：{result.model}{result.origin ? ` · ${result.origin}` : ""}</div>
+    {result.stream_signals && <StreamEvidence signals={result.stream_signals} />}
     {result.shape && <div>相似度：{result.shape.score.toFixed(3)}（阈值 {result.shape.threshold.toFixed(2)}）<br />
       第一字 {result.shape.left.toFixed(3)} · 第二字 {result.shape.right.toFixed(3)}{!result.shape.only_hash && " · 笔画含其他字符"}</div>}
     {result.request_id && <div>请求 ID：{result.request_id}</div>}

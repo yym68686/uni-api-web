@@ -255,6 +255,8 @@ No model service settings or production routing are changed by this application.
 
 `gpt-6.2-astra` 和 `gpt-6.3-astra` 分别通过 `GET/POST /v1/model-quality-checks` 和 `GET/POST /v1/model-quality-checks/gpt-6.3-astra` 提交和读取持久检测任务。两者复用同一个脱敏 Responses 样本和参考字形，只替换请求模型名。样本保留完整工具定义但不执行工具，上游请求最长 120 秒。只对可关联、有完成终态的 assistant 文本评分，允许位移及缩放，阈值 0.80。上游出错、超时、缺终态和不适用不计入通过率分母。悬停状态或打开详情可复核分数、字形、耗时及请求 ID；不提供请求体、凭据或 cURL 导出。检测消耗正常模型用量，不能据此确认上游模型身份，不参与自动调序。
 
+`gpt-6.3-astra` 的字形检测还会检查同一条 SSE 流中的 `top_p=0.98` 和显式 `access_programs=null`。黄色三角提示需要复核，悬停或聚焦可查看事件。打开「渠道详情 → 检测 → 查看降智检测历史 → 按流式回执对比字形通过率」可对比已加载样本。回执信号不改变字形分数、通过率或路由，也不增加模型请求。详见[回执判读和方法取舍](docs/astra-stream-signals.md)。
+
 ## 临时渠道控制
 
 「是否降智」独立于指标时间范围。重新检测期间保留上次结果，页面刷新后读取已保存的结果。

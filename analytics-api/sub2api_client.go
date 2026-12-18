@@ -256,6 +256,7 @@ type subRemoteKey struct {
 type subProbe struct {
 	pause          *subSyncPause
 	toolCalls      bool
+	streamSignals  *astraStreamSignals
 	CurlToken      string    `json:"curl_token,omitempty"`
 	ID             string    `json:"id,omitempty"`
 	StartedAt      int64     `json:"started_at,omitempty"`
@@ -413,6 +414,7 @@ func subProbeResponses(ctx context.Context, client *http.Client, key, model stri
 		return text.String()
 	}
 	var lastModel json.RawMessage
+	var tracker astraStreamTracker
 	consume := func() bool {
 		payload := strings.TrimSpace(data.String())
 		data.Reset()
@@ -437,6 +439,8 @@ func subProbeResponses(ctx context.Context, client *http.Client, key, model stri
 			} `json:"item"`
 			Response struct {
 				ID     string          `json:"id"`
+				TopP   json.RawMessage `json:"top_p"`
+				Access json.RawMessage `json:"access_programs"`
 				Model  json.RawMessage `json:"model"`
 				Status string          `json:"status"`
 				Error  json.RawMessage `json:"error"`
@@ -456,6 +460,16 @@ func subProbeResponses(ctx context.Context, client *http.Client, key, model stri
 		}
 		if event.Type == "" {
 			event.Type = eventName
+		}
+		if strict && model == astraQualityModel63 {
+			if !tracker.observe(event.Type, event.Response.ID, event.Response.TopP, event.Response.Access) {
+				out.streamSignals = nil
+				out.Status, out.Message = "inconclusive", "流中出现多个响应，无法关联本次检测"
+				return true
+			}
+			if len(tracker.signals.Events) > 0 {
+				out.streamSignals = &tracker.signals
+			}
 		}
 		if strict && (event.Type == "response.output_item.added" || event.Type == "response.output_item.done") && strings.HasSuffix(event.Item.Type, "_call") {
 			out.toolCalls = true
