@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/url"
 	"sort"
 	"time"
@@ -235,6 +236,19 @@ func managementGatewayRoutes(facts managementGatewayFacts) managementQueryRoutes
 	providers := map[string]bool{}
 	for _, row := range facts.Catalog {
 		providers[row.Provider] = true
+	}
+	if facts.Controls["channel_request_capabilities"] == true {
+		out.RequestCapabilities = map[string]map[string]bool{}
+		for _, provider := range facts.Providers {
+			if len(provider.RequestCapabilities) == 0 {
+				continue
+			}
+			capabilities := maps.Clone(provider.RequestCapabilities)
+			if len(provider.OnlyRequestTypes) > 0 {
+				delete(capabilities, "compaction")
+			}
+			out.RequestCapabilities[provider.Provider] = capabilities
+		}
 	}
 	for _, key := range facts.Keys {
 		positions, seen := map[string]int{}, map[string]bool{}

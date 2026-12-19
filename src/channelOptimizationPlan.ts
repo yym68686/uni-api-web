@@ -5,12 +5,12 @@ import {
   protocolForEngine,
 } from "./channelProtocol";
 import { fingerprintKey, sharedFingerprintIndex } from "./fingerprintResults";
-import { fingerprintVerdict, type FingerprintRecord, type FingerprintResult } from "./ModelFingerprints";
+import { fingerprintVerdict, type FingerprintRecord } from "./ModelFingerprints";
 import {
   optimizationTierChanges,
   tierOptimizationEvents,
 } from "./channelOptimizationTiers";
-import type { ServiceTier } from "./serviceTierStatus";
+import { persistentModel, serviceTierFresh, type ServiceTier, type ServiceTierResult } from "./serviceTierStatus";
 import { billingRate, matchesBillingRateFilter } from "./billingRates";
 import { boundGroups } from "./sub2apiImports";
 import { isCapabilityCheckModel, isToolUseCheckModel } from "./sub2apiModels";
@@ -35,7 +35,7 @@ import {
   groupQualityResult,
 } from "./sub2apiResults";
 import type { SubModelCheck } from "./sub2apiResults";
-import { assessPrice, dollars, matchesPriceFilter } from "./sub2apiPriceCheck";
+import { assessPrice, matchesPriceFilter } from "./sub2apiPriceCheck";
 import { toolUseModels } from "./toolUse";
 import type { ToolUseResult, ToolUseModel } from "./toolUse";
 import type { CompactionResult } from "./SubCompaction";
@@ -47,15 +47,13 @@ export const optimizationEvents = [
   { id: "legacy", label: "升级旧版默认协议" },
   { id: "protocol", label: "按检测协议接入模型" },
   { id: "protocol-switch", label: "切换已接入模型的协议" },
-  { id: "availability", label: "取消检测失败的模型" },
-  { id: "tool", label: "取消不支持 Tool use 的模型" },
-  { id: "price", label: "取消单价异常的模型" },
-  { id: "match", label: "取消模型不匹配的模型" },
-  { id: "fingerprint", label: "取消指纹不匹配的模型" },
-  { id: "quality", label: "取消降智的 Astra 模型" },
-  { id: "compaction", label: "取消不支持压缩的已检测模型" },
+  { id: "tool", label: "关闭不支持的 Tool use 请求" },
+  { id: "compaction", label: "关闭不支持的远程压缩请求" },
+  { id: "persistent", label: "关闭不支持的持续模式请求" },
   ...tierOptimizationEvents,
 ] as const;
+export type RequestCapability = "tool" | "compaction" | "persistent";
+export const capabilityLabels: Record<RequestCapability, string> = { tool: "Tool use", compaction: "远程压缩", persistent: "持续模式" };
 export type OptimizationEvent = (typeof optimizationEvents)[number]["id"];
 export type OptimizationScopeRow = Pick<ManagementRow, "id" | "configured"> & {
   account: Pick<SubAccount, "id">;
@@ -110,21 +108,14 @@ export interface OptimizationChange {
   upstream: string;
   action:
     | "add"
-    | "remove"
+    | "capability-disable"
     | "switch"
     | "migrate"
     | "first-import"
     | "tier-add"
     | "tier-remove";
   reasons: string[];
-  returnedModels?: string[];
-  priceDetails?: string[];
-  fingerprintDetails?: {
-    id: string;
-    scope: string;
-    probability: FingerprintResult["probability"];
-    candidates: FingerprintResult["candidates"];
-  }[];
+  capability?: RequestCapability;
   checkedAt: number;
   detectedProtocols?: string[];
   blockedReason?: string;
@@ -432,8 +423,8 @@ function faults(
   e: Evidence,
   model: string,
   prices: ModelPrice[],
-): [OptimizationEvent, string][] {
-  const result: [OptimizationEvent, string][] = [];
+): [string, string][] {
+  const result: [string, string][] = [];
   if (!running(e.check.state)) {
     if (e.check.result?.availability.status === "error")
       result.push(["availability", "可用性检测失败"]);
@@ -609,6 +600,7 @@ export function buildOptimizationPlan(
 ): OptimizationPlan {
   const notes = new Set<string>(),
     changes: OptimizationChange[] = [];
+  const capabilityChanges = new Map<string, OptimizationChange>();
   const firstImportNotes = new Set<string>();
   const fingerprints = sharedFingerprintIndex(
     (snapshot.fingerprints || []).map((record) =>
@@ -831,68 +823,6 @@ export function buildOptimizationPlan(
         const filteredEvidence = evidence.filter((e) =>
           modelMatchesFilters(e, snapshot.filters, snapshot.prices),
         );
-        const reasons = [
-          ...new Set(
-            filteredEvidence
-              .flatMap((e) => faults(e, upstream, snapshot.prices))
-              .filter(([event]) => events.includes(event))
-              .map(([, reason]) => reason),
-          ),
-        ];
-        const returnedModels = events.includes("match")
-          ? [
-              ...new Set(
-                filteredEvidence.flatMap(({ check }) => {
-                  if (running(check.state) || !hasModelMismatch(check))
-                    return [];
-                  const model =
-                    check.result?.availability.response_model?.trim();
-                  return model ? [model] : [];
-                }),
-              ),
-            ]
-          : [];
-        const priceDetails = events.includes("price")
-          ? [
-              ...new Set(
-                filteredEvidence
-                  .filter((e) => !running(e.check.state))
-                  .map((e) => assessPrice(e.check, snapshot.prices))
-                  .filter((price) => price.status === "abnormal")
-                  .map(
-                    ({ expected, usage }) =>
-                      `输入：应为 ${dollars(expected?.input)}，实际 ${dollars(usage?.input_price)}；输出：应为 ${dollars(expected?.output)}，实际 ${dollars(usage?.output_price)}`,
-                  ),
-              ),
-            ]
-          : [];
-        const fingerprintDetails = new Map<
-          string,
-          NonNullable<OptimizationChange["fingerprintDetails"]>[number]
-        >();
-        if (events.includes("fingerprint") && publicModels.length)
-          for (const e of filteredEvidence) {
-            const record = e.fingerprint;
-            const mismatch = fingerprintMismatch(record);
-            if (!mismatch || !record) continue;
-            const id = fingerprintKey(record);
-            if (fingerprintDetails.has(id)) continue;
-            const account = snapshot.accounts.find(
-              (a) => a.id === record.account_id,
-            );
-            const group = account?.targets.find(
-              (t) => t.group_id === record.group_id,
-            );
-            fingerprintDetails.set(id, {
-              id,
-              scope:
-                [account?.name, group?.name].filter(Boolean).join(" · ") ||
-                record.provider ||
-                binding.name,
-              probability: mismatch.probability,
-              candidates: mismatch.candidates ?? [],
-            });
-          }
         const checkedAt = Math.max(
           0,
           ...evidence.map((e) => e.check.result?.checked_at || 0),
@@ -910,23 +840,39 @@ export function buildOptimizationPlan(
           ),
         ];
         if (publicModels.length) {
-          if (reasons.length)
-            for (const model of publicModels) {
-              if (scope && scope !== upstream && scope !== model) continue;
-              changes.push({
-                id: JSON.stringify([binding.id, model]),
-                binding,
-                model,
-                upstream,
-                action: "remove",
-                reasons,
-                returnedModels,
-                priceDetails,
-                fingerprintDetails: [...fingerprintDetails.values()],
-                checkedAt,
-                detectedProtocols,
+          const enabled = routes.request_capabilities?.[binding.provider];
+          const advise = (capability: RequestCapability, reason: string, at: number) => {
+            if (!events.includes(capability) || enabled?.[capability] !== true) return;
+            const id = JSON.stringify([source, binding.provider, capability]);
+            const existing = capabilityChanges.get(id);
+            const detail = `${upstream}：${reason}`;
+            if (existing) {
+              if (!existing.reasons.includes(detail)) existing.reasons.push(detail);
+              existing.checkedAt = Math.max(existing.checkedAt, at);
+            } else {
+              capabilityChanges.set(id, {
+                id, binding, action: "capability-disable", capability,
+                model: "", upstream: "", reasons: [detail], checkedAt: at,
               });
             }
+          };
+          for (const e of filteredEvidence) {
+            for (const [event, reason] of faults(e, upstream, snapshot.prices)) {
+              if (event === "tool") advise(event, reason, e.tool?.result?.checked_at || 0);
+              if (event === "compaction") advise(event, reason, e.compaction?.checked_at || 0);
+            }
+          }
+          if (upstream === persistentModel && events.includes("persistent") && enabled?.persistent) {
+            for (const model of publicModels) {
+              const check = snapshot.checks.find(c => c.source_id === source && c.provider === binding.provider &&
+                c.kind === "persistent" && c.model === model);
+              const result = check?.result as ServiceTierResult | undefined;
+              const scope = (binding.installed ?? binding.native)?.service_tier_scope;
+              if (scope && check?.fingerprint === scope && check.state === "done" && result?.binding && serviceTierFresh(result.checked_at) &&
+                (result.status === "unsupported" || result.status === "not_honored"))
+                advise("persistent", result.status === "unsupported" ? "持续模式不受支持" : "持续模式参数未生效", result.checked_at);
+            }
+          }
         }
         const canConnect =
           !problems.length &&
@@ -1131,6 +1077,7 @@ export function buildOptimizationPlan(
           !!c.blockedReason ||
           additions.get(destinationID(c)) === c,
       ),
+      ...capabilityChanges.values(),
       ...optimizationTierChanges(snapshot, events),
       ...(destination && events.includes("first-import")
         ? firstImportChanges(snapshot, destination, fingerprints, firstImportNotes)
@@ -1175,7 +1122,7 @@ export function optimizationRequests(
     return item;
   };
   for (const c of changes) {
-    if (c.tier || c.binding.firstImport) continue;
+    if (c.capability || c.tier || c.binding.firstImport) continue;
     const target = optimizationTarget(c);
     if (c.requiresLegacyMigration && !migrations.has(target.id))
       throw Error(`${target.name}：请同时勾选旧版默认协议升级`);
@@ -1183,8 +1130,7 @@ export function optimizationRequests(
     if (c.action === "add") {
       item.models[c.model] = c.upstream;
       if (c.splitProtocol) item.splitProtocols[c.model] = c.splitProtocol;
-    } else if (c.action === "remove") delete item.models[c.model];
-    else if (c.action === "switch") {
+    } else if (c.action === "switch") {
       if (!c.protocolMove || (!c.splitProtocol && !c.reuseBinding))
         throw Error("目标协议未确认，请重新读取优化预览");
       if (c.splitProtocol) {
@@ -1261,6 +1207,7 @@ export function optimizationRequests(
       model: string;
       protocol: string;
     }[];
+    capability_disables?: { provider: string; capability: RequestCapability }[];
     tier_choices?: {
       provider: string;
       scope: string;
@@ -1380,6 +1327,14 @@ export function optimizationRequests(
     });
     requests.set(b.source, request);
   }
+  for (const { binding: b, capability } of changes) {
+    if (!capability) continue;
+    const request: Request = requests.get(b.source) ?? { revision: b.revision, part: "optimize", targets: [] };
+    if (request.revision !== b.revision)
+      throw Error("来源配置版本不一致，请重新分析");
+    (request.capability_disables ??= []).push({ provider: b.provider, capability });
+    requests.set(b.source, request);
+  }
   const firstImports = new Map<
     string,
     NonNullable<Request["first_imports"]>[number]
@@ -1433,6 +1388,7 @@ export async function applyOptimization(
         const result = await controlRequest<{
           revision: string;
           tier_changes?: number;
+          capability_changes?: number;
           protocol_moves?: number;
           first_imports?: number;
           skipped_first_imports?: SkippedOptimizationImport[];
@@ -1464,6 +1420,8 @@ export async function applyOptimization(
           result.tier_changes !== body.tier_choices.length
         )
           throw Error("档位变更未收到完整回执，请刷新核对实际结果");
+        if (body.capability_disables?.length && result.capability_changes !== body.capability_disables.length)
+          throw Error("请求规则未收到完整回执，请刷新核对实际结果");
         if (skipped.length) progress(source, "partial", undefined, skipped);
         else progress(source, "done");
       } catch (e) {

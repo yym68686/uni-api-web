@@ -130,6 +130,8 @@ beforeEach(() => {
               { path: "/engine", type: "engine", group: "基本与模型" },
               { path: "/model", type: "models", group: "基本与模型" },
               { path: "/api", type: "keys", group: "密钥" },
+              { path: "/preferences/allow_tool_use", type: "boolean", group: "请求规则" },
+              { path: "/preferences/allow_persistent", type: "boolean", group: "请求规则" },
               { path: "/only_request_types", type: "json", group: "请求规则" },
               { path: "/preferences/compaction_ultrafast_only", type: "boolean", group: "请求规则" },
               ...(supportsUltrafastOnly ? [{ path: "/preferences/ultrafast_only", type: "boolean", group: "请求规则" }] : []),
@@ -366,6 +368,22 @@ it("sends only changed fields, preserves zero, and refreshes the draft after app
   expect(reads).toBeGreaterThan(1);
   expect(JSON.stringify(writes)).not.toContain("opaque-");
 });
+it("defaults both request capabilities on and previews only the disabled rule", async () => {
+  const user = await mount();
+  await user.click(screen.getByRole("button", {name:"请求规则"}));
+  const tools = screen.getByRole("switch", {name:"允许 Tool use 请求"});
+  const persistent = screen.getByRole("switch", {name:"允许持续模式请求"});
+  expect(tools).toBeChecked();
+  expect(persistent).toBeChecked();
+  await user.click(tools);
+  await user.click(screen.getByRole("button",{name:"校验与预览"}));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect((writes[0].changes as {set:object}[])[0].set).toEqual({
+    "/preferences/allow_tool_use": false,
+  });
+  expect(persistent).toBeChecked();
+});
+
 it("groups compaction switches with service tiers and clears contradictory draft rules", async () => {
   const user = await mount();
   await user.click(screen.getByRole("button", { name: "请求规则" }));

@@ -3,11 +3,11 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, Sparkles, X } from "./icons";
 import { Spinner } from "./ui";
-import { rate } from "./format";
 import { channelEngineLabel, channelProtocolLabel } from "./channelProtocol";
 import {
   applyOptimization,
   buildOptimizationPlan,
+  capabilityLabels,
   optimizationEvents,
   optimizationTarget,
 } from "./channelOptimizationPlan";
@@ -119,7 +119,7 @@ export function ChannelOptimization({
       else kept.delete(change.model);
       selectedMembership.set(binding.id, kept);
     };
-    if (change.action === "remove" || change.action === "switch")
+    if (change.action === "switch")
       update(change.binding, false);
     if (
       !change.splitProtocol &&
@@ -439,10 +439,7 @@ export function ChannelOptimization({
               <details className="optimization-help">
                 <summary>优化规则</summary>
                 <p>
-                  新增模型须已检测可用，且没有已确认的单价、模型匹配、指纹、Tool
-                  use、降智或压缩异常；Tool use
-                  检测失败时也不新增。未确认不当作正常，未检测和检测中的模型不会因缺少结果被移除。降智仅作用于
-                  Astra，压缩仅作用于实际检测的模型。取消勾选后，原模型及指向它的别名路由也会列入预览。
+                  新增模型使用已验证可用的检测结果。确认不支持 Tool use、远程压缩或持续模式时，可以关闭整个渠道对应的请求规则。模型和别名保留在原有路由中。
                 </p>
                 <p>
                   预览使用点击时读取的最新检测结果。开启「首次接入新渠道」后，尚未接入的站点分组可以统一接入所选来源和
@@ -487,7 +484,7 @@ export function ChannelOptimization({
                 <span>
                   {groups.length} 个接入 ·{" "}
                   {eligible.filter((c) => c.action === "add").length} 项新增 ·{" "}
-                  {eligible.filter((c) => c.action === "remove").length} 项取消
+                  {eligible.filter((c) => c.capability).length} 项关闭请求规则
                   {!!eligible.some((c) => c.action === "first-import") &&
                     ` · ${new Set(eligible.filter((c) => c.action === "first-import").map((c) => c.binding.id)).size} 个首次接入`}
                   {!!eligible.filter((c) => c.action === "switch").length &&
@@ -579,7 +576,7 @@ export function ChannelOptimization({
                       >
                         <input
                           type="checkbox"
-                          aria-label={`${c.action === "migrate" ? "升级旧版默认协议" : `${c.action === "first-import" ? "首次接入" : c.action === "switch" ? "切换协议" : c.action === "add" || c.action === "tier-add" ? "新增" : "取消"} ${c.model}`} · ${b.sourceName} ${keyLabel} ${b.name}`}
+                          aria-label={`${c.capability ? `关闭 ${capabilityLabels[c.capability]} 请求` : c.action === "migrate" ? "升级旧版默认协议" : `${c.action === "first-import" ? "首次接入" : c.action === "switch" ? "切换协议" : c.action === "add" || c.action === "tier-add" ? "新增" : "取消"} ${c.model}`} · ${b.sourceName} ${keyLabel} ${b.name}`}
                           checked={selected.has(c.id)}
                           disabled={
                             busy ||
@@ -591,12 +588,12 @@ export function ChannelOptimization({
                         />
                         <span
                           className={
-                            c.action !== "remove" && c.action !== "tier-remove"
+                            !c.capability && c.action !== "tier-remove"
                               ? "positive"
                               : "negative"
                           }
                         >
-                          {c.action === "migrate"
+                          {c.capability ? "请求规则 · 关闭" : c.action === "migrate"
                             ? "协议 · 升级"
                             : c.action === "first-import"
                               ? "首次接入"
@@ -612,11 +609,11 @@ export function ChannelOptimization({
                                         : "接入档位 · 取消"
                                       : c.action === "add"
                                         ? "模型 · 新增"
-                                        : "模型 · 取消"}
+                                        : ""}
                         </span>
                         <span>
                           <strong>
-                            {c.action === "migrate"
+                            {c.capability ? `整个渠道 · ${capabilityLabels[c.capability]}` : c.action === "migrate"
                               ? "旧版默认 gpt → 自动识别 codex"
                               : c.tier
                                 ? `整个接入 · ${c.tier}`
@@ -657,69 +654,6 @@ export function ChannelOptimization({
                         </span>
                         <span>
                           {c.reasons.join("；")}
-                          {!!c.returnedModels?.length && (
-                            <small>
-                              返回模型：{c.returnedModels.join("、")}
-                            </small>
-                          )}
-                          {c.fingerprintDetails?.map((detail) => (
-                            <span
-                              className="optimization-fingerprint"
-                              key={detail.id}
-                            >
-                              {(c.fingerprintDetails?.length ?? 0) > 1 && (
-                                <small>检测来源：{detail.scope}</small>
-                              )}
-                              <small>
-                                请求模型的匹配概率：{rate(detail.probability)}
-                              </small>
-                              {detail.candidates.length > 0 && (
-                                <>
-                                  <small>参考库候选概率</small>
-                                  {detail.candidates.map((candidate) => (
-                                    <small
-                                      className="optimization-fingerprint-row"
-                                      key={candidate.model}
-                                    >
-                                      <span title={candidate.model}>
-                                        {candidate.display_name ||
-                                          candidate.model}
-                                      </span>
-                                      <span>{rate(candidate.probability)}</span>
-                                    </small>
-                                  ))}
-                                </>
-                              )}
-                            </span>
-                          ))}
-                          {c.blockedReason && (
-                            <strong className="optimization-blocked-reason">
-                              {c.blockedReason}
-                            </strong>
-                          )}
-                          {tierConflicts.has(c.id) && (
-                            <strong
-                              className="optimization-blocked-reason"
-                              role="alert"
-                            >
-                              {tierConflicts.get(c.id)}
-                            </strong>
-                          )}
-                          {!!c.priceDetails?.length && (
-                            <>
-                              <small>
-                                倍率前单价 · 美元／百万 token · 应为价格设置值
-                              </small>
-                              {c.priceDetails.map((detail) => (
-                                <small
-                                  className="optimization-price-detail"
-                                  key={detail}
-                                >
-                                  {detail}
-                                </small>
-                              ))}
-                            </>
-                          )}
                           <small>
                             {c.checkedAt
                               ? `检测于 ${new Date(c.checkedAt * 1000).toLocaleString("zh-CN", { hour12: false })}`

@@ -25,15 +25,16 @@ type channelBatchTarget struct {
 	Positions           map[string]int    `json:"positions"`
 }
 type channelBatchInput struct {
-	Revision        string                     `json:"revision"`
-	Part            string                     `json:"part"`
-	AllowUnverified bool                       `json:"allow_unverified_models"`
-	EvidenceSource  string                     `json:"evidence_source_id"`
-	Targets         []channelBatchTarget       `json:"targets"`
-	TierChoices     []optimizationTierChoice   `json:"tier_choices,omitempty"`
-	ProtocolMoves   []optimizationProtocolMove `json:"protocol_moves,omitempty"`
-	FirstImportKey  string                     `json:"first_import_key,omitempty"`
-	FirstImports    []optimizationFirstImport  `json:"first_imports,omitempty"`
+	Revision           string                          `json:"revision"`
+	Part               string                          `json:"part"`
+	AllowUnverified    bool                            `json:"allow_unverified_models"`
+	EvidenceSource     string                          `json:"evidence_source_id"`
+	Targets            []channelBatchTarget            `json:"targets"`
+	CapabilityDisables []optimizationCapabilityDisable `json:"capability_disables,omitempty"`
+	TierChoices        []optimizationTierChoice        `json:"tier_choices,omitempty"`
+	ProtocolMoves      []optimizationProtocolMove      `json:"protocol_moves,omitempty"`
+	FirstImportKey     string                          `json:"first_import_key,omitempty"`
+	FirstImports       []optimizationFirstImport       `json:"first_imports,omitempty"`
 }
 
 func (in channelBatchInput) removes(t channelBatchTarget) bool {
@@ -57,7 +58,7 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 	if !decodeConfiguration(w, r, &in) {
 		return
 	}
-	if in.Revision == "" || (len(in.Targets) == 0 && len(in.TierChoices) == 0 && len(in.FirstImports) == 0) {
+	if in.Revision == "" || (len(in.Targets) == 0 && len(in.TierChoices) == 0 && len(in.CapabilityDisables) == 0 && len(in.FirstImports) == 0) {
 		http.Error(w, "请选择接入和有效配置版本", 400)
 		return
 	}
@@ -90,6 +91,10 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if (len(in.TierChoices) > 0 && in.Part != "optimize") || !validOptimizationTierChoices(in.TierChoices) {
 		http.Error(w, "无效档位优化选项", 400)
+		return
+	}
+	if len(in.CapabilityDisables) > 0 && (in.Part != "optimize" || !validOptimizationCapabilityDisables(in.CapabilityDisables)) {
+		http.Error(w, "无效的渠道请求规则", http.StatusBadRequest)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 110*time.Second)
@@ -317,6 +322,13 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
+	if len(in.CapabilityDisables) > 0 {
+		tierSettings, err = addOptimizationCapabilitySettings(ctx, src, state, in, tierSettings)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+	}
 	var firstChannels []retainedChannel
 	var skipped []skippedOptimizationImport
 	if len(in.FirstImports) > 0 {
@@ -363,7 +375,7 @@ func (s *Service) applyChannelBatch(w http.ResponseWriter, r *http.Request) {
 		retentionFailure(w, err)
 		return
 	}
-	receipt := map[string]any{"revision": applied["revision"], "changed": changed, "tier_changes": len(in.TierChoices), "protocol_moves": len(in.ProtocolMoves), "first_imports": len(in.FirstImports) - len(skipped)}
+	receipt := map[string]any{"revision": applied["revision"], "changed": changed, "tier_changes": len(in.TierChoices), "capability_changes": len(in.CapabilityDisables), "protocol_moves": len(in.ProtocolMoves), "first_imports": len(in.FirstImports) - len(skipped)}
 	if len(skipped) > 0 {
 		receipt["skipped_first_imports"] = skipped
 	}

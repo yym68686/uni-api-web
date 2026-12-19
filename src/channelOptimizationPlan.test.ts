@@ -122,36 +122,9 @@ it("leaves a manual source protocol and a conflicting destination alias unchange
   );
 });
 
-it("removes a confirmed fingerprint mismatch independently of the response model name", () => {
+it("keeps existing routes when the reported fingerprint differs", () => {
   const snapshot = fingerprintOptimizationFixture();
-  const old = snapshot.accounts[0].targets[0].models![0];
-  expect(old.result?.availability.model_match).toBe("match");
-  const [record] = snapshot.fingerprints!;
-  const verdict = record.result!;
-  expect(buildOptimizationPlan(snapshot, ["match"]).changes).toEqual([]);
-  expect(
-    buildOptimizationPlan(snapshot, ["fingerprint"]).changes,
-  ).toMatchObject([
-    {
-      model: "old",
-      action: "remove",
-      reasons: ["模型指纹不匹配"],
-      fingerprintDetails: [{ probability: 0, candidates: verdict.candidates }],
-    },
-  ]);
-  snapshot.fingerprints = [
-    { ...record, state: "running", previous_result: verdict },
-  ];
-  expect(buildOptimizationPlan(snapshot, ["fingerprint"]).changes).toEqual([]);
-  snapshot.fingerprints = [
-    { ...record, result: { ...verdict, used_outputs: 2 } },
-  ];
-  expect(buildOptimizationPlan(snapshot, ["fingerprint"]).changes).toEqual([]);
-  snapshot.fingerprints = [{ ...record, group_id: 2 }];
-  expect(buildOptimizationPlan(snapshot, ["fingerprint"]).changes).toEqual([]);
-  snapshot.fingerprints = [record];
-  snapshot.fingerprintReference = "new-reference";
-  expect(buildOptimizationPlan(snapshot, ["fingerprint"]).changes).toEqual([]);
+  expect(buildOptimizationPlan(snapshot, events).changes.every(change => change.model !== "old")).toBe(true);
 });
 it("respects the billing discrepancy filter when proposing model additions", () => {
   const snapshot = optimizationFixture();
@@ -257,9 +230,7 @@ it("uses the effective caller-key engine instead of provider suffix or stale imp
   expect(change.binding.engine).toBe("gpt");
   expect(change.blockedReason).toContain("Chat Completions");
   s.accounts[0].targets[0].models = [modelCheck("old", "error")];
-  expect(
-    buildOptimizationPlan(s, ["availability"]).changes[0].blockedReason,
-  ).toBeUndefined();
+  expect(buildOptimizationPlan(s, ["add"]).changes).toEqual([]);
 });
 
 it.each(["p", "p--responses"])(
@@ -416,34 +387,14 @@ it("only adds available models to existing key bindings, appending them and pres
   s.imports.data = [];
   expect(buildOptimizationPlan(s, events).changes).toEqual([]);
 });
-it("scopes by model and preserves unrelated models and aliases, including a last-model removal", () => {
+it("keeps aliases and ordinary routes when an existing model fails its availability check", () => {
   const s = optimizationFixture();
-  s.accounts[0].targets[0].models = [
-    modelCheck("old", "error"),
-    modelCheck("new"),
-  ];
-  s.imports.data[0].models = ["alias", "new"];
-  s.imports.data[0].model_mappings = { alias: "old" };
-  s.routes.s.data = [
-    { ...s.routes.s.data[0], model: "alias", upstream_model: "old" },
-    { ...s.routes.s.data[0], model: "new", upstream_model: "new" },
-  ];
-  s.filters.model = "old";
-  const plan = buildOptimizationPlan(s, events);
-  expect(plan.changes.map((c) => [c.model, c.action])).toEqual([
-    ["alias", "remove"],
-  ]);
-  expect(
-    optimizationRequests(plan.changes, s.routes).get("s")!.targets[0].models,
-  ).toEqual({ new: "new" });
+  s.accounts[0].targets[0].models = [modelCheck("old", "error")];
   s.imports.data[0].models = ["alias"];
-  s.routes.s.data = s.routes.s.data.slice(0, 1);
-  expect(
-    optimizationRequests(
-      buildOptimizationPlan(s, events).changes,
-      s.routes,
-    ).get("s")!.targets[0].models,
-  ).toEqual({});
+  s.imports.data[0].model_mappings = { alias: "old" };
+  s.routes.s.data[0] = { ...s.routes.s.data[0], model: "alias", upstream_model: "old" };
+  s.filters.model = "old";
+  expect(optimizationRequests(buildOptimizationPlan(s, events).changes, s.routes).size).toBe(0);
 });
 it("does not treat unknown, running or tool errors as proof of unsupported capability", () => {
   const s = optimizationFixture(),
@@ -474,14 +425,15 @@ it("does not treat unknown, running or tool errors as proof of unsupported capab
     ],
   };
   expect(buildOptimizationPlan(s, events).changes).toEqual([]);
+  s.routes.s.request_capabilities = {p:{tool:true}};
   t.tool_use.models![0].result!.status = "unsupported";
   expect(
     buildOptimizationPlan(s, events).changes.map((c) => [c.model, c.action]),
-  ).toEqual([["gpt-old", "remove"]]);
+  ).toEqual([["", "capability-disable"]]);
   t.tool_use_state = "running";
   expect(buildOptimizationPlan(s, events).changes).toEqual([]);
 });
-it("limits quality and compaction removals to the actually tested models and combines model filters with AND", () => {
+it("uses the tested compaction model and combines model filters with AND", () => {
   const s = optimizationFixture(),
     t = s.accounts[0].targets[0];
   t.models = [
@@ -505,22 +457,17 @@ it("limits quality and compaction removals to the actually tested models and com
     checked_at: 20,
     attempts: [],
   };
-  expect(
-    buildOptimizationPlan(s, events)
-      .changes.map((c) => c.model)
-      .sort(),
-  ).toEqual(["gpt-6-astra", "gpt-old"]);
+  s.routes.s.request_capabilities = {p:{compaction:true}};
+  expect(buildOptimizationPlan(s, events).changes.map(c => c.capability)).toEqual(["compaction"]);
   s.filters.model = "gpt-new";
   expect(buildOptimizationPlan(s, events).changes).toEqual([]);
   s.filters.model = "";
   s.filters.modelMatch = "mismatch";
   expect(buildOptimizationPlan(s, events).changes).toEqual([]);
   t.models[1].result!.availability.model_match = "mismatch";
-  expect(buildOptimizationPlan(s, events).changes.map((c) => c.model)).toEqual([
-    "gpt-old",
-  ]);
+  expect(buildOptimizationPlan(s, events).changes.map((c) => c.capability)).toEqual(["compaction"]);
 });
-it("blocks abnormal price additions and previews removals using verified unit prices", () => {
+it("blocks abnormal price additions while keeping existing routes", () => {
   const s = optimizationFixture(),
     t = s.accounts[0].targets[0];
   s.prices = [
@@ -551,13 +498,7 @@ it("blocks abnormal price additions and previews removals using verified unit pr
       input_price: 10,
       output_price: 20,
     } as NonNullable<SubTarget["result"]>["availability"]["usage"];
-  expect(
-    buildOptimizationPlan(s, events).changes.map((c) => [
-      c.model,
-      c.action,
-      c.reasons,
-    ]),
-  ).toEqual([["old", "remove", ["单价异常"]]]);
+  expect(buildOptimizationPlan(s, events).changes).toEqual([]);
   expect(buildOptimizationPlan(s, ["add"]).changes).toEqual([]);
   s.filters.priceStatus = "normal";
   expect(buildOptimizationPlan(s, events).changes).toEqual([]);
@@ -666,7 +607,7 @@ it("requires every bound group to allow an addition and deduplicates a channel v
   ]);
 });
 
-it("keeps existing routes in relative order when removing a peer and adding multiple channels", () => {
+it("keeps existing routes in relative order when adding multiple channels", () => {
   const s = optimizationFixture();
   const base = buildOptimizationPlan(s, events).changes[0];
   const changes = [
@@ -676,24 +617,11 @@ it("keeps existing routes in relative order when removing a peer and adding mult
       id: "second",
       binding: { ...base.binding, id: "second", provider: "second" },
     },
-    {
-      ...base,
-      id: "remove",
-      action: "remove" as const,
-      model: "new",
-      binding: {
-        ...base.binding,
-        id: "remove",
-        provider: "peer",
-        current: { new: "new" },
-      },
-    },
   ];
   const request = optimizationRequests(changes, s.routes).get("s")!;
   expect(request.targets.map((t) => [t.provider, t.positions.new])).toEqual([
-    ["p", 1],
-    ["second", 2],
-    ["peer", undefined],
+    ["p", 2],
+    ["second", 3],
   ]);
   expect(request.targets[0].models.old).toBe("old");
 });
@@ -768,7 +696,7 @@ it.each(["failed", "missing", "running"])(
   },
 );
 
-it("removes Gemini and Codex models with historical Tool use failures", () => {
+it("deduplicates Tool use failures into a single provider setting", () => {
   const s = optimizationFixture(),
     t = s.accounts[0].targets[0];
   const models = ["claude-opus-4-8", "gemini-3.1-pro", "codex-auto-review"];
@@ -790,9 +718,10 @@ it("removes Gemini and Codex models with historical Tool use failures", () => {
     checked_at: 20,
     attempts: [],
   };
-  expect(
-    buildOptimizationPlan(s, ["tool", "compaction"]).changes.map(
-      (c) => c.model,
-    ),
-  ).toEqual(["gemini-3.1-pro", "codex-auto-review"]);
+  s.routes.s.request_capabilities = {p:{tool:true,compaction:true}};
+  const selected = buildOptimizationPlan(s, ["tool", "compaction"]).changes;
+  expect(selected.map(c=>c.capability)).toEqual(["tool"]);
+  expect(optimizationRequests(selected, s.routes).get("s")).toMatchObject({
+    targets: [], capability_disables:[{provider:"p", capability:"tool"}],
+  });
 });

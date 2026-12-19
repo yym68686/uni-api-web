@@ -162,3 +162,14 @@ func TestOptimizationBatchDoesNotAllowEmptyModelsForOtherOperations(t *testing.T
 		t.Fatal("optimization did not remove empty binding")
 	}
 }
+
+func TestOptimizationRejectsUnpairedModelRouteRemoval(t *testing.T) {
+	in := channelBatchInput{Part: "optimize", Targets: []channelBatchTarget{{
+		Key: "key", Provider: "provider",
+		Current: map[string]string{"alias": "upstream"},
+		Models:  map[string]string{"another": "upstream"},
+	}}}
+	if _, err := validateOptimizationProtocolMoveTargets("source", &in); err == nil {
+		t.Fatal("optimization accepted an unpaired route removal")
+	}
+}

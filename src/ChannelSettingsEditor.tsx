@@ -188,6 +188,10 @@ const ultrafastOnlyPath = "/preferences/ultrafast_only";
 const ultrafastCompactionPath = "/preferences/compaction_ultrafast_only";
 const onlyRequestTypesPath = "/only_request_types";
 const excludeRequestTypesPath = "/exclude_request_types";
+const requestCapabilityControls = [
+  {path: "/preferences/allow_tool_use", label: "允许 Tool use 请求"},
+  {path: "/preferences/allow_persistent", label: "允许持续模式请求"},
+];
 const compactionControls = [
   { path: onlyRequestTypesPath, label: "仅允许压缩请求", description: "此渠道不接收普通请求。" },
   { path: excludeRequestTypesPath, label: "排除压缩请求", description: "此渠道不接收远程压缩请求。" },
@@ -1100,11 +1104,23 @@ export function Editor({
               onReset={() => edit(setRequestRule(draft, ultrafastOnlyPath, get(view.base, ultrafastOnlyPath), view.effective))}
               onToggle={() => edit(setRequestRule(draft, ultrafastOnlyPath,
                 ultrafastOnly ? get(view.effective, ultrafastOnlyPath) === undefined ? undefined : false : true, view.effective))} />
+            {requestCapabilityControls.map(({path, label}) => {
+              const supported = visibleFields.some(field => field.path === path);
+              const active = get(draft, path) !== false;
+              const baseValue = get(view.base, path);
+              const savedValue = get(view.effective, path);
+              return <RequestRuleSwitch key={path} label={label}
+                active={active} busy={busy || !supported}
+                description={supported ? "关闭后，此类请求自动跳过该渠道。" : "此来源的网关版本暂不支持此规则。"}
+                canReset={supported && !equal(get(draft, path), baseValue)}
+                onReset={() => edit(setRequestRule(draft, path, baseValue, view.effective))}
+                onToggle={() => edit(setRequestRule(draft, path, active ? false : savedValue === undefined ? undefined : true, view.effective))} />;
+            })}
             <CompactionControls view={view} draft={draft} fields={inlineCompactionFields} busy={busy} onChange={edit} />
           </section>}
 
           {visibleFields
-            .filter((f) => f.group === tab && f.path !== ultrafastOnlyPath && !inlineCompactionFields.includes(f))
+            .filter((f) => f.group === tab && f.path !== ultrafastOnlyPath && !inlineCompactionFields.includes(f) && !requestCapabilityControls.some(({path}) => path === f.path))
             .map((f) => {
               const ownValue = get(draft, f.path),
                 resolved = view.resolved_fields?.[f.path],

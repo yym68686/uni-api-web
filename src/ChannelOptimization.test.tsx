@@ -180,30 +180,13 @@ it.each(["success", "failure", "rejected", "incomplete", "rate-limited"])(
   },
 );
 
-it("shows the request match probability and every fingerprint candidate on the mismatch row", async () => {
-  const snapshot = fingerprintOptimizationFixture();
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <ChannelOptimization snapshot={() => snapshot} />
-    </QueryClientProvider>,
-  );
+it("keeps the fingerprint mismatch out of route mutations", async () => {
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "优化渠道模型" }));
-  const remove = screen.getByRole("checkbox", {
-    name: "取消 old · Fugue Key 1 Site-0.1",
-  });
-  const row = within(remove.closest("label")!);
-  expect(row.getByText("模型指纹不匹配")).toBeVisible();
-  expect(row.getByText("请求模型的匹配概率：0.0%")).toBeVisible();
-  expect(row.getByText("参考库候选概率")).toBeVisible();
-  expect(row.getByText("其他模型").parentElement).toHaveTextContent("94.0%");
-  expect(row.getByText("请求模型").parentElement).toHaveTextContent("0.0%");
-  expect(row.getByText("unknown-prob").parentElement).toHaveTextContent("—");
-  await user.click(
-    screen.getByRole("checkbox", { name: "取消指纹不匹配的模型" }),
-  );
-  expect(remove).not.toBeInTheDocument();
-  expect(screen.queryByText("参考库候选概率")).not.toBeInTheDocument();
+  render(<QueryClientProvider client={new QueryClient()}>
+    <ChannelOptimization snapshot={fingerprintOptimizationFixture} />
+  </QueryClientProvider>);
+  await user.click(screen.getByRole("button", {name:"优化渠道模型"}));
+  expect(screen.queryByRole("checkbox", {name:/取消 old/})).not.toBeInTheDocument();
 });
 
 it("shows the two protocols and applies only the selected existing model's switch", async () => {
@@ -564,12 +547,16 @@ it("shows current and detected protocols per channel and all-selection excludes 
 
 it("previews without writes and applies only explicitly checked changes", async () => {
   const snapshot = optimizationFixture();
-  snapshot.accounts[0].targets[0].models = [
-    modelCheck("old", "error"),
-    modelCheck("new"),
-  ];
+  snapshot.accounts[0].targets[0].models = [modelCheck("gpt-old")];
+  snapshot.imports.data[0].models = ["gpt-old"];
+  snapshot.routes.s.data[0].model = "gpt-old";
+  snapshot.routes.s.data[0].upstream_model = "gpt-old";
+  snapshot.routes.s.request_capabilities = {p:{tool:true}};
+  snapshot.accounts[0].targets[0].tool_use = {status:"unsupported", checked_at:100, attempts:[], models:[
+    {model:"gpt-old",state:"done",result:{status:"unsupported",checked_at:100,attempts:[]}},
+  ]};
   const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
-    Response.json({ revision: "r2" }),
+    Response.json({ revision: "r2", capability_changes:1 }),
   );
   mockOptimizationWrites(fetch);
   const client = new QueryClient({
@@ -588,20 +575,16 @@ it("previews without writes and applies only explicitly checked changes", async 
   expect(fetch).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "一键应用优化" })).toBeDisabled();
   await user.click(
-    screen.getByRole("checkbox", { name: "取消 old · Fugue Key 1 Site-0.1" }),
+    screen.getByRole("checkbox", { name: "关闭 Tool use 请求 · Fugue Key 1 Site-0.1" }),
   );
-  expect(
-    screen.getByText(/不再有模型，将从此 API key 移除/),
-  ).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "一键应用优化" }));
   await screen.findByText("已应用");
   const body = JSON.parse(fetch.mock.calls[0][1]!.body as string);
   expect(body).toMatchObject({
     revision: "r1",
     part: "optimize",
-    targets: [
-      { provider: "p", current: { old: "old" }, models: {}, positions: {} },
-    ],
+    targets: [],
+    capability_disables:[{provider:"p",capability:"tool"}],
   });
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("button", { name: "一键应用优化" })).toBeDisabled();
@@ -634,7 +617,7 @@ it("supports event selection and cancel; freezes the preview scope while open", 
 });
 
 it.each([["vendor/actual-model"], [undefined]])(
-  "shows the recorded mismatched upstream model in the preview when available (%s)",
+  "offers no route removal for a mismatch (%s)",
   async (returnedModel) => {
     const snapshot = optimizationFixture();
     const check = modelCheck("old");
@@ -650,12 +633,8 @@ it.each([["vendor/actual-model"], [undefined]])(
       </QueryClientProvider>,
     );
     await user.click(screen.getByRole("button", { name: "优化渠道模型" }));
-    expect(screen.getByText("返回模型不匹配")).toBeInTheDocument();
-    if (returnedModel) {
-      expect(screen.getByText(`返回模型：${returnedModel}`)).toBeVisible();
-    } else {
-      expect(screen.queryByText(/^返回模型：/)).not.toBeInTheDocument();
-    }
+    expect(screen.queryByRole("checkbox", {name:/取消 old/})).not.toBeInTheDocument();
+    expect(screen.getByRole("button",{name:"一键应用优化"})).toBeDisabled();
     expect(fetch).not.toHaveBeenCalled();
   },
 );

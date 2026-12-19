@@ -61,6 +61,13 @@ func validateOptimizationProtocolMoveTargets(source string, in *channelBatchInpu
 		sources[fromID], movedFrom[fr], movedTo[tr] = true, true, true
 	}
 	for _, t := range in.Targets {
+		if in.Part == "optimize" {
+			for model, upstream := range t.Current {
+				if t.Models[model] != upstream && !movedFrom[optimizationMoveRoute{t.Key, t.Provider, model}] {
+					return nil, errors.New("优化保留现有模型路由，请刷新预览后重试")
+				}
+			}
+		}
 		for model, protocol := range t.SplitProtocols {
 			if _, ok := protocolSpec(protocol); !ok || t.Models[model] == "" ||
 				(t.Current[model] != "" && !movedFrom[optimizationMoveRoute{t.Key, t.Provider, model}]) {

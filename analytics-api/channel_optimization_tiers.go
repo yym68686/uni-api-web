@@ -150,7 +150,7 @@ func applyOptimizationTierSettings(snapshot *retainedSnapshot, settings map[stri
 		for _, removed := range change.Remove {
 			for path := range paths {
 				if removed == path || strings.HasPrefix(path, removed+"/") {
-					return errors.New("档位设置与已有覆盖冲突，请检查渠道配置")
+					return errors.New("请求规则与已有覆盖冲突，请检查渠道配置")
 				}
 			}
 		}

@@ -391,9 +391,9 @@ it("uses compact scope rows with separate evidence and rejects a malformed scope
   };
   const read = () => readManagementOptimizationPreview("owner", snapshot.filters, new AbortController().signal);
   vi.stubGlobal("fetch", vi.fn(async () => Response.json(preview)));
-  const original = buildOptimizationPlan(snapshot, ["add", "availability"]);
+  const original = buildOptimizationPlan(snapshot, ["add"]);
   expect(original.changes.length).toBeGreaterThan(0);
-  expect(buildOptimizationPlan(managementOptimizationSnapshot(await read(), snapshot.filters), ["add", "availability"]))
+  expect(buildOptimizationPlan(managementOptimizationSnapshot(await read(), snapshot.filters), ["add"]))
     .toEqual(original);
 
   for (const invalid of [

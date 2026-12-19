@@ -29,6 +29,7 @@ export interface Routes {
   batch_revisions?: boolean;
   atomic_batch?: boolean;
   optimize_batch?: boolean;
+  request_capabilities?: Record<string, Partial<Record<"tool" | "persistent" | "compaction", boolean>>>;
   optimize_extended?: boolean;
   optimize_protocol_moves?: boolean;
   legacy_engine_migration?: boolean;
