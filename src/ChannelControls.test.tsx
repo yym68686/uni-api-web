@@ -10,6 +10,7 @@ import { inheritedDisabled, moveVisibleProvider, RESET_SCOPE_LABEL } from "./Cha
 import type { ControlState } from "./ChannelControls";
 import type { ChannelCheck } from "./ChannelChecks";
 import type { RouteGroups } from "./RouteGroupSettings";
+import type { ConfiguredCheck } from "./channelManagement";
 
 afterEach(() => vi.unstubAllGlobals());
 interface CheckFixture {
@@ -50,7 +51,7 @@ function setup(
     body: any,
   ) => Promise<Response | undefined> | Response | undefined,
   checkFixture: CheckFixture = { data: [] },
-  catalogFixture: { providers?: string[]; models?: string[]; detection?: boolean; rejections?: boolean; sorting?: boolean; routeGroups?: RouteGroups; reasons?: Record<string, string> } = {},
+  catalogFixture: { providers?: string[]; models?: string[]; detection?: boolean; rejections?: boolean; sorting?: boolean; routeGroups?: RouteGroups; reasons?: Record<string, string>; configuredChecks?: ConfiguredCheck[] } = {},
 ) {
   const states: Record<string, ControlState> = {
     one: { revision: "one:0", instance_id: "one", rules: [] },
@@ -157,9 +158,13 @@ function setup(
         body = { disabled: [{ source_id: "one", provider: "visible-0" }] };
       } else if (catalogFixture.detection && (u.pathname.endsWith("/model-fingerprints") || u.pathname.endsWith("/channel-management/checks"))) {
         if (init?.method === "POST") {
-          detectionWrites.push({ path: u.pathname, body: JSON.parse(String(init.body)) });
+          const request = JSON.parse(String(init.body));
+          detectionWrites.push({ path: u.pathname, body: request });
+          if (request.kind === "availability")
+            return Response.json({ queued: request.targets.length }, { status: 202 });
           return Response.json({ accepted: true }, { status: 202 });
         }
+        if (u.pathname.endsWith("/channel-management/checks")) return Response.json({ data: catalogFixture.configuredChecks ?? [] });
         const model = "deepseek-v4.1-flash-1017";
         body = { data: catalogFixture.rejections && u.pathname.endsWith("/model-fingerprints") ? ["deleted", "multi-key", "changed-key"].map(provider => ({
           source_id: "one", provider, model, state: "done", revision: provider === "changed-key" ? "old" : "revision",
@@ -1230,6 +1235,40 @@ it("remembers the observation project and queues supported fingerprints across p
   await screen.findByText("已提交指纹检测 · 26 项");
   await app.user.click(tool("收起检测"));
   expect(screen.queryByRole("columnheader", { name: "检测操作" })).not.toBeInTheDocument();
+});
+
+it("queues availability for all filtered pages and models, keeps pending jobs, and allows an explicit recheck", async () => {
+  const providers = Array.from({ length: 27 }, (_, index) => `visible-${index}`);
+  const models = ["m", "other"];
+  const app = setup(false, undefined, { data: [] }, {
+    providers: [...providers, "hidden"], models, detection: true,
+    configuredChecks: [{ source_id: "one", provider: "visible-1", kind: "availability", model: "m", fingerprint: "", state: "running", message: "", result: null } as ConfiguredCheck],
+  });
+  await screen.findByRole("table");
+  openFilter();
+  await app.user.selectOptions(screen.getByLabelText("uni-api 来源"), "one");
+  await app.user.type(screen.getByLabelText("搜索渠道或模型"), "visible");
+  openFilter("工具");
+  await app.user.selectOptions(screen.getByLabelText("选择检测项目"), "availability");
+  await app.user.click(tool("可用性检测"));
+  const batch = await screen.findByRole("button", { name: "一键可用性检测 · 51" });
+  expect(screen.getAllByRole("button", { name: /^重新检测 / })).toHaveLength(25);
+  expect(screen.getByRole("button", { name: "重新检测 One visible-1 m" })).toBeDisabled();
+  await app.user.click(batch);
+  await screen.findByText("已提交可用性检测 · 51 项");
+  const targets = providers.slice(1).flatMap(provider => models.map(model => ({ source_id: "one", provider, models: [model] }))).slice(1);
+  expect(app.detectionWrites).toEqual([{
+    path: "/analytics/v1/channel-management/checks", body: { kind: "availability", targets },
+  }]);
+  const manual = screen.getByRole("button", { name: "重新检测 One visible-0 m" });
+  await waitFor(() => expect(manual).toBeEnabled());
+  await app.user.click(manual);
+  await screen.findByText("已提交可用性检测 · 1 项");
+  expect(app.detectionWrites[1]?.body).toEqual({
+    kind: "availability", manual: true, targets: [{ source_id: "one", provider: "visible-0", models: ["m"] }],
+  });
+  expect(app.writes).toHaveLength(0);
+  expect(app.checkWrites).toHaveLength(0);
 });
 
 it("marks only the proven single-key channel as disabled, skips it in batches and allows a manual recheck", async () => {

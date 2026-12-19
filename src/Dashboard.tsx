@@ -56,7 +56,7 @@ import {
   request,
   analyticsRequest,
 } from "./api";
-import { ObservedDetectionActions, ObservedDetectionRow, useObservedDetection } from "./ObservedDetection";
+import { ObservedAvailabilityFeedback, ObservedDetectionActions, ObservedDetectionRow, useObservedDetection } from "./ObservedDetection";
 import { observedTierStatus, ServiceTierCell } from "./serviceTierTable";
 import { isCapabilityCheck, serviceTierName } from "./serviceTierStatus";
 import {
@@ -1524,6 +1524,7 @@ export default function Dashboard({
     }
     if (baseConnection.account && channelView) {
       void checks.refetch();
+      observedDetection.refreshAvailability();
       if (remarksVisible) void channelRemarks.refetch();
       void subQuality.refetch();
       if (hasAstra62) void astra62.refetch();
@@ -1832,7 +1833,7 @@ export default function Dashboard({
   const observationHeader = <>
     {(routeView || previewingSort) && <th className="rank">{previewingSort ? "原 → 新" : "#"}</th>}
     <th className="channel-identity">渠道</th>
-    {checkingChannels && <th className="observation-detection-actions">检测操作</th>}
+    {checkingChannels && <th className={`observation-detection-actions${observedDetection.project === "availability" ? " observation-availability-column" : ""}`}>检测操作</th>}
     <ChannelMetricHeaders keySelected={!!keyId} channels={filtered} columns={visibleColumns} renderDetection={id => id === "quality"
       ? <th className="column-quality"><Tip text="按来源和渠道显示最近结果。gpt-6.2-astra 和 gpt-6.3-astra 各自显示本型号结果，其他行沿用 gpt-6-astra 的渠道结果。检测与指标时间范围无关。">是否降智 <CircleHelp size={12} /></Tip></th>
       : id === "fingerprint" ? <th className="column-quality column-fingerprint"><FingerprintColumnHeader help={`显示此来源、此渠道、当前模型的最新指纹结果，与渠道管理和详情共享数据，与指标时间范围无关。${fingerprintNote}`}/></th>
@@ -2311,6 +2312,7 @@ export default function Dashboard({
                   onReset={() => { setCustomColumns(null); setColumnView("run"); }} />}
                 </section>
                 <section hidden={filterTab !== "tools"} aria-label="渠道工具">
+                  {channelView && <ObservedAvailabilityFeedback detection={observedDetection} />}
                   <div className="channel-filter-toolbox">
                   {canApplySort && routingSort.pending && <button className="button small" title="恢复上一次应用前的路由顺序" disabled={routingSort.busy || hasRouteDrafts || controls.pending || !!groupOrder.active} onClick={()=>void routingSort.undo()}>撤回排序</button>}
                   {canApplySort && routingSort.error && <WorkbenchNotice label="排序操作失败" messages={[routingSort.error]} />}

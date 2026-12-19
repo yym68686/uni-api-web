@@ -1,14 +1,16 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import { useQueryClient } from "@tanstack/react-query";
-import { Play, ScanLine, X } from "./icons";
-import { controlRequest } from "./api";
+import { createPortal } from "react-dom";
+import { Check, Play, ScanLine, X } from "./icons";
+import { ApiError, controlRequest } from "./api";
 import { checkTargets, type Checks } from "./ChannelChecks";
 import { detectionKey, useChannelDetection } from "./channelDetection";
 import { useConfiguredChecks } from "./channelManagement";
 import {
   DetectionAction,
   detectionProjectLabels,
-  detectionProjects,
+  observationDetectionProjects,
   useDetectionProject,
 } from "./DetectionAction";
 import { fingerprintKey } from "./fingerprintResults";
@@ -19,6 +21,8 @@ import {
   type useModelFingerprints,
 } from "./ModelFingerprints";
 import { compactionLabels } from "./SubCompaction";
+import { importModelLabel } from "./sub2apiResults";
+import type { SubTarget } from "./Sub2apiChecks";
 import { capabilityCheckScope, isCapabilityCheckModel, isToolUseCheckModel, toolUseCheckScope } from "./sub2apiModels";
 import { toolUseLabels } from "./toolUse";
 import type { Channel } from "./types";
@@ -34,6 +38,13 @@ type Fingerprints = Pick<
   "index" | "members" | "groupRejections" | "supportedModels" | "isPending" | "isError"
 >;
 const pending = (state?: string) => state === "queued" || state === "running";
+type AvailabilityFeedback = {
+  owner: string;
+  title: string;
+  description?: string;
+  detail?: string;
+  trigger?: HTMLElement;
+};
 
 export function useObservedDetection(
   owner: string,
@@ -46,7 +57,7 @@ export function useObservedDetection(
   const [project, selectProject] = useDetectionProject(
     "observation",
     owner,
-    detectionProjects,
+    observationDetectionProjects,
   );
   const [expanded, setExpanded] = useState(false);
   const [qualityPreference, setQualityPreference] = useState<AstraQualityModel | typeof legacyQualityModel>(legacyQualityModel);
@@ -55,6 +66,13 @@ export function useObservedDetection(
   const inFlight = useRef(new Set<string>());
   const batchInFlight = useRef(new Set<string>());
   const [activeBatches, setActiveBatches] = useState(new Set<string>());
+  const [availabilityBatchCount, setAvailabilityBatchCount] = useState<number>();
+  const [availabilityFeedback, setAvailabilityFeedback] = useState<AvailabilityFeedback>();
+  useEffect(() => {
+    if (!availabilityFeedback || availabilityFeedback.description) return;
+    const timer = window.setTimeout(() => setAvailabilityFeedback(undefined), 4000);
+    return () => window.clearTimeout(timer);
+  }, [availabilityFeedback]);
   const batchKey = JSON.stringify([owner, project]);
   function setNotice(notice?: { text: string; error?: boolean }) {
     setNotices(current => {
@@ -67,13 +85,15 @@ export function useObservedDetection(
   const client = useQueryClient();
   const additional = visible && expanded && project !== "quality";
   const detection = useChannelDetection(owner, additional);
+  const availability = project === "availability";
   const capability = project === "compaction" || project === "tool-use";
   const tier = isCapabilityCheck(project) ? project : undefined;
   const tierEnabled = visible && (tierColumns || (expanded && !!tier));
   const tierChecks = useTierChecks(owner, tierEnabled);
   const tierMembers = useTierMembers(owner, tierEnabled);
   const tierTargetFor = (row: Channel, kind = tier) => observedTierTarget(row, tierMembers.members.get(providerId(row)), kind);
-  const configured = useConfiguredChecks(additional && capability);
+  const configured = useConfiguredChecks(additional && (capability || availability), availability);
+  const availabilityReady = !configured.isPending && !configured.isError;
   const configuredIndex = useMemo(
     () =>
       new Map(
@@ -94,6 +114,7 @@ export function useObservedDetection(
 
   function targetFor(row: Channel): Target | undefined {
     if (!row.source_id) return;
+    if (availability) return row.model ? { source_id: row.source_id, provider: row.provider, model: row.model } : undefined;
     if (tier) return tierTargetFor(row);
     if (project === "fingerprint") {
       if (
@@ -126,11 +147,16 @@ export function useObservedDetection(
       ? fingerprintBusy(fingerprints.index.get(fingerprintKey(target)))
       : pending(entry(target)?.state));
   const batchTargets = new Map<string, Target>();
+  let availabilityPending = false;
   let skippedDisabled = 0;
   if (additional && !detection.isPending && !detection.isError) {
     for (const row of rows) {
       const target = targetFor(row);
-      if (!target || busy(target) || detection.disabled.has(detectionKey(target))) continue;
+      if (!target || detection.disabled.has(detectionKey(target))) continue;
+      if (busy(target)) {
+        if (availability) availabilityPending = true;
+        continue;
+      }
       if ((tier || project === "fingerprint") && (row.reason === "temporarily_disabled" ||
           row.reason === "no_provider_key" || (project === "fingerprint" && fingerprints.groupRejections.has(providerId(row))))) {
         skippedDisabled++;
@@ -140,7 +166,9 @@ export function useObservedDetection(
     }
   }
   const total = project === "quality" ? qualityRows.length : batchTargets.size;
-  const batchIssue = project === "quality" && astraBatch
+  const batchIssue = availability && additional && !availabilityReady
+    ? configured.isError ? "可用性检测状态读取失败。" : "正在读取可用性检测状态…"
+    : project === "quality" && astraBatch
     ? !qualityCheck || qualityCheck.error ? "检测状态读取失败，请刷新后重试。"
       : qualityCheck.loading ? "正在读取检测状态…"
       : total > modelQualityBatchLimit ? `单次最多提交 ${modelQualityBatchLimit} 项检测，请缩小筛选范围。`
@@ -159,21 +187,26 @@ export function useObservedDetection(
           : project === "fingerprint" && total > FINGERPRINT_BATCH_LIMIT
             ? `单次最多提交 ${FINGERPRINT_BATCH_LIMIT} 项指纹检测，请缩小筛选范围。`
             : !total
-              ? skippedDisabled ? "当前筛选中的停用或无密钥渠道已跳过，可逐个手动复检。" : "当前筛选没有可发起此项检测的渠道。"
+              ? availabilityPending ? "当前可批量检测的项目均已排队或正在检测。" : skippedDisabled ? "当前筛选中的停用或无密钥渠道已跳过，可逐个手动复检。" : "当前筛选没有可发起此项检测的渠道。"
               : "";
 
   async function queue(targets: Target[], manual = false) {
-    if (project === "quality" || !manual && batchInFlight.current.has(batchKey)) return;
+    if (project === "quality" || (!manual || availability) && batchInFlight.current.has(batchKey)) return;
     targets = targets.filter(target => !inFlight.current.has(submissionKey(target)) && !busy(target));
     if (!targets.length) return;
     const keys = targets.map(submissionKey);
     keys.forEach(key => inFlight.current.add(key));
     setSubmitting(new Set(inFlight.current));
-    if (!manual) {
+    if (!manual || availability) {
       batchInFlight.current.add(batchKey);
       setActiveBatches(new Set(batchInFlight.current));
     }
     setNotice(undefined);
+    const trigger = availability && document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+    if (availability) {
+      setAvailabilityFeedback(undefined);
+      if (!manual) setAvailabilityBatchCount(targets.length);
+    }
     try {
       const fingerprint = project === "fingerprint";
       const result = tier ? await submitTierChecks(tier, targets as TierTarget[], manual, () => {
@@ -197,7 +230,22 @@ export function useObservedDetection(
                 },
           ),
         },
+        { localCheckRefresh: availability },
       );
+      if (availability) {
+        const queued = result?.queued;
+        if (typeof queued !== "number" || !Number.isInteger(queued) || queued < 0 || queued > targets.length)
+          throw new Error("服务返回的入队数量无效。");
+        setAvailabilityFeedback(queued === targets.length
+          ? { owner, title: `已提交可用性检测 · ${queued} 项` }
+          : {
+              owner,
+              title: `已提交可用性检测 · ${queued} / ${targets.length} 项`,
+              description: "其余目标可能已在队列中，或已关闭批量检测。请查看各渠道的检测状态。",
+              trigger,
+            });
+        return;
+      }
       setNotice({
         text: `已提交${detectionProjectLabels[project]} · ${result.queued ?? targets.length} 项`,
       });
@@ -205,14 +253,25 @@ export function useObservedDetection(
         queryKey: [fingerprint ? "model-fingerprints" : "configured-checks"],
       });
     } catch (error) {
-      setNotice({
-        text: error instanceof Error ? error.message : "检测提交失败",
-        error: true,
-      });
+      const message = error instanceof Error ? error.message : undefined;
+      if (availability) {
+        const rejected = error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
+        setAvailabilityFeedback({
+          owner,
+          title: rejected ? "可用性检测提交失败" : "可用性检测提交状态未确认",
+          description: rejected ? "请根据下方信息处理后重试。" : "请求可能已入队。请查看各渠道的检测状态，再决定是否重试。",
+          detail: message,
+          trigger,
+        });
+      } else setNotice({ text: message || "检测提交失败", error: true });
     } finally {
+      if (availability) {
+        await client.invalidateQueries({ queryKey: ["configured-checks"], exact: true });
+        setAvailabilityBatchCount(undefined);
+      }
       keys.forEach(key => inFlight.current.delete(key));
       setSubmitting(new Set(inFlight.current));
-      if (!manual) {
+      if (!manual || availability) {
         batchInFlight.current.delete(batchKey);
         setActiveBatches(new Set(batchInFlight.current));
       }
@@ -223,6 +282,15 @@ export function useObservedDetection(
     project,
     expanded,
     total,
+    availabilityBatchCount,
+    refreshAvailability() {
+      if (availability && additional) {
+        void configured.refetch({ cancelRefetch: false });
+        void detection.refetch({ cancelRefetch: false });
+      }
+    },
+    availabilityFeedback: availabilityFeedback?.owner === owner ? availabilityFeedback : undefined,
+    dismissAvailabilityFeedback: () => setAvailabilityFeedback(undefined),
     batchIssue,
     skippedDisabled,
     tierChecks,
@@ -253,16 +321,21 @@ export function useObservedDetection(
         : !batchIssue && queue([...batchTargets.values()]),
     rowAction(row: Channel) {
       const target = targetFor(row);
-      const record = target && (capability || tier) ? entry(target) : undefined;
+      const record = target && (availability || capability || tier) ? entry(target) : undefined;
       const status = tier && target?.scope ? tierResultStatus(record, target as TierTarget)
         : (record?.result as { status?: string } | null)?.status;
       const labels: Record<string, string> =
         tier ? serviceTierFilterLabels : project === "compaction" ? compactionLabels : toolUseLabels;
+      const applicable = !!target && (!availability || availabilityReady) && (!tier || (!tierChecks.isError && !tierChecks.isPending));
       return {
-        applicable: !!target && (!tier || (!tierChecks.isError && !tierChecks.isPending)),
+        applicable,
+        blocked: availability && activeBatches.has(batchKey),
         busy: !!target && busy(target),
         status:
-          record?.state === "done"
+          availability
+            ? !target ? "不适用" : record ? importModelLabel({ model: row.model, state: record.state, message: record.message, result: record.result as SubTarget["result"] })
+              : configured.isError ? "读取失败" : configured.isPending ? "读取中…" : "未检测"
+            : record?.state === "done"
             ? labels[status || ""] || "检测完成"
             : record?.state === "error"
               ? "检测失败"
@@ -274,13 +347,42 @@ export function useObservedDetection(
                     ? "检测中"
                     : "",
         message: record?.message,
-        run: () => target && (!tier || !tierChecks.isError && !tierChecks.isPending) && !busy(target) && void queue([target], true),
+        run: () => target && applicable && !busy(target) && void queue([target], true),
       };
     },
   };
 }
 
 type Detection = ReturnType<typeof useObservedDetection>;
+
+export function ObservedAvailabilityFeedback({ detection }: { detection: Detection }) {
+  const feedback = detection.availabilityFeedback;
+  if (!feedback) return null;
+  if (!feedback.description) return createPortal(
+    <div className="route-order-toast" role="status"><Check size={15} aria-hidden="true" />{feedback.title}</div>,
+    document.body,
+  );
+  return (
+    <Dialog.Root open onOpenChange={open => { if (!open) detection.dismissAvailabilityFeedback(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="dialog-overlay" />
+        <Dialog.Content className="guide-dialog compact-dialog" onCloseAutoFocus={event => {
+          event.preventDefault();
+          const trigger = feedback.trigger;
+          const target = trigger?.isConnected && !trigger.matches(":disabled") && trigger.getClientRects().length ? trigger :
+            document.querySelector<HTMLElement>(".channel-filter-disclosure[open] .detection-action-picker select, .channel-filter-disclosure:not([open]) > summary");
+          target?.focus({ preventScroll: true });
+        }}>
+          <div className="compact-dialog-header">
+            <div><Dialog.Title>{feedback.title}</Dialog.Title><Dialog.Description>{feedback.description}</Dialog.Description></div>
+          </div>
+          {feedback.detail && <div className="compact-dialog-scroll route-order-feedback" tabIndex={0}>{feedback.detail}</div>}
+          <div className="compact-dialog-footer"><Dialog.Close className="button primary small">关闭</Dialog.Close></div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
 
 export function ObservedDetectionActions({
   detection,
@@ -292,7 +394,8 @@ export function ObservedDetectionActions({
   disabled: boolean;
 }) {
   const quality = detection.project === "quality";
-  const count = quality && checks.batch ? checks.batch.total : detection.total;
+  const availability = detection.project === "availability";
+  const count = availability ? detection.availabilityBatchCount ?? detection.total : quality && checks.batch ? checks.batch.total : detection.total;
   const runLabel = `一键${quality ? "检测" : detectionProjectLabels[detection.project]} · ${count}`;
   const busy = quality ? !!checks.batch || !!detection.qualityCheck?.submitting : detection.active;
   return (
@@ -313,17 +416,17 @@ export function ObservedDetectionActions({
         </select>
       )}
       <DetectionAction
-        projects={detectionProjects}
+        projects={observationDetectionProjects}
         project={detection.project}
         onSelect={detection.select}
       >
         {detection.expanded ? (
           <button
-            className="button primary small"
+            className={`button primary small${availability ? " observation-availability-run" : ""}`}
             aria-label={runLabel}
             aria-busy={busy}
             title={
-              detection.batchIssue || detectionProjectLabels[detection.project]
+              detection.batchIssue || (availability ? "检测当前筛选范围内所有分页的渠道与模型" : detectionProjectLabels[detection.project])
             }
             disabled={
               disabled ||
@@ -368,15 +471,16 @@ export function ObservedDetectionRow({
   detection: Detection;
 }) {
   const action = detection.rowAction(row);
+  const availability = detection.project === "availability";
   return (
     <td className="observation-detection-actions">
-      <div className="quality-status-stack">
+      <div className={`quality-status-stack${availability ? " observation-availability-status" : ""}`}>
         <button
           className="button small"
-          disabled={!action.applicable || action.busy}
+          disabled={!action.applicable || action.busy || action.blocked}
           aria-busy={action.busy}
           title={
-            detection.project === "fingerprint" || isCapabilityCheck(detection.project)
+            availability || detection.project === "fingerprint" || isCapabilityCheck(detection.project)
               ? undefined
               : detection.project === "compaction" ? capabilityCheckScope : toolUseCheckScope
           }
@@ -384,10 +488,10 @@ export function ObservedDetectionRow({
           onClick={action.run}
         >
           {action.busy ? <Spinner small /> : <Play size={13} />}
-          {!action.applicable ? "不适用" : action.busy ? "检测中…" : "重新检测"}
+          {!action.applicable && !availability ? "不适用" : action.busy ? "检测中…" : "重新检测"}
         </button>
         {action.status && (
-          <small className="muted" title={action.message}>
+          <small className="muted" title={availability ? [action.status, action.message].filter(Boolean).join(" · ") : action.message}>
             {action.status}
           </small>
         )}

@@ -295,6 +295,11 @@
 .channel-filter-footer:empty {display:none}
 .channel-filter-footer .filter-chip,.channel-filter-footer .button {min-height:32px;white-space:nowrap}
 .channel-filter-toolbox {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.observation-availability-run {inline-size:172px;justify-content:center}
+.observation-availability-column {inline-size:152px}
+.observation-availability-status {display:inline-grid;grid-template-rows:34px 16px;inline-size:128px;justify-items:center}
+.observation-availability-status > .button {inline-size:96px;block-size:100%;justify-content:center}
+.observation-availability-status > small {inline-size:100%;line-height:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .channel-filter-checkbox {display:flex;align-items:center;gap:8px;font-size:12px}
 .channel-filter-checkbox input {accent-color:var(--accent-fill)}
 .channel-filter-disclosure .workbench-key-rates {padding-top:10px;margin-top:12px;border-top:1px solid var(--line)}

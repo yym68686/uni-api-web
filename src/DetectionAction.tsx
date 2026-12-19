@@ -9,7 +9,8 @@ export const detectionProjects = [
   "compaction",
   ...capabilityChecks,
 ] as const;
-export type DetectionProject = (typeof detectionProjects)[number];
+export const observationDetectionProjects = [...detectionProjects, "availability"] as const;
+export type DetectionProject = (typeof observationDetectionProjects)[number];
 
 export const detectionProjectLabels: Record<DetectionProject, string> = {
   quality: "降智检测",
@@ -19,6 +20,7 @@ export const detectionProjectLabels: Record<DetectionProject, string> = {
   fast: "Fast 检测",
   ultrafast: "Ultrafast 检测",
   persistent: "持续模式检测",
+  availability: "可用性检测",
 };
 
 export function useDetectionProject<T extends DetectionProject>(
