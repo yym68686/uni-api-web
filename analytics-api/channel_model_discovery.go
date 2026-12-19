@@ -25,9 +25,15 @@ func (s *Service) channelDraftModels(w http.ResponseWriter, r *http.Request) {
 	if !decodeConfiguration(w, r, &in) {
 		return
 	}
-	if _, err := s.control.source(r.Context(), r.PathValue("id")); err != nil {
-		http.Error(w, "来源不存在", http.StatusNotFound)
+	if !s.controlSession(r) {
+		http.Error(w, "请重新登录", http.StatusUnauthorized)
 		return
+	}
+	if id := r.PathValue("id"); id != "" {
+		if _, err := s.control.source(r.Context(), id); err != nil {
+			http.Error(w, "来源不存在", http.StatusNotFound)
+			return
+		}
 	}
 	models, endpoint, err := discoverDraftModels(r.Context(), subHTTP, in)
 	if err != nil {

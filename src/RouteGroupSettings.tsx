@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { ApiError, controlRequest } from "./api";
 import { CompactDialogHeader } from "./CompactDialog";
+import { customChannelProvider, customChannelsOptions } from "./customChannels";
 import { CircleCheck, Copy, KeyRound, Layers, Plus, RefreshCw, Search, Settings } from "./icons";
 import { IntentMenu } from "./IntentMenu";
 import { invalidateModelRoutes, legacyRoute, modelRouteWrites, type ModelAction } from "./modelRouteWrites";
@@ -23,9 +24,11 @@ type Action =
   | {action:"key_status"; id: string; enabled: boolean}
   | {action:"delete_key"; id: string}
   | {action:"site_channel"; id:string; model:string; account_id:string; site_group_id:number; upstream_model:string}
+  | {action:"custom_channel"; id:string; model:string; channel_id:string}
   | Assignment;
 type Edit = {type:"group"; group: RoutingGroup} | {type:"rename"; group: RoutingGroup} | {type:"renameKey"; key: CallingKey} | {type:"create"}
   | {type:"groupSettings"; group: RoutingGroup}
+  | {type:"custom"; group: RoutingGroup; user:string}
   | {type:"site"; group:RoutingGroup; account:string; siteGroup:number; models:string[]; keyCount:number}
   | {type:"confirm"; title:string; description:string; action:Action};
 type Assignment = Extract<ModelAction,{action:"assign"}>;
@@ -47,7 +50,7 @@ function RoutingSearch({label, value, onChange}: {label:string;value:string;onCh
 }
 
 type RoutingWorkspaceProps = {
-  source:string; sourceName:string; restoreFocus?:()=>void; channel?:{name:string; models:string[]};
+  source:string; sourceName:string; user?:string; restoreFocus?:()=>void; channel?:{name:string; models:string[]};
   site?:{account:string; group:number; models:string[]};
   sources?:{id:string; name:string}[];
   onSource?:(source:string)=>void;
@@ -59,7 +62,7 @@ type RoutingWorkspaceProps = {
   onGroupFilters?:(filters:{model:string; search:string})=>void;
 } & ({page:"groups" | "keys"; close?:never} | {page?:never; close:()=>void});
 
-export function RouteGroupSettings({source, sourceName, page, close, restoreFocus, channel, site, sources, onSource, filterKey = "", onFilterKey, onManageOther, sourceFilter, groupFilters, onGroupFilters}:RoutingWorkspaceProps) {
+export function RouteGroupSettings({source, sourceName, user, page, close, restoreFocus, channel, site, sources, onSource, filterKey = "", onFilterKey, onManageOther, sourceFilter, groupFilters, onGroupFilters}:RoutingWorkspaceProps) {
   const cache = useQueryClient();
   const path = routeGroupsPath(source);
   const options = routeGroupsOptions(source);
@@ -352,6 +355,10 @@ export function RouteGroupSettings({source, sourceName, page, close, restoreFocu
           </Dialog.Portal>
         </Dialog.Root>}
         {inspected && <GroupInspection group={inspected} keys={assignedKeys.get(inspected.id) || []} close={() => setInspectID("")}
+          onCustom={page === "groups" && user && writable ? () => {
+            setInspectID("");
+            begin({type:"custom",group:inspected,user},inspectOpener.current ?? undefined);
+          } : undefined}
           restoreFocus={() => inspectOpener.current?.focus({preventScroll:true})} />}
         {selectedKey && page === "keys" && <Dialog.Root open onOpenChange={open => {
           if (open || busy || pending || inspectID) return;
@@ -505,7 +512,7 @@ export function RoutingReadError({title,context,message,close}: {title:string;co
   </Dialog.Portal></Dialog.Root>;
 }
 
-function GroupInspection({group,keys,close,restoreFocus}: {group:RoutingGroup;keys:CallingKey[];close:()=>void;restoreFocus:()=>void}) {
+function GroupInspection({group,keys,close,restoreFocus,onCustom}: {group:RoutingGroup;keys:CallingKey[];close:()=>void;restoreFocus:()=>void;onCustom?:()=>void}) {
   const disabled = new Set(group.disabled);
   return <Dialog.Root open onOpenChange={open => {if (!open) close();}}><Dialog.Portal>
     <Dialog.Overlay className="dialog-overlay" />
@@ -522,7 +529,7 @@ function GroupInspection({group,keys,close,restoreFocus}: {group:RoutingGroup;ke
           {disabled.has(name) && <small className="routing-muted">组内停用</small>}
         </li>)}</ol> : <p>尚未添加渠道。</p>}
       </div>
-      <div className="compact-dialog-footer"><Dialog.Close className="button small">完成</Dialog.Close></div>
+      <div className="compact-dialog-footer">{onCustom && <button type="button" className="button small" onClick={onCustom}>加入自定义渠道</button>}<Dialog.Close className="button small">完成</Dialog.Close></div>
     </Dialog.Content>
   </Dialog.Portal></Dialog.Root>;
 }
@@ -548,6 +555,10 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
     ? {enabled:verifyTokens,api_key:replacementKey} : undefined;
   const tokenSettingsValid = !verifyTokens || (replacementKey === undefined ? tokenSettings?.key_configured : !!replacementKey);
   const [candidate,setCandidate] = useState("");
+  const customChannels = useQuery({...customChannelsOptions(edit.type === "custom" ? edit.user : ""), enabled:edit.type === "custom"});
+  const candidates = edit.type === "custom" ? (customChannels.data?.data ?? []).filter(
+    channel => channel.models.includes(edit.group.model) && !edit.group.channels.includes(customChannelProvider(channel.id))
+  ) : [];
   const [upstream,setUpstream] = useState(() => {
     if (edit.type !== "site") return "";
     return [edit.group.model,...(edit.models.length === 1 ? edit.models : [])]
@@ -562,7 +573,7 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
   const visibleAdditional = modelOptions.additional.filter(item => item === model || matches(modelQuery,item));
   const available = Object.entries(current.providers).filter(([,names]) => names.includes(model)).map(([id]) => id).filter(id => !channels.includes(id)).sort();
   const changed = savedRevision !== current.revision;
-  const title = edit.type === "groupSettings" ? "分组设置" : edit.type === "rename" ? "重命名分组" : edit.type === "renameKey" ? "重命名 API Key" : edit.type === "group" ? (initial?.id ? "编辑路由分组" : "创建路由分组") : edit.type === "site" ? "站点渠道加入路由分组" : edit.type === "confirm" ? edit.title : "创建调用 API Key";
+  const title = edit.type === "custom" ? "自定义渠道加入分组" : edit.type === "groupSettings" ? "分组设置" : edit.type === "rename" ? "重命名分组" : edit.type === "renameKey" ? "重命名 API Key" : edit.type === "group" ? (initial?.id ? "编辑路由分组" : "创建路由分组") : edit.type === "site" ? "站点渠道加入路由分组" : edit.type === "confirm" ? edit.title : "创建调用 API Key";
   const action:Action | undefined = edit.type === "confirm" ? edit.action :
     edit.type === "create" ? (name.trim() ? {action:"create_key",name:name.trim()} : undefined) :
     edit.type === "renameKey" ? (name.trim() && name.trim() !== edit.key.name ? {action:"rename_key",id:edit.key.id,name:name.trim()} : undefined) :
@@ -570,6 +581,8 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
     edit.type === "groupSettings" ? (tokenSettingsValid && (requireAccessPrograms !== edit.group.require_access_programs || tokenUpdate)
       ? {action:"set_group_access_programs",id:edit.group.id,model:edit.group.model,enabled:requireAccessPrograms,token_verification:tokenUpdate} : undefined) :
     edit.type === "group" ? (name.trim() && model ? {action:"save_group",id:edit.group.id,name:name.trim() === initialName ? edit.group.name : name.trim(),model,channels,disabled} : undefined) :
+    edit.type === "custom" ? (candidates.some(channel => channel.id === candidate)
+      ? {action:"custom_channel",id:edit.group.id,model:edit.group.model,channel_id:candidate} : undefined) :
     upstream ? {action:"site_channel", id:edit.group.id, model:edit.group.model, account_id:edit.account, site_group_id:edit.siteGroup, upstream_model:upstream} : undefined;
   function apply(event:FormEvent) {
     event.preventDefault();
@@ -604,6 +617,17 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
         清除已配置的 Key
       </label>}
     </>}
+  </>;
+  if (edit.type === "custom") fields = <>
+    <p className="dialog-field-full routing-edit-note">{routeGroupDisplayName(edit.group)} · {edit.group.model}
+      {edit.group.legacy_key_id && "。添加后，此分组将改用固定渠道顺序。"}</p>
+    <label className="dialog-field dialog-field-full">自定义渠道
+      <select value={candidate} onChange={event => setCandidate(event.target.value)}>
+        <option value="">{customChannels.isPending ? "正在读取…" : customChannels.isError ? "渠道读取失败" : candidates.length ? "选择渠道" : "没有匹配的自定义渠道"}</option>
+        {candidates.map(channel => <option key={channel.id} value={channel.id}>{channel.name}</option>)}
+      </select>
+    </label>
+    {customChannels.isError && <button type="button" className="button small" onClick={() => void customChannels.refetch()}>重新读取</button>}
   </>;
   if (edit.type === "site") fields = <>
     <p className="dialog-field-full">对外模型 {edit.group.model} · 加到「{routeGroupDisplayName(edit.group)}」末尾。</p>

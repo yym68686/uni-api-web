@@ -89,20 +89,12 @@ this warning.
 
 ### 添加渠道
 
-渠道观测的 **添加渠道** 打开通用模态框：选择 uni-api 来源与调用 API key，
-填写渠道名称、完整上游地址、一个或多个密钥及模型映射。引擎默认「自动识别」：保存时省略 `engine`，保留原地址和模型，由 uni-api 按 base URL 统一识别，模型名不参与判断。`/v1/responses` 自动使用 `codex`，Messages、Gemini、Vertex、AWS 等特殊地址沿用网关已有规则，未命中统一使用 `gpt`。同一完整地址下的混合模型共用该引擎，不按模型名强制拆分。手动指定引擎保持优先；旧网关未声明 `automatic_engine` 时要求升级或明确选择引擎。
-AWS / Vertex 支持平台凭据；高级模式可直接填写单渠道 JSON / YAML，包含请求
-改写、超时、冷却等来源声明支持的配置。未知字段会报错，不会静默丢弃。
-新渠道仅属于所选调用 Key，使用原有校验、操作编号、加密保留和审计流程；
-连接中断后核对原操作，不重复创建。校验不会发送模型请求。网关必须在
-`/v1/channel-settings/schema` 声明 `create_provider`，旧来源需更新 uni-api。
+在「渠道管理 → 添加渠道」填写名称、上游地址、凭据和模型映射。引擎默认由网关在接入时按上游地址自动识别，也可以手动指定。高级配置支持单渠道 JSON / YAML 和 AWS / Vertex 平台凭据。
+保存的渠道和加密凭据由 analytics-api 管理。在「自定义渠道」查看渠道并按模型检测。可从该列表或「分组管理」把已保存渠道加入支持持久化的网关分组。同一渠道可以接入多个来源，也可以在同一来源复用。保存回执缺失时可核对原操作，接入的运行配置及恢复状态由网关确认。
 
 ### TypeSafe / Jev
 
-In account mode, use **添加渠道**, select the `typesafe` engine, set
-`https://api.typesafe.ai/v1/systemone`, enter a TypeSafe key and the JEV models.
-The gateway must advertise `create_provider` in `/v1/channel-settings/schema`. Creation uses validated,
-key-scoped channel settings and the existing encrypted retention workflow.
+在「添加渠道」选择 TypeSafe / Jev 引擎，填写 `https://api.typesafe.ai/v1/systemone`、上游 Key 和 JEV 模型。保存后可在「自定义渠道」检测，投产时加入目标路由分组。
 
 “设置”（原“来源设置”）为每个来源提供“全局设置”：模型超时、按端点 / 流式状态 / 模型匹配的超时规则、心跳间隔、渠道与密钥冷却，以及 hedging 开关和并行尝试数。渠道页显示继承值、渠道自定义值和运行时默认值；“继承全局设置”删除渠道覆盖，“恢复基础值”恢复基础配置，两者不会混淆。仅打开编辑器不会将继承值保存为渠道覆盖。设置修改需要先预览，再通过原有加密保留及操作记录流程保存；开启保留时会随来源重启恢复。`AUTO_RETRY` 实际由调用 API key 控制，渠道页会明确提示。需先更新所有来源网关至支持 `schema.global_settings` 的版本；部署本身不会更改现有设置。
 

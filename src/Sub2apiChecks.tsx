@@ -43,6 +43,7 @@ import { fingerprintProbabilitySteps, loadSubFilters, saveSubFilters, subFilterD
 import { useImportBindings, boundGroups } from "./sub2apiImports";
 import { readCompleteSubTarget } from "./subTargetDetails";
 import { CreateChannel } from "./CreateChannel";
+import { CustomChannelCatalog, CustomChannelSaved } from "./CustomChannelCatalog";
 import { ChannelConfigurationDialog, ChannelSettings } from "./ChannelSettings";
 import { ChannelOptimization } from "./ChannelOptimization";
 import { ChannelProtocolSummary } from "./ChannelProtocolSummary";
@@ -923,6 +924,8 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
   onRouting?: () => void;
 }) {
   const [section, setSection] = useState("channels");
+  const [customSaved, setCustomSaved] = useState<number>();
+  const notifyCustomSaved = () => setCustomSaved(Date.now());
   const client = useQueryClient();
   const detection = useChannelDetection(user);
   const [detectionProject, setDetectionProject] = useDetectionProject("management", user, detectionProjects);
@@ -1580,7 +1583,10 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
           </div>
         </Dialog.Content></Dialog.Portal>
       </Dialog.Root>}
-      <WorkbenchTabs label="管理视图" value={section} onChange={setSection} tabs={[["channels","渠道"],["sites","站点账号"]]} />
+      <WorkbenchTabs label="管理视图" value={section} onChange={setSection} tabs={[["channels","渠道"],["custom","自定义渠道"],["sites","站点账号"]]} />
+      {customSaved !== undefined && <CustomChannelSaved key={customSaved} dismiss={() => setCustomSaved(undefined)} />}
+      {section === "custom" && <CustomChannelCatalog user={user} sources={sources.data?.data || []}
+        sourcesUnavailable={sources.isPending || sources.isError} onSaved={notifyCustomSaved} />}
       <section className="data-panel sub-accounts management-sites" id="management-sites" aria-label="站点账号设置" hidden={section !== "sites"}>
         <div className="data-heading">
           <div className="data-title">
@@ -2220,7 +2226,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                 setModelSelectionRevision(v => v + 1);
               }} />
             </div>
-            <CreateChannel sources={sources.data?.data || []} />
+            {section === "channels" && <CreateChannel user={user} onSaved={notifyCustomSaved} />}
             <span className="management-status-slot">
               <WorkbenchNotice label="渠道管理状态" messages={[
                 pageQuery.updating && "正在更新渠道结果，暂显示更新前内容…",

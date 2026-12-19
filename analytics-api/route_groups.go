@@ -29,6 +29,7 @@ type routeGroupMutation struct {
 	TokenVerification *routeGroupTokenVerification `json:"token_verification,omitempty"`
 	Group             json.RawMessage              `json:"group,omitempty"`
 	Definition        json.RawMessage              `json:"definition,omitempty"`
+	Channel           string                       `json:"channel_id,omitempty"`
 	Account           string                       `json:"account_id,omitempty"`
 	SiteGroup         int64                        `json:"site_group_id,omitempty"`
 	Upstream          string                       `json:"upstream_model,omitempty"`
@@ -231,6 +232,14 @@ func (s *Service) routeGroups(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.siteRouteGroupMutation(w, r.WithContext(ctx), original, admin, &input); err != nil {
+			return
+		}
+	} else if input.Action == "custom_channel" {
+		if !customChannelID.MatchString(input.Channel) {
+			http.Error(w, "无效的自定义渠道", http.StatusBadRequest)
+			return
+		}
+		if !s.customRouteGroupMutation(w, r.WithContext(ctx), admin, &input) {
 			return
 		}
 	} else if input.Action == "site_channel" {

@@ -1962,7 +1962,7 @@ export default function Dashboard({
               onRouting={() => selectView("routing")}
             />
           ) : baseConnection.account && isRoutingWorkspace(view) ? (
-            <RouteGroupManagement catalog={sourceQuery} sourceID={view === "route-groups" ? groupScope.source : keysSource} mode={view === "api-keys" ? "keys" : "groups"}
+            <RouteGroupManagement user={baseConnection.session} catalog={sourceQuery} sourceID={view === "route-groups" ? groupScope.source : keysSource} mode={view === "api-keys" ? "keys" : "groups"}
               onSource={sourceID => {
                 history.replaceState({workspaceOwner:preferenceScope}, "", routingWorkspaceLocation(view,sourceID));
                 if (view === "route-groups") setGroupScope({source:sourceID,key:"",model:"",search:""});

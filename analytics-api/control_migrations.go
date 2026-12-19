@@ -195,6 +195,9 @@ type controlMigration struct {
 	Tables  []string
 }
 
+//go:embed migrations/0050_custom_channels.sql
+var customChannelsSQL string
+
 func controlMigrations() []controlMigration {
 	return []controlMigration{
 		{"0001_control", controlBaselineSQL, strings.Fields(controlBaselineTables)},
@@ -247,6 +250,7 @@ func controlMigrations() []controlMigration {
 		{"0047_channel_remarks", channelRemarksSQL, []string{"console_sources", "console_channel_remarks"}},
 		{"0048_credential_rotation", credentialRotationSQL, []string{"console_sources", "console_credential_policies", "console_credential_reports", "console_credential_consumers", "console_credential_rotations", "console_credential_events"}},
 		{"0049_upstream_rotation", upstreamRotationSQL, []string{"console_sources", "console_upstream_policies", "console_upstream_rotations", "console_upstream_history", "console_upstream_events", "console_upstream_schedules"}},
+		{"0050_custom_channels", customChannelsSQL, nil},
 	}
 }
 

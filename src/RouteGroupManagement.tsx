@@ -3,8 +3,9 @@ import { ChevronDown, RefreshCw, Server } from "./icons";
 import { RouteGroupSettings, RoutingReadError } from "./RouteGroupSettings";
 import type { ConsoleSourcesQuery } from "./consoleSources";
 
-export function RouteGroupManagement({catalog, sourceID, onSource, onSettings, mode = "groups", filterKey, onFilterKey, onManageOther, groupFilters, onGroupFilters}: {
+export function RouteGroupManagement({catalog, user, sourceID, onSource, onSettings, mode = "groups", filterKey, onFilterKey, onManageOther, groupFilters, onGroupFilters}: {
   catalog: ConsoleSourcesQuery;
+  user?: string;
   sourceID: string;
   onSource: (sourceID: string) => void;
   onSettings: () => void;
@@ -27,7 +28,7 @@ export function RouteGroupManagement({catalog, sourceID, onSource, onSettings, m
         <ChevronDown aria-hidden="true" />
       </label>;
   return <div className="routing-management">
-    {active ? <RouteGroupSettings key={mode + ":" + active.id} page={mode} source={active.id} sourceName={active.name}
+    {active ? <RouteGroupSettings key={mode + ":" + active.id} page={mode} user={user} source={active.id} sourceName={active.name}
       sourceFilter={sourceFilter} groupFilters={groupFilters} onGroupFilters={onGroupFilters}
       filterKey={filterKey} onFilterKey={onFilterKey && (keyID => onFilterKey(keyID,active.id))}
       onManageOther={onManageOther && (keyID => onManageOther(active.id,keyID))} /> :
