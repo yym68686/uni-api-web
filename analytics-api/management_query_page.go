@@ -218,6 +218,11 @@ func managementPageModelCatalog(in managementQueryInput, selected string) []stri
 			add(model)
 		}
 	}
+	for _, channel := range in.CustomChannels {
+		for _, model := range channel.Models {
+			add(model)
+		}
+	}
 	for _, check := range in.Checks {
 		if check.Kind == "model" {
 			add(check.Model)

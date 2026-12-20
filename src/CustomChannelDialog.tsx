@@ -6,11 +6,10 @@ import {
   type ReactNode,
 } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { ApiError, controlRequest } from "./api";
 import { CompactDialogHeader } from "./CompactDialog";
-import { CreateChannel } from "./CreateChannel";
-import { Check, RefreshCw } from "./icons";
+import { Check } from "./icons";
 import type { ConsoleSource } from "./SourceSettings";
 import {
   routeGroupModelLabel,
@@ -21,7 +20,6 @@ import {
 import {
   customChannelProvider,
   customChannelsKey,
-  customChannelsOptions,
   customChannelsPath,
   type CustomChannel,
   type CustomChannelCheck,
@@ -45,195 +43,56 @@ export function CustomChannelSaved({ dismiss }: { dismiss: () => void }) {
   return (
     <div className="route-order-toast" role="status">
       <Check size={15} aria-hidden="true" />
-      已保存，可在「自定义渠道」查看
+      渠道已保存
     </div>
   );
 }
 
-export function CustomChannelCatalog({
+export function CustomChannelDialog({
   user,
+  channel,
+  mode,
+  model,
   sources,
   sourcesUnavailable,
-  onSaved,
+  close,
 }: {
   user: string;
+  channel: CustomChannel;
+  mode: "check" | "route";
+  model: string;
   sources: ConsoleSource[];
   sourcesUnavailable: boolean;
-  onSaved: () => void;
+  close: () => void;
 }) {
-  const channels = useQuery(customChannelsOptions(user));
   const views = useQueries({
-    queries: sources.map((source) => routeGroupsOptions(source.id)),
+    queries:
+      mode === "route"
+        ? sources.map((source) => routeGroupsOptions(source.id))
+        : [],
   });
-  const routes: RouteSource[] = sources.map((source, index) => ({
-    id: source.id,
-    name: source.name,
-    view: views[index].data,
-    failed: views[index].isError,
-  }));
-  const uncertain =
-    sourcesUnavailable || routes.some((route) => !route.view || route.failed);
-  const [search, setSearch] = useState("");
-  const [error, setError] = useState("");
-  const [active, setActive] = useState<{
-    id: string;
-    mode: "check" | "route";
-  }>();
-  const channel = channels.data?.data.find((item) => item.id === active?.id);
-  const query = search.trim().toLowerCase();
-  const rows =
-    channels.data?.data.filter((item) =>
-      [item.name, ...item.models].some((text) =>
-        text.toLowerCase().includes(query),
-      ),
-    ) ?? [];
+  if (mode === "check") {
+    return (
+      <CheckChannelDialog
+        user={user}
+        channel={channel}
+        initialModel={model}
+        close={close}
+      />
+    );
+  }
   return (
-    <section className="data-panel custom-channels" aria-label="自定义渠道">
-      <div className="management-filterbar custom-channel-toolbar">
-        <label className="search-field">
-          <input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            aria-label="搜索自定义渠道"
-            placeholder="搜索渠道或模型…"
-          />
-        </label>
-        <div className="management-actions">
-          <button
-            type="button"
-            className="button small"
-            aria-label="刷新自定义渠道"
-            onClick={() => {
-              void channels.refetch();
-              for (const view of views) void view.refetch();
-            }}
-          >
-            <RefreshCw
-              size={15}
-              className={channels.isFetching ? "spin" : undefined}
-            />
-          </button>
-          <CreateChannel user={user} onSaved={onSaved} />
-        </div>
-      </div>
-      <div
-        className="table-scroll"
-        role="region"
-        aria-label="自定义渠道列表"
-        tabIndex={0}
-      >
-        <table className="channel-table custom-channel-table">
-          <thead>
-            <tr>
-              <th scope="col">渠道</th>
-              <th scope="col">模型</th>
-              <th scope="col">检测</th>
-              <th scope="col">路由接入</th>
-              <th scope="col">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((item) => {
-              const provider = customChannelProvider(item.id);
-              const attached = routes.flatMap((route) =>
-                (route.view?.groups ?? [])
-                  .filter((group) => group.channels.includes(provider))
-                  .map(
-                    (group) => `${route.name} · ${routeGroupModelLabel(group)}`,
-                  ),
-              );
-              const tested = Object.values(item.checks);
-              return (
-                <tr key={item.id}>
-                  <th scope="row">{item.name}</th>
-                  <td>{item.models.length} 个模型</td>
-                  <td>
-                    {tested.length
-                      ? `${tested.filter((check) => check.status === "success").length}/${tested.length} 可用`
-                      : "未检测"}
-                  </td>
-                  <td>
-                    <span
-                      className="custom-channel-attachment"
-                      title={attached.join("、")}
-                    >
-                      {attached.length
-                        ? `${attached.length} 个分组${uncertain ? " · 部分来源待确认" : ""}`
-                        : uncertain
-                          ? "接入状态待确认"
-                          : "未接入"}
-                    </span>
-                  </td>
-                  <td>
-                    <div className="custom-channel-row-actions">
-                      <button
-                        className="button small"
-                        onClick={() =>
-                          setActive({ id: item.id, mode: "check" })
-                        }
-                      >
-                        检测模型
-                      </button>
-                      <button
-                        className="button small"
-                        onClick={() =>
-                          setActive({ id: item.id, mode: "route" })
-                        }
-                      >
-                        加入路由
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-            {!rows.length && (
-              <tr>
-                <td colSpan={5}>
-                  {channels.isError ? (
-                    <button
-                      className="button small"
-                      onClick={() => setError(channels.error.message)}
-                    >
-                      读取失败 · 查看详情
-                    </button>
-                  ) : channels.isPending ? (
-                    "正在读取自定义渠道…"
-                  ) : query ? (
-                    "没有匹配的渠道"
-                  ) : (
-                    "暂无自定义渠道"
-                  )}
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-      {error && (
-        <CustomDialog
-          title="读取自定义渠道失败"
-          close={() => setError("")}
-          footer={<Dialog.Close className="button small">关闭</Dialog.Close>}
-        >
-          <p role="alert">{error}</p>
-        </CustomDialog>
-      )}
-      {channel && active?.mode === "check" && (
-        <CheckChannelDialog
-          user={user}
-          channel={channel}
-          close={() => setActive(undefined)}
-        />
-      )}
-      {channel && active?.mode === "route" && (
-        <AttachChannelDialog
-          channel={channel}
-          routes={routes}
-          close={() => setActive(undefined)}
-        />
-      )}
-    </section>
+    <AttachChannelDialog
+      channel={channel}
+      sourcesUnavailable={sourcesUnavailable}
+      routes={sources.map((source, index) => ({
+        id: source.id,
+        name: source.name,
+        view: views[index].data,
+        failed: views[index].isError,
+      }))}
+      close={close}
+    />
   );
 }
 
@@ -289,18 +148,25 @@ function CustomDialog({
 function CheckChannelDialog({
   user,
   channel,
+  initialModel,
   close,
 }: {
   user: string;
   channel: CustomChannel;
+  initialModel: string;
   close: () => void;
 }) {
   const cache = useQueryClient();
-  const [model, setModel] = useState(channel.models[0] ?? "");
+  const [model, setModel] = useState(
+    channel.models.includes(initialModel)
+      ? initialModel
+      : (channel.models[0] ?? ""),
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const lock = useRef(false);
-  const check = channel.checks[model];
+  const [checks, setChecks] = useState(channel.checks);
+  const check = checks[model];
   async function run() {
     if (lock.current || !model) return;
     lock.current = true;
@@ -316,6 +182,7 @@ function CheckChannelDialog({
         },
       );
       if (!result?.checked_at) throw new Error("检测结果待确认，请刷新渠道。");
+      setChecks((previous) => ({ ...previous, [model]: result }));
       cache.setQueryData<{ data: CustomChannel[] }>(
         customChannelsKey(user),
         (old) =>
@@ -332,6 +199,7 @@ function CheckChannelDialog({
         error instanceof Error ? error.message : "检测结果待确认，请刷新渠道。",
       );
       void cache.invalidateQueries({ queryKey: customChannelsKey(user) });
+      void cache.invalidateQueries({ queryKey: ["management-query", user] });
     } finally {
       lock.current = false;
       setBusy(false);
@@ -413,10 +281,12 @@ type PendingAttach = {
 function AttachChannelDialog({
   channel,
   routes,
+  sourcesUnavailable,
   close,
 }: {
   channel: CustomChannel;
   routes: RouteSource[];
+  sourcesUnavailable: boolean;
   close: () => void;
 }) {
   const cache = useQueryClient();
@@ -436,6 +306,7 @@ function AttachChannelDialog({
     for (const name of [
       "route-groups",
       "channel-management",
+      "management-query",
       "channel-routes",
       "catalog",
       "control-catalog",
@@ -512,7 +383,7 @@ function AttachChannelDialog({
   );
   return (
     <CustomDialog
-      title="加入路由"
+      title="路由接入"
       name={channel.name}
       busy={busy}
       close={close}
@@ -548,7 +419,13 @@ function AttachChannelDialog({
               setMessage("");
             }}
           >
-            <option value="">选择来源</option>
+            <option value="">
+              {sourcesUnavailable
+                ? "来源读取中或暂不可用"
+                : routes.length
+                  ? "选择来源"
+                  : "暂无来源"}
+            </option>
             {routes.map((route) => (
               <option key={route.id} value={route.id}>
                 {route.name}

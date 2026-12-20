@@ -251,6 +251,12 @@ func managementRowFingerprintEntries(row managementQueryRow, index map[string]ma
 }
 
 func managementRowJoined(row managementQueryRow, in managementQueryInput) string {
+	if row.Custom != nil && row.Configured == nil {
+		if row.Custom.RoutesUnknown || row.Custom.RouteGroups > 0 {
+			return "unknown"
+		}
+		return "unjoined"
+	}
 	if in.Imports == nil {
 		return "unknown"
 	}

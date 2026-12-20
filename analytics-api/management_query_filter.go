@@ -370,7 +370,7 @@ func filterManagementQueryRows(rows []managementQueryRow, f managementQueryFilte
 		if f.AccountID != "" && (f.AccountID == "__unassigned__" && len(row.AccountIDs) != 0 || f.AccountID != "__unassigned__" && !slices.Contains(row.AccountIDs, f.AccountID)) {
 			continue
 		}
-		if row.Configured != nil && row.Account.ID != "" && f.Model != "" && !slices.ContainsFunc(row.Checks, func(c managementQueryCheck) bool { return c.Model == f.Model }) {
+		if (row.Custom != nil || row.Configured != nil && row.Account.ID != "") && f.Model != "" && !slices.ContainsFunc(row.Checks, func(c managementQueryCheck) bool { return c.Model == f.Model }) {
 			continue
 		}
 		available := row.Configured != nil || row.Target.Active
@@ -390,6 +390,9 @@ func filterManagementQueryRows(rows []managementQueryRow, f managementQueryFilte
 			}
 		}
 		text := strings.Join([]string{row.Account.Name, row.Account.Email, row.Target.Name, row.Target.Channel, row.Target.Platform, source, bases}, " ")
+		if row.Custom != nil {
+			text += " " + strings.Join(row.Custom.Models, " ")
+		}
 		if !strings.Contains(lower.String(text), search) {
 			continue
 		}
@@ -399,7 +402,7 @@ func filterManagementQueryRows(rows []managementQueryRow, f managementQueryFilte
 		}
 		if f.Availability != "" {
 			matches := false
-			if row.Configured == nil && evidence.siteAvailability != nil {
+			if row.Configured == nil && row.Custom == nil && evidence.siteAvailability != nil {
 				matches = evidence.siteAvailability[row.ID]
 			} else {
 				matches = slices.ContainsFunc(checks, func(c managementQueryCheck) bool {

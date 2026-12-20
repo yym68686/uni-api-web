@@ -1,0 +1,115 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"testing"
+)
+
+func TestManagementCustomChannelsMergeAndFilter(t *testing.T) {
+	channel := customChannel{ID: "manual-id", Name: "手动渠道", Models: []string{"manual-model"},
+		Checks: map[string]customChannelCheck{"manual-model": {Status: "success", CheckedAt: 42}}}
+	in := managementQueryInput{CustomChannels: []customChannel{channel}, Imports: []subInstalledChannel{}}
+	base := managementQueryFilters{GroupStatus: "all", AccountID: "__unassigned__", Model: "manual-model", Availability: "success"}
+	assertRow := func(wantMembers, wantGroups int) managementQueryRow {
+		t.Helper()
+		rows, err := buildManagementQueryRows(in, base.Model, base.AccountID)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("want one merged row, got %d: %v", len(rows), err)
+		}
+		row := rows[0]
+		if row.ID != "custom:manual-id" || row.Target.Name != channel.Name || row.Custom == nil ||
+			row.Custom.RouteGroups != wantGroups || len(row.AccountIDs) != 0 || row.Selected == nil ||
+			row.Selected.Result == nil || row.Selected.Result.Availability.Status != "success" {
+			t.Fatalf("wrong merged row: %s", mustJSON(row))
+		}
+		members := 0
+		if row.Configured != nil {
+			members = len(row.Configured.Members)
+		}
+		if members != wantMembers {
+			t.Fatalf("got %d members, want %d", members, wantMembers)
+		}
+		evidence := managementQueryEvidenceForFilters(in, rows, base, nil)
+		for _, filter := range []struct {
+			modify func(*managementQueryFilters)
+			count  int
+		}{
+			{func(*managementQueryFilters) {}, 1},
+			{func(f *managementQueryFilters) { f.Search = "manual-model" }, 1},
+			{func(f *managementQueryFilters) { f.AccountID = "site" }, 0},
+			{func(f *managementQueryFilters) { f.Model = "missing" }, 0},
+		} {
+			f := base
+			filter.modify(&f)
+			if got := filterManagementQueryRows(rows, f, evidence); len(got.Rows) != filter.count {
+				t.Fatalf("wrong filtered result for %+v: %+v", f, got.Rows)
+			}
+		}
+		return row
+	}
+	first := assertRow(0, 0)
+	if len(managementEligibleRows([]managementQueryRow{first})) != 0 || !slices.Contains(managementPageModelCatalog(in, ""), "manual-model") {
+		t.Fatal("unattached channel must be in model directory with no gateway batch target")
+	}
+
+	facts := []managementGatewayFacts{}
+	for i, engine := range []string{"codex", "gpt"} {
+		id := fmt.Sprintf("s%d", i)
+		p := customProvider(channel.ID)
+		in.Channels = append(in.Channels, managementChannel{Engine: engine, subInstalledChannel: subInstalledChannel{
+			SourceID: id, SourceName: id, Name: p, Provider: p, Models: []string{"manual-model"},
+		}})
+		facts = append(facts, managementGatewayFacts{Controls: map[string]any{"routing_digest": "v1"},
+			Export: map[string]any{"routing": map[string]any{"groups": map[string]targetRouteGroup{"g": {Channels: []string{p}}}}}})
+	}
+	indexManagementCustomRoutes(in.CustomChannels, facts)
+	assertRow(2, 2)
+}
+
+func TestManagementCustomChannelEpochPagingAndOwnerScope(t *testing.T) {
+	s := managementHydrationFixture(t)
+	db := s.control.db
+	ctx := context.WithValue(context.Background(), managementListViewKey{}, true)
+	prepareManagementRevisionsForTest(t, db)
+	f := managementQueryFilters{GroupStatus: "all"}
+	before, _, err := s.managementReadProof(ctx, db, "owner")
+	if err != nil || before.Epochs["console_custom_channels"] == "" {
+		t.Fatalf("manual channel epoch unavailable: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO console_custom_channels(owner,id,name,models,encrypted_definition)
+		SELECT CASE WHEN i=27 THEN 'foreign' ELSE 'owner' END,'manual-'||i,'Manual '||i,'["model-manual"]','test-only'
+		FROM generate_series(1,27) i`); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := s.readManagementQuerySnapshot(ctx, "owner", f, "", false)
+	if err != nil || snapshot.Page.Total != 87 || snapshot.Page.Rows[0].Custom == nil || snapshot.Page.EligibleCount != 61 ||
+		snapshot.Proof.Epochs["console_custom_channels"] == before.Epochs["console_custom_channels"] {
+		t.Fatalf("manual channels missing from fresh page or batch count: total=%d eligible=%d err=%v", snapshot.Page.Total, snapshot.Page.EligibleCount, err)
+	}
+	if !s.rememberManagementPagingPlanMode("owner", f, snapshot, true) {
+		t.Fatal("page directory was not retained")
+	}
+	next, retained, err := s.currentManagementPagingPage(ctx, "owner", f, snapshot.Page.NextCursor, false)
+	if err != nil || !retained || len(next.Rows) != 25 || next.Rows[0].Custom == nil || next.Rows[1].Custom != nil {
+		t.Fatalf("manual channel missing from retained second page: retained=%t err=%v", retained, err)
+	}
+	wire, err := encodeManagementColumnPage(next)
+	raw, marshalErr := json.Marshal(wire)
+	if err != nil || marshalErr != nil || !json.Valid(raw) || wire.Rows[0].Custom == nil {
+		t.Fatalf("manual channel did not survive column encoding: %v, %v", err, marshalErr)
+	}
+	if _, err := db.Exec(`UPDATE console_custom_channels SET checks='{"model-manual":{"status":"error","checked_at":42}}' WHERE owner='owner'`); err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := s.managementReadProof(ctx, db, "owner")
+	if err != nil || after.Epochs["console_custom_channels"] == snapshot.Proof.Epochs["console_custom_channels"] {
+		t.Fatalf("updated detection results did not invalidate the previous page: %v", err)
+	}
+	foreign, err := s.readManagementQuerySnapshot(ctx, "foreign", f, "", false)
+	if err != nil || foreign.Page.Total != 1 || foreign.Page.Rows[0].Custom == nil || foreign.Page.Rows[0].Custom.ID != "manual-27" {
+		t.Fatalf("wrong owner scope: total=%d err=%v", foreign.Page.Total, err)
+	}
+}

@@ -415,6 +415,7 @@ func assembleManagementGatewayView(view *managementDatabaseView, facts []managem
 	view.Input.Imports = []subInstalledChannel{}
 	view.Input.Routes = map[string]managementQueryRoutes{}
 	view.Input.SourceRevisions = map[string]string{}
+	indexManagementCustomRoutes(view.Input.CustomChannels, facts)
 	available := map[string]bool{}
 	for _, source := range facts {
 		available[source.Source.ID] = true

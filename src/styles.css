@@ -3011,14 +3011,6 @@ nav > button.active > svg {
    remount the page or pull the viewport back up to the account list. */
 .sub-results-status { min-height:28px; display:flex; align-items:center; gap:6px; padding:0 16px; color:var(--muted); font-size:12px; }
 
-.custom-channel-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding-block:10px; }
-.custom-channel-toolbar .search-field { flex:1 1 16rem; min-width:0; }
-.custom-channel-toolbar .search-field input { min-width:0; width:100%; }
-.custom-channel-table { width:100%; }
-.custom-channel-table th[scope="row"] { text-align:left; overflow-wrap:anywhere; min-width:8rem; }
-.custom-channel-table :is(td,th) { height:3rem; }
-.custom-channel-attachment { display:block; min-width:9rem; }
-.custom-channel-row-actions { display:flex; gap:6px; white-space:nowrap; }
 .custom-channel-dialog .compact-dialog-scroll { overflow-wrap:anywhere; }
 .custom-channel-dialog .dialog-field-grid { border:0; padding:0; margin:0; min-width:0; }
 .custom-channel-feedback { block-size:3.4rem; overflow:auto; overflow-wrap:anywhere; }

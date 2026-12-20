@@ -185,11 +185,15 @@ func compactManagementOptimizationForImport(preview managementOptimizationRespon
 			}
 		}
 	}
-	rows := make([]managementOptimizationRow, len(preview.Rows))
-	for i, row := range preview.Rows {
-		out := &rows[i]
+	rows := make([]managementOptimizationRow, 0, len(preview.Rows))
+	for _, row := range preview.Rows {
+		if row.Custom != nil && row.Configured == nil {
+			continue
+		}
+		out := managementOptimizationRow{}
 		out.ID, out.Account.ID, out.Target.GroupID, out.Configured = row.ID, row.Account.ID, row.Target.GroupID, row.Configured
 		out.FirstImport = row.Configured == nil && importable[qualityGroupID(row.Account.ID, row.Target.GroupID)]
+		rows = append(rows, out)
 	}
 	// A site fingerprint can be displayed by a configured provider. Preserve
 	// its display names even if no active binding reads that group's models.
@@ -197,6 +201,7 @@ func compactManagementOptimizationForImport(preview managementOptimizationRespon
 	for _, record := range in.Fingerprints {
 		labels[qualityGroupID(record.Account, record.Group)] = true
 	}
+	in.CustomChannels = nil
 	in.Accounts = append([]subAccount{}, in.Accounts...)
 	for i := range in.Accounts {
 		account := &in.Accounts[i]

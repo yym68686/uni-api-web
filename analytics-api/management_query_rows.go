@@ -11,6 +11,7 @@ import (
 // read from one current snapshot. This builder does not fetch remote state,
 // mutate configuration, or retain a cross-request cache.
 type managementQueryInput struct {
+	CustomChannels     []customChannel                  `json:"custom_channels,omitempty"`
 	Accounts           []subAccount                     `json:"accounts"`
 	Channels           []managementChannel              `json:"channels"`
 	Imports            []subInstalledChannel            `json:"imports"`
@@ -39,6 +40,7 @@ type managementQueryRow struct {
 	Account    subAccount              `json:"account"`
 	Target     subTarget               `json:"target"`
 	AccountIDs []string                `json:"accountIds"`
+	Custom     *customChannel          `json:"custom_channel,omitempty"`
 	Configured *managementQueryChannel `json:"configured,omitempty"`
 	Checks     []managementQueryCheck  `json:"checks"`
 	Selected   *managementQueryCheck   `json:"selected,omitempty"`
@@ -103,10 +105,14 @@ func managementSelect(row *managementQueryRow, model string) {
 	}
 }
 
-func managementGroupChannels(channels []managementChannel) []managementQueryChannel {
+func managementGroupChannels(channels []managementChannel, custom map[string]*customChannel) []managementQueryChannel {
 	groups, index := []managementQueryChannel{}, map[string]int{}
 	for _, channel := range channels {
-		key := mustJSON([]string{channel.Provider, channel.Engine})
+		engine := channel.Engine
+		if custom[channel.Provider] != nil {
+			engine = ""
+		}
+		key := mustJSON([]string{channel.Provider, engine})
 		i, exists := index[key]
 		if !exists {
 			i, index[key] = len(groups), len(groups)
@@ -204,13 +210,19 @@ func buildManagementQueryRows(in managementQueryInput, model, accountFilter stri
 			imported[qualityChannelID(channel.SourceID, channel.Provider)] = true
 		}
 	}
+	custom := make(map[string]*customChannel, len(in.CustomChannels))
+	for i := range in.CustomChannels {
+		channel := &in.CustomChannels[i]
+		custom[customProvider(channel.ID)] = channel
+	}
 	nativeChannels := []managementChannel{}
 	for _, channel := range in.Channels {
-		if channel.Provider != "" && !imported[qualityChannelID(channel.SourceID, channel.Provider)] {
+		if channel.Provider != "" && (custom[channel.Provider] != nil || !imported[qualityChannelID(channel.SourceID, channel.Provider)]) {
 			nativeChannels = append(nativeChannels, channel)
 		}
 	}
-	for _, group := range managementGroupChannels(nativeChannels) {
+	manualRows := make(map[string]managementQueryRow, len(custom))
+	for _, group := range managementGroupChannels(nativeChannels, custom) {
 		group := group
 		type binding struct {
 			member  managementChannel
@@ -425,8 +437,26 @@ func buildManagementQueryRows(in managementQueryInput, model, accountFilter stri
 				}
 			}
 		}
+		if channel := custom[group.Provider]; channel != nil {
+			manualRows[channel.ID] = managementCustomRow(channel, row, model)
+			continue
+		}
 		managementSelect(&row, model)
 		rows = append(rows, row)
+	}
+	// New manually saved channels are visible on the first page without changing
+	// the order of existing site and gateway rows.
+	if len(custom) > 0 {
+		merged := make([]managementQueryRow, 0, len(rows)+len(custom))
+		for i := len(in.CustomChannels) - 1; i >= 0; i-- {
+			channel := &in.CustomChannels[i]
+			row, exists := manualRows[channel.ID]
+			if !exists {
+				row = managementCustomRow(channel, managementQueryRow{}, model)
+			}
+			merged = append(merged, row)
+		}
+		rows = append(merged, rows...)
 	}
 	return rows, nil
 }

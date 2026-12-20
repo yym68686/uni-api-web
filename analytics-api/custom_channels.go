@@ -20,10 +20,12 @@ var customChannelID = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[
 var customChannelName = regexp.MustCompile("^[\\p{L}\\p{N}_.-]+$")
 
 type customChannel struct {
-	ID     string                        `json:"id"`
-	Name   string                        `json:"name"`
-	Models []string                      `json:"models"`
-	Checks map[string]customChannelCheck `json:"checks"`
+	ID            string                        `json:"id"`
+	Name          string                        `json:"name"`
+	Models        []string                      `json:"models"`
+	Checks        map[string]customChannelCheck `json:"checks"`
+	RouteGroups   int                           `json:"route_groups,omitempty"`
+	RoutesUnknown bool                          `json:"routes_unknown,omitempty"`
 }
 
 type customChannelCheck struct {
@@ -80,28 +82,36 @@ func (s *Service) listCustomChannels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	rows, err := s.control.db.QueryContext(r.Context(), `SELECT id,name,models,checks FROM console_custom_channels WHERE owner=$1 ORDER BY created_at,id`, owner)
+	channels, err := readCustomChannelsFrom(r.Context(), s.control.db, owner)
 	if err != nil {
 		http.Error(w, "读取自定义渠道失败", http.StatusServiceUnavailable)
 		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": channels})
+}
+
+func readCustomChannelsFrom(ctx context.Context, db controlQueryDB, owner string) ([]customChannel, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id,name,models,checks FROM console_custom_channels WHERE owner=$1 ORDER BY created_at,id`, owner)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 	channels := []customChannel{}
 	for rows.Next() {
 		var c customChannel
 		var models, checks []byte
-		if err := rows.Scan(&c.ID, &c.Name, &models, &checks); err != nil ||
-			json.Unmarshal(models, &c.Models) != nil || json.Unmarshal(checks, &c.Checks) != nil {
-			http.Error(w, "读取自定义渠道失败", http.StatusServiceUnavailable)
-			return
+		if err = rows.Scan(&c.ID, &c.Name, &models, &checks); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(models, &c.Models); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(checks, &c.Checks); err != nil {
+			return nil, err
 		}
 		channels = append(channels, c)
 	}
-	if rows.Err() != nil {
-		http.Error(w, "读取自定义渠道失败", http.StatusServiceUnavailable)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": channels})
+	return channels, rows.Err()
 }
 
 func (s *Service) saveCustomChannel(w http.ResponseWriter, r *http.Request) {

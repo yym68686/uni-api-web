@@ -61,6 +61,10 @@ func (s *Service) readManagementDatabaseModeWithReceiptsFrom(ctx context.Context
 	if err := verifyManagementSources(out.Sources, facts); err != nil {
 		return out, err
 	}
+	out.Input.CustomChannels, err = readCustomChannelsFrom(ctx, db, owner)
+	if err != nil {
+		return out, err
+	}
 	trace.next("database_bindings")
 	out.Bindings, err = s.managementBindingsFrom(ctx, db, owner, facts)
 	if err != nil {

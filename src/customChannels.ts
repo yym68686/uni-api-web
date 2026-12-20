@@ -18,6 +18,8 @@ export type CustomChannel = {
   name: string;
   models: string[];
   checks: Record<string, CustomChannelCheck>;
+  route_groups?: number;
+  routes_unknown?: boolean;
 };
 
 export const customChannelsOptions = (user: string) => ({

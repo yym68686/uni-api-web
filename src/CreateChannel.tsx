@@ -487,6 +487,7 @@ export function CreateChannel({
                   void cache.invalidateQueries({
                     queryKey: customChannelsKey(user),
                   });
+                  void cache.invalidateQueries({ queryKey: ["management-query", user] });
                 }}
               >
                 关闭并刷新列表

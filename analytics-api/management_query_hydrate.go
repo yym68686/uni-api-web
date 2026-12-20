@@ -241,7 +241,7 @@ func (s *Service) hydrateManagementPageFrom(ctx context.Context, db controlQuery
 			return errManagementRevision
 		}
 		page.Rows[i] = full
-		if managementSelectedReceipts(ctx) && filters.Model != "" && full.Configured == nil && !fullGroups[qualityGroupID(full.Account.ID, full.Target.GroupID)] {
+		if managementSelectedReceipts(ctx) && filters.Model != "" && full.Configured == nil && full.Custom == nil && !fullGroups[qualityGroupID(full.Account.ID, full.Target.GroupID)] {
 			page.Rows[i].Target.ReceiptModel = filters.Model
 		}
 		if projectedGroups[qualityGroupID(full.Account.ID, full.Target.GroupID)] && full.Configured == nil {

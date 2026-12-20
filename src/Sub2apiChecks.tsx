@@ -43,7 +43,8 @@ import { fingerprintProbabilitySteps, loadSubFilters, saveSubFilters, subFilterD
 import { useImportBindings, boundGroups } from "./sub2apiImports";
 import { readCompleteSubTarget } from "./subTargetDetails";
 import { CreateChannel } from "./CreateChannel";
-import { CustomChannelCatalog, CustomChannelSaved } from "./CustomChannelCatalog";
+import { CustomChannelDialog, CustomChannelSaved } from "./CustomChannelDialog";
+import type { CustomChannel } from "./customChannels";
 import { ChannelConfigurationDialog, ChannelSettings } from "./ChannelSettings";
 import { ChannelOptimization } from "./ChannelOptimization";
 import { ChannelProtocolSummary } from "./ChannelProtocolSummary";
@@ -925,6 +926,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
 }) {
   const [section, setSection] = useState("channels");
   const [customSaved, setCustomSaved] = useState<number>();
+  const [manualAction, setManualAction] = useState<{channel: CustomChannel; mode: "check" | "route"}>();
   const notifyCustomSaved = () => setCustomSaved(Date.now());
   const client = useQueryClient();
   const detection = useChannelDetection(user);
@@ -1583,10 +1585,8 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
           </div>
         </Dialog.Content></Dialog.Portal>
       </Dialog.Root>}
-      <WorkbenchTabs label="管理视图" value={section} onChange={setSection} tabs={[["channels","渠道"],["custom","自定义渠道"],["sites","站点账号"]]} />
+      <WorkbenchTabs label="管理视图" value={section} onChange={setSection} tabs={[["channels","渠道"],["sites","站点账号"]]} />
       {customSaved !== undefined && <CustomChannelSaved key={customSaved} dismiss={() => setCustomSaved(undefined)} />}
-      {section === "custom" && <CustomChannelCatalog user={user} sources={sources.data?.data || []}
-        sourcesUnavailable={sources.isPending || sources.isError} onSaved={notifyCustomSaved} />}
       <section className="data-panel sub-accounts management-sites" id="management-sites" aria-label="站点账号设置" hidden={section !== "sites"}>
         <div className="data-heading">
           <div className="data-title">
@@ -2260,7 +2260,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                 <tbody>
                   {rows
                     .map((managementRow) => {
-                      const { id, account, target: t, checks, selected, configured } = managementRow;
+                      const { id, account, target: t, checks, selected, configured, custom_channel: manual } = managementRow;
                       const currentAccount=progressByAccount.get(account.id)||account;
                       const scopedModels = pending(currentAccount.state) && currentAccount.job_kind === "sync" ? currentAccount.sync_models : undefined;
                       const checkByModel = new Map(checks.map(c=>[c.model,c]));
@@ -2269,7 +2269,11 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                       const liveGroup = progressByAccount.get(account.id)?.progress?.groups.find(g=>g.group_id===t.group_id);
                       const sendingModelCheck = checkKeys(account, t, "check", configured).some(key => submittingChecks.has(key));
                       const verifyingModelCheck = !!account.id && justSubmittedSiteRows.current.get(JSON.stringify([user, account.id, t.group_id]))?.kinds.has("check") || configuredResults.awaiting(configured);
-                      const openDrawer = () => { if (usablePage) setManagementDetail(managementRow); };
+                      const openDrawer = () => {
+                        if (!usablePage) return;
+                        if (manual && !configured) setManualAction({channel: manual, mode: "route"});
+                        else setManagementDetail(managementRow);
+                      };
                       return (
                       <tr
                         key={id}
@@ -2292,7 +2296,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                           <strong title={t.name}>{t.name}</strong>
                           <small className="check-source" title={[account.name, t.channel].filter(Boolean).join(" · ")}>
                             {account.name}
-                            {t.channel && !(configured && t.channel.startsWith("sub2api-copy-") && t.name !== t.channel) ? ` · ${t.channel}` : ""}
+                            {!manual && t.channel && !(configured && t.channel.startsWith("sub2api-copy-") && t.name !== t.channel) ? ` · ${t.channel}` : ""}
                           </small>
                         </td>
                         {managementColumns.map(id => {
@@ -2314,7 +2318,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                               case "model": return <span className="mono management-table-label" title={tableModel}>{tableModel || ((t.list_overview?.total ?? checks.length) ? `${t.list_overview?.total ?? checks.length} 个模型` : "—")}</span>;
                               case "platform": return <>
                                 <span title={t.platform}>{t.platform}</span>
-                                <small className="check-source">{t.key_id ? `key #${t.key_id}` : configured ? "配置密钥" : "尚未创建"}</small>
+                                <small className="check-source">{manual ? "手动添加" : t.key_id ? `key #${t.key_id}` : configured ? "配置密钥" : "尚未创建"}</small>
                               </>;
                               case "protocol": return <ChannelProtocolSummary row={managementRow} imports={imports.data} routes={optimizationRoutes}/>;
                               case "rate": return <BillingRate target={t} model={tableModel} configured={configured} compact />;
@@ -2368,7 +2372,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                                 const at = selected ? selected.result?.checked_at || 0 : t.list_overview?.checked_at ?? Math.max(0, ...checks.map(c => c.result?.checked_at || 0));
                                 return <span className="mono" title={selected && pending(selected.state) && selected.result ? "上次检测结果" : undefined}>{at ? dateTime(at) : "—"}</span>;
                               }
-                              case "batch": return <button type="button" role="switch" aria-label={`${account.name} ${t.name} 的批量检测开关`}
+                              case "batch": return manual && !configured ? <span aria-label="仅支持单独检测">—</span> : <button type="button" role="switch" aria-label={`${account.name} ${t.name} 的批量检测开关`}
                             aria-checked={detectionEnabled(managementRow,detection.disabled)} className="channel-detection-switch"
                             disabled={tablePending || detection.isPending || detection.isError || detection.isSaving(managementRow)}
                             title="关闭后跳过批量检测，仍可点击此渠道的检测按钮。已提交的任务继续执行。"
@@ -2380,6 +2384,19 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                         })}
                         <td className="management-actions-cell">
                           <div className="sub-row-actions">
+                          {manual ? <>
+                            <button className="button small" disabled={tablePending} aria-label={`检测 ${t.name}`}
+                              onClick={() => setManualAction({channel: manual, mode: "check"})}>
+                              <ScanLine size={13} /><span className="management-row-action-label">检测模型</span>
+                            </button>
+                            <button className="button small" disabled={tablePending} aria-label={`${t.name} 的路由接入`}
+                              onClick={() => setManualAction({channel: manual, mode: "route"})}>
+                              {manual.route_groups ? <ArrowRight /> : <Plus />}
+                              <span className="management-row-action-label">{manual.route_groups
+                                ? `已接入 · ${manual.route_groups} 个分组`
+                                : manual.routes_unknown ? "接入待核对" : "未接入 · 加入路由"}</span>
+                            </button>
+                          </> : <>
                           <button
                             className="button small"
                             aria-label={`检测 ${account.name} ${t.name}`}
@@ -2425,6 +2442,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                               return <>{label === "添加到渠道" ? <Plus /> : <ArrowRight />}<span className="management-row-action-label">{label}</span></>;
                             })()}
                           </button>
+                          </>}
                           </div>
                         </td>
                       </tr>
@@ -2494,6 +2512,8 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
         ) : <ConfiguredChannelDialog item={configuredDialog.item} prices={prices.data?.data}
           initialAdd={configuredDialog.draft} submitAdd={submit} close={() => setConfiguredDialog(null)} />;
       })()}
+      {manualAction && <CustomChannelDialog user={user} channel={manualAction.channel} mode={manualAction.mode}
+        model={tableModel} sources={sources.data?.data || []} sourcesUnavailable={sources.isPending || sources.isError} close={() => setManualAction(undefined)} />}
       {managementDetail && (
         <ManagementChannelDrawer
           row={rows.find(row => row.id === managementDetail.id) || managementDetail}

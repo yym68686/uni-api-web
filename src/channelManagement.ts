@@ -1,3 +1,4 @@
+import type { CustomChannel } from "./customChannels";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { readSummary } from "./summaryFeed";
 import type { SummaryState } from "./summaryFeed";
@@ -177,6 +178,7 @@ export interface ManagementRow {
   target: SubTarget;
   accountIds: string[];
   configured?: ManagedChannel;
+  custom_channel?: CustomChannel;
   checks: ReturnType<typeof modelChecks>;
   selected: ReturnType<typeof modelChecks>[number] | undefined;
 }
