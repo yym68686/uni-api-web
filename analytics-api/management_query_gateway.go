@@ -428,6 +428,18 @@ func assembleManagementGatewayView(view *managementDatabaseView, facts []managem
 		}
 		view.Input.Imports = append(view.Input.Imports, installed...)
 		routes := managementGatewayRoutes(source)
+		origins := map[string]string{}
+		for _, c := range view.Input.CustomChannels {
+			provider := customProvider(c.ID)
+			for _, key := range source.Keys {
+				origins[configuredImportName(provider, key.ID)] = provider
+			}
+		}
+		for i, row := range routes.Data {
+			if origin := origins[row.Provider]; origin != "" {
+				routes.Data[i].OriginProvider = origin
+			}
+		}
 		for i := range routes.Data {
 			routes.Data[i].EngineOrigin = view.EngineOrigins[source.Source.ID][routes.Data[i].Provider]
 		}

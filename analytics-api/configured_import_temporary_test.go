@@ -62,6 +62,9 @@ func TestConfiguredImportEditsCustomNamedTemporaryChannel(t *testing.T) {
 				return
 			}
 			snapshot = in.Snapshot
+			if snapshot.Settings == nil {
+				snapshot.Settings = map[string]json.RawMessage{}
+			}
 			revision = "boot:2"
 			writes++
 			writeJSON(w, 200, live())
@@ -164,5 +167,48 @@ func TestConfiguredImportEditsCustomNamedTemporaryChannel(t *testing.T) {
 	}
 	if w := call("POST", "/v1/channel-management", body); w.Code != 409 || writes != 1 {
 		t.Fatal("stale write accepted", w.Code, writes)
+	}
+
+	// A console-only channel is not known to the gateway until the explicit
+	// Key write. Select just the remapped name and one successful extra probe.
+	var id string
+	if err := s.control.db.QueryRow(`SELECT gen_random_uuid()::text`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.control.db.Exec(`DELETE FROM console_custom_channels WHERE id=$1`, id) })
+	def := map[string]any{"provider": "aerorelay-" + id, "base_url": "https://vendor.example/v1/responses", "engine": "codex", "api": "server-only", "model": []any{map[string]string{"upstream-a": "a"}, "b"}}
+	if w := call("PUT", customChannelsPath+"/"+id, def); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var version string
+	if err := s.control.db.QueryRowContext(ctx, `UPDATE console_custom_channels SET checks='{"a":{"status":"success"},"extra":{"status":"success"}}' WHERE id=$1 RETURNING revision`, id).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	attach := map[string]any{"custom_id": id, "custom_revision": version, "source_id": src.ID, "api_key_id": key, "revision": revision, "provider": customProvider(id), "position": 1, "models": []string{"a", "b"}}
+	if w := call("POST", "/v1/channel-management", attach); w.Code != 400 || writes != 1 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	attach["models"] = []string{"a", "extra"}
+	if w := call("POST", "/v1/channel-management", attach); w.Code != 200 || writes != 2 || strings.Contains(w.Body.String(), "server-only") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if len(snapshot.Channels) != 2 {
+		t.Fatal("unrelated binding replaced")
+	}
+	for _, c := range snapshot.Channels {
+		if c.Provider == provider.Provider {
+			continue
+		}
+		if c.Provider != configuredImportName(customProvider(id), key) || c.KeyID != key {
+			t.Fatal("wrong destination")
+		}
+		var doc map[string]any
+		if json.Unmarshal(c.Definition, &doc) != nil || doc["api"] != "server-only" {
+			t.Fatal("credential not preserved")
+		}
+		mappings, e := customChannelModels(doc)
+		if e != nil || !reflect.DeepEqual(mappings, map[string]string{"a": "upstream-a", "extra": "extra"}) {
+			t.Fatal("wrong routed catalog", mappings)
+		}
 	}
 }

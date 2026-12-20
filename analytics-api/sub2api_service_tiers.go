@@ -142,8 +142,13 @@ func probeSiteTier(ctx context.Context, client *http.Client, base, key, model, t
 	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	body := mustJSON(map[string]any{"model": model, "input": []map[string]string{{"role": "user", "content": "Reply OK."}},
-		"instructions": "", "service_tier": tier, "store": false, "stream": true})
+	payload := map[string]any{"model": model, "input": []map[string]string{{"role": "user", "content": "Reply OK."}},
+		"instructions": "", "service_tier": tier, "store": false, "stream": true}
+	if tier == persistentCheck {
+		delete(payload, "service_tier")
+		payload["reasoning"] = map[string]string{"effort": "disabled"}
+	}
+	body := mustJSON(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/responses", strings.NewReader(body))
 	if err != nil {
 		return out
@@ -169,7 +174,16 @@ func probeSiteTier(ctx context.Context, client *http.Client, base, key, model, t
 		var denial struct {
 			Error struct{ Param, Code, Message string } `json:"error"`
 		}
-		if json.Unmarshal(raw, &denial) == nil && denial.Error.Param == "service_tier" {
+		if json.Unmarshal(raw, &denial) != nil {
+			return out
+		}
+		if tier == persistentCheck {
+			if denial.Error.Param == "reasoning.effort" && strings.Contains(denial.Error.Message, "disabled") && (denial.Error.Code == "unsupported_value" || denial.Error.Code == "unsupported_parameter") {
+				out.Status = "unsupported"
+			}
+			return out
+		}
+		if denial.Error.Param == "service_tier" {
 			switch denial.Error.Code {
 			case "unsupported_service_tier", "service_tier_not_supported", "service_tier_not_allowed":
 				out.Status = "unsupported"
@@ -189,12 +203,22 @@ func probeSiteTier(ctx context.Context, client *http.Client, base, key, model, t
 	}
 	var completed struct {
 		ID, Model, Status string
-		Tier              string            `json:"service_tier"`
-		Output            []json.RawMessage `json:"output"`
-		Error             json.RawMessage   `json:"error"`
+		Reasoning         struct{ Effort string } `json:"reasoning"`
+		Tier              string                  `json:"service_tier"`
+		Output            []json.RawMessage       `json:"output"`
+		Error             json.RawMessage         `json:"error"`
 	}
 	if json.Unmarshal(raw, &completed) != nil || completed.Status != "completed" || completed.Model != model ||
 		completed.ID == "" || completed.Output == nil || len(completed.Error) > 0 && string(completed.Error) != "null" {
+		return out
+	}
+	if tier == persistentCheck {
+		switch completed.Reasoning.Effort {
+		case "disabled":
+			out.Status, out.Observed = "supported", "disabled"
+		case "none", "minimal", "low", "medium", "high", "xhigh":
+			out.Status, out.Observed = "not_honored", completed.Reasoning.Effort
+		}
 		return out
 	}
 	switch completed.Tier {

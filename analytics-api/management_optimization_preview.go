@@ -23,7 +23,8 @@ const managementOptimizationCompactView = "compact-v2"
 // evidence from Input, so copying model checks into each row (and again into
 // an eligible list for a different action) only increases the response size.
 type managementOptimizationRow struct {
-	ID      string `json:"id"`
+	Custom  *customChannel `json:"custom_channel,omitempty"`
+	ID      string         `json:"id"`
 	Account struct {
 		ID string `json:"id"`
 	} `json:"account"`
@@ -190,7 +191,7 @@ func compactManagementOptimizationForImport(preview managementOptimizationRespon
 		if row.Custom != nil && row.Configured == nil {
 			continue
 		}
-		out := managementOptimizationRow{}
+		out := managementOptimizationRow{Custom: row.Custom}
 		out.ID, out.Account.ID, out.Target.GroupID, out.Configured = row.ID, row.Account.ID, row.Target.GroupID, row.Configured
 		out.FirstImport = row.Configured == nil && importable[qualityGroupID(row.Account.ID, row.Target.GroupID)]
 		rows = append(rows, out)

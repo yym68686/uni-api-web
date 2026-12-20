@@ -438,6 +438,25 @@ func (s *Service) channelRoutes(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	owner, _ := s.controlUser(r)
+	channels, e := s.control.db.QueryContext(ctx, `SELECT id FROM console_custom_channels WHERE owner=$1`, owner)
+	if e != nil {
+		http.Error(w, "读取渠道失败", 503)
+		return
+	}
+	defer channels.Close()
+	for channels.Next() {
+		var id string
+		if channels.Scan(&id) != nil {
+			http.Error(w, "读取渠道失败", 503)
+			return
+		}
+		providers[customProvider(id)] = true
+	}
+	if channels.Err() != nil {
+		http.Error(w, "读取渠道失败", 503)
+		return
+	}
 	origins := map[string]string{}
 	for provider := range providers {
 		for _, key := range keys {

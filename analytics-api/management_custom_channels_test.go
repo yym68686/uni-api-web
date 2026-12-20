@@ -40,7 +40,7 @@ func TestManagementCustomChannelsMergeAndFilter(t *testing.T) {
 			{func(*managementQueryFilters) {}, 1},
 			{func(f *managementQueryFilters) { f.Search = "manual-model" }, 1},
 			{func(f *managementQueryFilters) { f.AccountID = "site" }, 0},
-			{func(f *managementQueryFilters) { f.Model = "missing" }, 0},
+			{func(f *managementQueryFilters) { f.Model = "missing" }, 1},
 		} {
 			f := base
 			filter.modify(&f)
@@ -50,11 +50,15 @@ func TestManagementCustomChannelsMergeAndFilter(t *testing.T) {
 		}
 		return row
 	}
-	first := assertRow(0, 0)
-	if len(managementEligibleRows([]managementQueryRow{first})) != 0 || !slices.Contains(managementPageModelCatalog(in, ""), "manual-model") {
-		t.Fatal("unattached channel must be in model directory with no gateway batch target")
+	first := assertRow(1, 0)
+	if len(managementEligibleRows([]managementQueryRow{first})) != 1 || !slices.Contains(managementPageModelCatalog(in, ""), "manual-model") {
+		t.Fatal("unattached channel must be in model directory with a direct batch target")
 	}
 
+	extra, err := buildManagementQueryRows(in, "extra", "__unassigned__")
+	if err != nil || len(extra) != 1 || extra[0].Selected == nil || extra[0].Selected.State != "idle" || len(channel.Models) != 1 {
+		t.Fatal("specific unadvertised model missing or added to catalog")
+	}
 	facts := []managementGatewayFacts{}
 	for i, engine := range []string{"codex", "gpt"} {
 		id := fmt.Sprintf("s%d", i)
@@ -66,7 +70,13 @@ func TestManagementCustomChannelsMergeAndFilter(t *testing.T) {
 			Export: map[string]any{"routing": map[string]any{"groups": map[string]targetRouteGroup{"g": {Channels: []string{p}}}}}})
 	}
 	indexManagementCustomRoutes(in.CustomChannels, facts)
-	assertRow(2, 2)
+	assertRow(3, 2)
+	copyID := configuredImportName(customProvider(channel.ID), "key1")
+	in.Channels = append(in.Channels, managementChannel{subInstalledChannel: subInstalledChannel{SourceID: "s1", Provider: copyID, Models: []string{"manual-model"}}})
+	in.Routes = map[string]managementQueryRoutes{"s1": {Data: []channelRoute{{Provider: copyID, OriginProvider: customProvider(channel.ID), KeyID: "key1"}}}}
+	if managementRowJoined(assertRow(4, 2), in) != "joined" {
+		t.Fatal("caller copy not counted")
+	}
 }
 
 func TestManagementCustomChannelEpochPagingAndOwnerScope(t *testing.T) {
@@ -85,7 +95,7 @@ func TestManagementCustomChannelEpochPagingAndOwnerScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot, err := s.readManagementQuerySnapshot(ctx, "owner", f, "", false)
-	if err != nil || snapshot.Page.Total != 87 || snapshot.Page.Rows[0].Custom == nil || snapshot.Page.EligibleCount != 61 ||
+	if err != nil || snapshot.Page.Total != 87 || snapshot.Page.Rows[0].Custom == nil || snapshot.Page.EligibleCount != 87 ||
 		snapshot.Proof.Epochs["console_custom_channels"] == before.Epochs["console_custom_channels"] {
 		t.Fatalf("manual channels missing from fresh page or batch count: total=%d eligible=%d err=%v", snapshot.Page.Total, snapshot.Page.EligibleCount, err)
 	}

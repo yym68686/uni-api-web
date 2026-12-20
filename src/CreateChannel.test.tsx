@@ -67,9 +67,7 @@ async function fill(user: ReturnType<typeof userEvent.setup>) {
     "vendor/upstream-model",
   );
   await user.click(screen.getByRole("button", { name: "添加模型" }));
-  await user.click(
-    screen.getByRole("checkbox", { name: "vendor/upstream-model" }),
-  );
+  expect(screen.queryByRole("checkbox")).toBeNull();
   await user.click(screen.getByRole("button", { name: "添加重命名" }));
   await user.type(screen.getByLabelText("重命名 1 对外模型名"), "public-model");
   await user.click(screen.getByRole("button", { name: "手动添加" }));
@@ -89,7 +87,11 @@ it("saves an independent channel with no source, group or calling key", async ()
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(mutations).toHaveLength(1);
   expect(mutations[0].body).toMatchObject({
-    model: ["second-model", { "vendor/upstream-model": "public-model" }],
+    model: [
+      "vendor/upstream-model",
+      "second-model",
+      { "vendor/upstream-model": "public-model" },
+    ],
   });
   expect(mutations[0].body).not.toHaveProperty("engine");
 });
@@ -140,7 +142,7 @@ it("saves advanced YAML with platform credentials", async () => {
   });
 });
 
-it("fetches draft models without saving a channel, preserves unchecked models and aliases on refresh, and serializes the selected mappings", async () => {
+it("fetches draft models without saving a channel, refreshes the whole catalog and keeps aliases without route selection", async () => {
   const originalFetch = globalThis.fetch;
   const discoveries: unknown[] = [];
   vi.stubGlobal(
@@ -167,10 +169,9 @@ it("fetches draft models without saving a channel, preserves unchecked models an
     "fixture-first-key\nfixture-second-key",
   );
   await user.click(screen.getByRole("button", { name: "获取模型" }));
-  expect(
-    await screen.findByRole("checkbox", { name: "upstream-a" }),
-  ).toBeChecked();
-  expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+  expect(await screen.findByText("共 2 个模型")).toBeVisible();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByText("全选")).toBeNull();
   expect(discoveries).toEqual([
     {
       base_url: "https://catalog.example/gateway/v1/responses",
@@ -179,14 +180,11 @@ it("fetches draft models without saving a channel, preserves unchecked models an
     },
   ]);
   expect(mutations).toHaveLength(0);
-  await user.click(screen.getByRole("checkbox", { name: "upstream-a" }));
   await user.click(screen.getByRole("button", { name: "添加重命名" }));
   await user.type(screen.getByLabelText("重命名 1 对外模型名"), "public-a");
   await user.click(screen.getByRole("button", { name: "获取模型" }));
   await waitFor(() => expect(discoveries).toHaveLength(2));
-  expect(
-    screen.getByRole("checkbox", { name: "upstream-a" }),
-  ).not.toBeChecked();
+  expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.getByLabelText("重命名 1 对外模型名")).toHaveValue("public-a");
   await user.type(screen.getByLabelText("渠道名称"), "draft-models");
   await user.click(screen.getByRole("button", { name: "高级配置" }));
@@ -195,14 +193,13 @@ it("fetches draft models without saving a channel, preserves unchecked models an
       .value,
   ).toContain("public-a");
   await user.click(screen.getByRole("button", { name: "基本配置" }));
-  expect(screen.getByRole("checkbox", { name: "upstream-b" })).toBeChecked();
-  expect(
-    screen.getByRole("checkbox", { name: "upstream-a" }),
-  ).not.toBeChecked();
+  expect(screen.getByText("upstream-b", { selector: "li" })).toBeVisible();
+  expect(screen.queryByRole("checkbox")).toBeNull();
   await user.click(screen.getByRole("button", { name: "保存渠道" }));
   await waitFor(() => expect(mutations).toHaveLength(1));
   expect(mutations[0].body.engine).toBe("codex");
   expect(mutations[0].body.model).toEqual([
+    "upstream-a",
     "upstream-b",
     { "upstream-a": "public-a" },
   ]);
@@ -230,14 +227,12 @@ it("cancels old discovery when credentials change or the dialog closes and prese
   await user.type(screen.getByLabelText("上游 API key"), "changed");
   expect(signal?.aborted).toBe(true);
   await act(async () => finish(Response.json({ models: ["stale-model"] })));
-  expect(
-    screen.queryByRole("checkbox", { name: "stale-model" }),
-  ).not.toBeInTheDocument();
-  expect(screen.getByRole("checkbox", { name: "second-model" })).toBeChecked();
+  expect(screen.queryByText("stale-model")).not.toBeInTheDocument();
+  expect(screen.getByText("second-model", { selector: "li" })).toBeVisible();
   await user.click(screen.getByRole("button", { name: "获取模型" }));
   await act(async () => finish(new Response("获取失败", { status: 400 })));
   expect(screen.getByRole("alert")).toHaveTextContent("获取失败");
-  expect(screen.getByRole("checkbox", { name: "second-model" })).toBeChecked();
+  expect(screen.getByText("second-model", { selector: "li" })).toBeVisible();
   expect(screen.getByLabelText("重命名 1 对外模型名")).toHaveValue(
     "public-model",
   );
@@ -246,8 +241,6 @@ it("cancels old discovery when credentials change or the dialog closes and prese
   expect(signal?.aborted).toBe(true);
   await act(async () => finish(Response.json({ models: ["stale-model"] })));
   await user.click(screen.getByRole("button", { name: "添加渠道" }));
-  expect(
-    screen.queryByRole("checkbox", { name: "stale-model" }),
-  ).not.toBeInTheDocument();
+  expect(screen.queryByText("stale-model")).not.toBeInTheDocument();
   expect(screen.getByLabelText("上游 API key")).toHaveValue("");
 });

@@ -49,26 +49,28 @@ func managementCustomRow(channel *customChannel, row managementQueryRow, model s
 	row.ID = "custom:" + channel.ID
 	row.Custom = channel
 	row.Target.Name = channel.Name
-	if row.Configured == nil {
-		row.Account = subAccount{Name: "未归属渠道", State: "idle", Targets: []subTarget{}}
-		row.Target.Active, row.Target.State = true, "idle"
-		row.AccountIDs = []string{}
-	} else {
+	row.Account = subAccount{Name: "未归属渠道", State: "idle", Targets: []subTarget{}}
+	row.Target.Active, row.Target.State = true, "idle"
+	row.AccountIDs = []string{}
+	if row.Configured != nil {
 		row.Configured.Name = channel.Name
 	}
 
-	names := channel.Models
+	names := append([]string{}, channel.Models...)
 	if row.Configured != nil {
-		names = managementUnique(append(append([]string{}, names...), row.Configured.Models...))
+		names = append(names, row.Configured.Models...)
 	}
 	existing := make(map[string]managementQueryCheck, len(row.Checks))
 	for _, check := range row.Checks {
 		existing[check.Model] = check
+		names = append(names, check.Model)
 	}
+	for name := range channel.Checks {
+		names = append(names, name)
+	}
+	names = managementUnique(names)
 	row.Checks = make([]managementQueryCheck, 0, len(names))
-	if row.Account.ID == "" {
-		row.Target.Models = []subModelResult{}
-	}
+	row.Target.Models = []subModelResult{}
 	for _, name := range names {
 		check, found := existing[name]
 		if !found {
@@ -81,9 +83,7 @@ func managementCustomRow(channel *customChannel, row managementQueryRow, model s
 					Quality:      subProbe{Status: "not_applicable"}}}}
 		}
 		row.Checks = append(row.Checks, check)
-		if row.Account.ID == "" {
-			row.Target.Models = append(row.Target.Models, check.subModelResult)
-		}
+		row.Target.Models = append(row.Target.Models, check.subModelResult)
 	}
 	managementSelect(&row, model)
 	return row

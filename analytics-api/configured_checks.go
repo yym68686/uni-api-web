@@ -39,7 +39,8 @@ func configuredProbeFingerprint(src controlSource, p configuredProvider) string 
 }
 
 func (s *Service) configuredChecks(w http.ResponseWriter, r *http.Request) {
-	data, err := readConfiguredChecksFrom(r.Context(), s.control.db, r.URL.Query().Get("source_id"), r.URL.Query().Get("provider"), r.URL.Query().Get("model"), r.URL.Query().Get("kind") == "service-tiers")
+	owner, _ := s.controlUser(r)
+	data, err := readConfiguredChecksFrom(r.Context(), s.control.db, owner, r.URL.Query().Get("source_id"), r.URL.Query().Get("provider"), r.URL.Query().Get("model"), r.URL.Query().Get("kind") == "service-tiers")
 	if err != nil {
 		log.Printf("configured_checks read failed class=%s", databaseErrorClass(err))
 		http.Error(w, "检测记录读取失败", 503)
@@ -131,6 +132,9 @@ func (s *Service) queueConfiguredChecks(w http.ResponseWriter, r *http.Request) 
 		if !in.Manual && disabled[(detectionTarget{Source: t.Source, Provider: t.Provider}).scope()] {
 			continue
 		}
+		if t.Source == directSource {
+			continue
+		}
 		if _, ok := sources[t.Source]; !ok {
 			src, err := s.control.source(r.Context(), t.Source)
 			if err != nil {
@@ -159,7 +163,44 @@ func (s *Service) queueConfiguredChecks(w http.ResponseWriter, r *http.Request) 
 		} else if (kind == "compaction" || kind == "tool-use") && len(models) == 0 {
 			models = []string{""}
 		}
-		if kind == "tool-use" && len(t.Models) == 0 {
+		var direct directJob
+		if t.Source == directSource {
+			var catalog []byte
+			if err := tx.QueryRowContext(r.Context(), `SELECT id,probe_identity,models FROM console_custom_channels WHERE owner=$1 AND 'console-channel-'||id=$2 FOR SHARE`, owner, t.Provider).Scan(&direct.id, &direct.identity, &catalog); err != nil || (t.Scope != "" && t.Scope != tokenHash(direct.identity)) {
+				http.Error(w, "渠道不存在或已更新，请刷新核对", 409)
+				return
+			}
+			if len(models) == 1 && models[0] == "" && (kind == "tool-use" || kind == "compaction") {
+				models = nil
+				var names []string
+				if json.Unmarshal(catalog, &names) != nil {
+					http.Error(w, "读取模型失败", 503)
+					return
+				}
+				var extras []byte
+				if tx.QueryRowContext(r.Context(), `SELECT COALESCE(jsonb_agg(DISTINCT model),'[]'::jsonb) FROM console_direct_checks WHERE channel_id=$1 AND identity=$2 AND kind IN ('model','availability') AND state='done' AND result->'availability'->>'status'='success'`, direct.id, direct.identity).Scan(&extras) != nil {
+					http.Error(w, "读取检测结果失败", 503)
+					return
+				}
+				var probed []string
+				if json.Unmarshal(extras, &probed) != nil {
+					http.Error(w, "读取检测模型失败", 503)
+					return
+				}
+				for _, m := range managementUnique(append(names, probed...)) {
+					if kind == "tool-use" && subToolUseSupportedModel(m) || kind == "compaction" && subCapabilityModel(m) {
+						models = append(models, m)
+					}
+				}
+			}
+			for _, m := range models {
+				if !validProbeModel(m) {
+					http.Error(w, "无效模型", 400)
+					return
+				}
+			}
+		}
+		if t.Source != directSource && kind == "tool-use" && len(t.Models) == 0 {
 			// The dispatcher waits for availability checks, then creates one bounded
 			// job per successful model. Ignore duplicate clicks while children run.
 			var active bool
@@ -172,6 +213,11 @@ func (s *Service) queueConfiguredChecks(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		queue := func(k, m, scope string, full bool) error {
+			if t.Source == directSource {
+				n, err := direct.enqueue(r.Context(), tx, k, m, full)
+				queued += n
+				return err
+			}
 			res, e := tx.ExecContext(r.Context(), `INSERT INTO console_configured_checks(source_id,provider,kind,model,source_target,quality_only,owner,requested_scope,full_model_check)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(source_id,provider,kind,model) DO UPDATE SET
  source_target=excluded.source_target,quality_only=excluded.quality_only,owner=excluded.owner,requested_scope=excluded.requested_scope,full_model_check=excluded.full_model_check,state='queued',message='',deadline=NULL,updated_at=now()
@@ -194,7 +240,7 @@ func (s *Service) queueConfiguredChecks(w http.ResponseWriter, r *http.Request) 
 			}
 			if e == nil && full && slices.Contains(t.TierModels, m) {
 				e = queue("fast", m, t.Scope, false)
-				if e == nil {
+				if e == nil && (t.Source != directSource || supportsServiceTierProbe(m, "ultrafast")) {
 					e = queue("ultrafast", m, t.Scope, false)
 				}
 			}

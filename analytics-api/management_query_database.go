@@ -61,7 +61,7 @@ func (s *Service) readManagementDatabaseModeWithReceiptsFrom(ctx context.Context
 	if err := verifyManagementSources(out.Sources, facts); err != nil {
 		return out, err
 	}
-	out.Input.CustomChannels, err = readCustomChannelsFrom(ctx, db, owner)
+	out.Input.CustomChannels, err = s.control.readCustomChannelsFrom(ctx, db, owner)
 	if err != nil {
 		return out, err
 	}
@@ -206,7 +206,7 @@ func (s *Service) readManagementDatabaseModeWithReceiptsFrom(ctx context.Context
 		return out, err
 	}
 	trace.next("database_configured_checks")
-	out.Input.Checks, err = readConfiguredChecksFrom(ctx, db, "", "", "")
+	out.Input.Checks, err = readConfiguredChecksFrom(ctx, db, owner, "", "", "")
 	if err != nil {
 		return out, err
 	}
@@ -311,7 +311,7 @@ func normalizeManagementModels(models []subModelResult) {
 	}
 }
 
-func readConfiguredChecksFrom(ctx context.Context, db controlQueryDB, sourceID, provider, model string, tiersOnly ...bool) ([]configuredCheck, error) {
+func readConfiguredChecksFrom(ctx context.Context, db controlQueryDB, owner, sourceID, provider, model string, tiersOnly ...bool) ([]configuredCheck, error) {
 	rows, err := db.QueryContext(ctx, `SELECT c.source_id,c.provider,c.kind,c.model,c.fingerprint,
  CASE WHEN c.state='running' AND c.deadline<now() THEN 'interrupted' ELSE c.state END,c.message,c.result,
  COALESCE(h.total,0),COALESCE(h.successful,0),COALESCE(h.passed,0)
@@ -319,7 +319,13 @@ func readConfiguredChecksFrom(ctx context.Context, db controlQueryDB, sourceID, 
  LEFT JOIN console_quality_totals h ON h.source_id=c.source_id AND h.provider=c.provider WHERE s.enabled
  AND ($1='' OR c.source_id=$1) AND ($2='' OR c.provider=$2)
  AND ($3='' OR c.model=$3 OR c.model='' OR c.model='gpt-6-astra')
- AND c.kind<>$5 AND (NOT $4::boolean OR c.kind IN ('fast','ultrafast','persistent'))`, sourceID, provider, model, len(tiersOnly) > 0 && tiersOnly[0], astraQualityRule)
+ AND c.kind<>$5 AND (NOT $4::boolean OR c.kind IN ('fast','ultrafast','persistent'))
+ UNION ALL SELECT '__direct__','console-channel-'||d.id,c.kind,c.model,d.probe_identity,
+ CASE WHEN c.state='running' AND c.deadline<now() THEN 'interrupted' ELSE c.state END,c.message,c.result,c.total,c.successful,c.passed
+ FROM console_direct_checks c JOIN console_custom_channels d ON d.id=c.channel_id AND d.probe_identity=c.identity
+ WHERE d.owner=$6 AND ($1='' OR $1='__direct__') AND ($2='' OR 'console-channel-'||d.id=$2)
+ AND ($3='' OR c.model=$3 OR c.model='gpt-6-astra')
+ AND (NOT $4 OR c.kind IN ('fast','ultrafast','persistent'))`, sourceID, provider, model, len(tiersOnly) > 0 && tiersOnly[0], astraQualityRule, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -330,6 +336,12 @@ func readConfiguredChecksFrom(ctx context.Context, db controlQueryDB, sourceID, 
 		var raw []byte
 		if err = rows.Scan(&c.Source, &c.Provider, &c.Kind, &c.Model, &c.Fingerprint, &c.State, &c.Message, &raw, &c.History.Total, &c.History.Successful, &c.History.Passed); err != nil {
 			break
+		}
+		if c.Source == directSource {
+			c.Fingerprint = tokenHash(c.Fingerprint)
+		}
+		if c.Source == directSource && string(raw) == "null" {
+			raw = nil
 		}
 		c.Result = raw
 		data = append(data, c)
@@ -349,15 +361,15 @@ func (c *controlStore) readManagementFingerprintsFrom(ctx context.Context, db co
 }
 
 func (c *controlStore) readScopedManagementFingerprintsFrom(ctx context.Context, db controlQueryDB, owner string, scope fingerprintTarget, scopes ...string) ([]fingerprintRecord, error) {
-	query := `SELECT COALESCE(f.source_id,''),f.provider,COALESCE(f.account_id,''),f.group_id,f.model,
+	query := `SELECT CASE WHEN f.custom_channel_id IS NOT NULL THEN '__direct__' ELSE COALESCE(f.source_id,'') END,f.provider,COALESCE(f.account_id,''),f.group_id,f.model,
  CASE WHEN f.state='running' AND f.deadline<now() THEN 'interrupted' ELSE f.state END,f.message,f.revision,f.result,
  CASE WHEN f.state='done' AND f.result->>'status' IN ('match','mismatch') THEN NULL ELSE f.previous_verdict->'result' END,
  COALESCE(f.previous_verdict->>'revision',''),
  COALESCE(a.base,''),COALESCE(t.encrypted_key,''),COALESCE(f.sample_state->>'channel_key',''),floor(extract(epoch FROM f.updated_at)*1000)::BIGINT,
- CASE WHEN f.sample_state->>'reference_key'=$2 AND jsonb_typeof(f.sample_state->'entries')='array' THEN jsonb_array_length(f.sample_state->'entries') ELSE 0 END
- FROM console_model_fingerprints f LEFT JOIN console_sub_accounts a ON a.id=f.account_id
+ CASE WHEN f.sample_state->>'reference_key'=$2 AND jsonb_typeof(f.sample_state->'entries')='array' THEN jsonb_array_length(f.sample_state->'entries') ELSE 0 END, COALESCE(d.probe_identity,'')
+ FROM console_model_fingerprints f LEFT JOIN console_custom_channels d ON d.id=f.custom_channel_id LEFT JOIN console_sub_accounts a ON a.id=f.account_id
  LEFT JOIN console_sub_targets t ON t.account_id=f.account_id AND t.group_id=f.group_id
- LEFT JOIN console_sources s ON s.id=f.source_id WHERE (a.owner=$1 OR s.enabled)`
+ LEFT JOIN console_sources s ON s.id=f.source_id WHERE (a.owner=$1 OR s.enabled OR d.owner=$1)`
 	args := []any{owner, currentFingerprintCatalog().referenceKey}
 	if scope.Account != "" {
 		query += ` AND f.account_id=$3 AND f.group_id=$4 AND a.owner=$1`
@@ -375,11 +387,11 @@ func (c *controlStore) readScopedManagementFingerprintsFrom(ctx context.Context,
 	channelKeys := map[string]string{} // deduplicate decryption across models of the same site target
 	for rows.Next() {
 		var f fingerprintRecord
-		var base, key, sampleKey string
+		var base, key, sampleKey, identity string
 		// Queued, running and unsuccessful checks legitimately have SQL NULL
 		// results. database/sql supports NULL for []byte, but not *json.RawMessage.
 		var result, previous []byte
-		if err = rows.Scan(&f.Source, &f.Provider, &f.Account, &f.Group, &f.Model, &f.State, &f.Message, &f.Revision, &result, &previous, &f.PreviousRevision, &base, &key, &sampleKey, &f.UpdatedAtMS, &f.RetainedSamples); err != nil {
+		if err = rows.Scan(&f.Source, &f.Provider, &f.Account, &f.Group, &f.Model, &f.State, &f.Message, &f.Revision, &result, &previous, &f.PreviousRevision, &base, &key, &sampleKey, &f.UpdatedAtMS, &f.RetainedSamples, &identity); err != nil {
 			break
 		}
 		f.Result = json.RawMessage(result)
@@ -391,6 +403,13 @@ func (c *controlStore) readScopedManagementFingerprintsFrom(ctx context.Context,
 		f.PreviousResult = json.RawMessage(previous)
 		if len(previous) == 0 {
 			f.PreviousRevision = ""
+		}
+		if f.Source == directSource {
+			revision := tokenHash(identity)
+			if f.Revision != "" && f.Revision != revision {
+				continue
+			}
+			f.fencePrevious(revision)
 		}
 		if f.Account != "" {
 			revision := tokenHash(base + "\n" + key)

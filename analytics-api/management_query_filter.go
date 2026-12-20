@@ -370,7 +370,7 @@ func filterManagementQueryRows(rows []managementQueryRow, f managementQueryFilte
 		if f.AccountID != "" && (f.AccountID == "__unassigned__" && len(row.AccountIDs) != 0 || f.AccountID != "__unassigned__" && !slices.Contains(row.AccountIDs, f.AccountID)) {
 			continue
 		}
-		if (row.Custom != nil || row.Configured != nil && row.Account.ID != "") && f.Model != "" && !slices.ContainsFunc(row.Checks, func(c managementQueryCheck) bool { return c.Model == f.Model }) {
+		if (row.Configured != nil && row.Account.ID != "") && f.Model != "" && !slices.ContainsFunc(row.Checks, func(c managementQueryCheck) bool { return c.Model == f.Model }) {
 			continue
 		}
 		available := row.Configured != nil || row.Target.Active

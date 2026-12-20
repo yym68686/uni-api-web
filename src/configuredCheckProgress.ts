@@ -122,6 +122,10 @@ export function useConfiguredCheckResultRefresh(user: string, filters: SubFilter
       predicate: query => query.state.data === page,
     }, { cancelRefetch: false });
     const updateRows = async (affected: ManagementRow[]) => {
+      if(affected.some(row=>row.custom_channel)){
+        reconcilePage();
+        return;
+      }
       const refreshed = await readRowChecks(affected, filters.model, signal);
       if (signal.aborted || current.current !== page) return;
       // Native results do not change advertised rates or stable ordering. If a

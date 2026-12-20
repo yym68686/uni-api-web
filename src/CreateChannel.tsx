@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Plus, SlidersHorizontal, Braces, Download } from "./icons";
+import { Plus, Settings, SlidersHorizontal, Braces, Download } from "./icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { parse, stringify } from "yaml";
 import { ApiError, controlRequest } from "./api";
@@ -64,15 +64,20 @@ const isObject = (value: unknown): value is Document =>
 export function CreateChannel({
   user,
   onSaved,
+  channel,
 }: {
+  channel?: CustomChannel;
   user: string;
   onSaved: () => void;
 }) {
   const cache = useQueryClient();
+  const [rules, setRules] = useState<Record<string, boolean>>({});
+  const [changes, setChanges] = useState<Record<string, boolean>>({});
+  const [revision, setRevision] = useState("");
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Document>(initialDocument);
   const [knownModels, setKnownModels] = useState<string[]>([]);
-  const [selectedModels, setSelectedModels] = useState<string[]>([]);
+  const [manualModels, setManualModels] = useState<string[]>([]);
   const [aliases, setAliases] = useState<ModelAlias[]>([]);
   const [discovering, setDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState("");
@@ -82,7 +87,7 @@ export function CreateChannel({
   const modelOptions = [
     ...new Set([
       ...knownModels,
-      ...selectedModels,
+      ...manualModels,
       ...aliases.map((a) => a.upstream),
     ]),
   ];
@@ -104,11 +109,18 @@ export function CreateChannel({
   const submitting = useRef(false);
   const edit = (field: string, value: unknown) => {
     if (field === "base_url" || field === "engine") cancelDiscovery();
+    if (field === "base_url" && !channel && knownModels.length) {
+      setKnownModels([]);
+      setAliases((old) => old.filter((a) => manualModels.includes(a.upstream)));
+    }
     setDraft((old) => ({ ...old, [field]: value }));
     setMessage("");
   };
   function basicDocument() {
-    const models = writeCreationModels(selectedModels, aliases);
+    const models = writeCreationModels(
+      [...new Set([...knownModels, ...manualModels])],
+      aliases,
+    );
     const secrets = keyText
       .split("\n")
       .map((s) => s.trim())
@@ -132,15 +144,13 @@ export function CreateChannel({
       else {
         setDraft(doc);
         const models = readCreationModels(doc.model);
-        setSelectedModels(models.originals);
+        setKnownModels(
+          knownModels.filter((name) => models.originals.includes(name)),
+        );
+        setManualModels(
+          models.originals.filter((name) => !knownModels.includes(name)),
+        );
         setAliases(models.aliases);
-        setKnownModels((old) => [
-          ...new Set([
-            ...old,
-            ...models.originals,
-            ...models.aliases.map((a) => a.upstream),
-          ]),
-        ]);
         setKeyText(
           Array.isArray(doc.api)
             ? doc.api.join("\n")
@@ -161,7 +171,7 @@ export function CreateChannel({
     setRaw("");
     setKeyText("");
     setKnownModels([]);
-    setSelectedModels([]);
+    setManualModels([]);
     setAliases([]);
     cancelDiscovery();
     setAdvanced(false);
@@ -182,6 +192,7 @@ export function CreateChannel({
         signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30000)]),
         body: JSON.stringify({
           base_url: String(draft.base_url).trim(),
+          ...(channel ? { custom_id: channel.id } : {}),
           api:
             keyText
               .split("\n")
@@ -197,16 +208,13 @@ export function CreateChannel({
       )
         throw Error("上游模型列表格式无效");
       const found = [...new Set(result.models)];
-      setKnownModels([
-        ...new Set([
-          ...found,
-          ...selectedModels,
-          ...aliases.map((a) => a.upstream),
-        ]),
-      ]);
-      // Refreshing the catalog must preserve deliberate deselections and aliases.
-      if (!modelOptions.length && !selectedModels.length && !aliases.length)
-        setSelectedModels(found);
+      setKnownModels(found);
+      setAliases((old) =>
+        old.filter(
+          (a) =>
+            found.includes(a.upstream) || manualModels.includes(a.upstream),
+        ),
+      );
       setDiscoveryNote(
         found.length
           ? `已获取 ${found.length} 个模型`
@@ -238,22 +246,25 @@ export function CreateChannel({
       if (!operation) {
         const definition = automaticChannelDocument(readDocument());
         operation = {
-          id: crypto.randomUUID(),
-          body: JSON.stringify(definition),
+          id: channel?.id || crypto.randomUUID(),
+          body: JSON.stringify(
+            channel ? { revision, definition, rules: changes } : definition,
+          ),
         };
         setPending(operation);
       }
-      const channel = await controlRequest<CustomChannel>(
+      const saved = await controlRequest<CustomChannel>(
         `${customChannelsPath}/${operation.id}`,
         {
-          method: "PUT",
+          method: channel ? "PATCH" : "PUT",
           body: operation.body,
           signal: AbortSignal.timeout(30_000),
         },
       );
-      if (channel?.id !== operation.id || !Array.isArray(channel.models))
+      if (saved?.id !== operation.id || !Array.isArray(saved.models))
         throw new Error("未收到保存回执。");
       void cache.invalidateQueries({ queryKey: customChannelsKey(user) });
+      void cache.invalidateQueries({ queryKey: ["management-query", user] });
       setPending(null);
       clearDraft();
       setOpen(false);
@@ -275,9 +286,35 @@ export function CreateChannel({
       setBusy(false);
     }
   }
+  async function loadSaved(id: string) {
+    setBusy(true);
+    setRevision("");
+    setRules({});
+    setChanges({});
+    setMessage("");
+    try {
+      const data = await controlRequest<{
+        revision: string;
+        definition: Document;
+        rules: Record<string, boolean>;
+      }>(`${customChannelsPath}/${id}`, { signal: AbortSignal.timeout(15000) });
+      const models = readCreationModels(data.definition.model);
+      setDraft(data.definition);
+      setKnownModels(models.originals);
+      setAliases(models.aliases);
+      setKeyText(String(data.definition.api || ""));
+      setRules(data.rules || {});
+      setRevision(data.revision);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "无法读取渠道");
+    } finally {
+      setBusy(false);
+    }
+  }
   function changeOpen(next: boolean) {
     if (busy || (!next && pending)) return;
     setOpen(next);
+    if (next && channel) void loadSaved(channel.id);
     if (!next) {
       clearDraft();
       setMessage("");
@@ -295,9 +332,20 @@ export function CreateChannel({
   return (
     <Dialog.Root open={open} onOpenChange={changeOpen}>
       <Dialog.Trigger asChild>
-        <button className="button small ghost">
-          <Plus size={15} />
-          添加渠道
+        <button
+          className={channel ? "button small primary" : "button small ghost"}
+        >
+          {channel ? (
+            <>
+              <Settings size={15} />
+              编辑渠道
+            </>
+          ) : (
+            <>
+              <Plus size={15} />
+              添加渠道
+            </>
+          )}
         </button>
       </Dialog.Trigger>
       <Dialog.Portal>
@@ -307,10 +355,16 @@ export function CreateChannel({
           aria-describedby={undefined}
         >
           <CompactDialogHeader busy={busy || !!pending}>
-            添加渠道
+            {channel ? "编辑渠道" : "添加渠道"}
           </CompactDialogHeader>
           <div className="compact-dialog-scroll create-channel-body">
-            <fieldset disabled={busy || !!pending}>
+            <fieldset disabled={busy || !!pending || (!!channel && !revision)}>
+              {channel && (
+                <p className="muted">
+                  仅修改渠道资料，已接入的路由保持原配置。保留 ••••••••
+                  可沿用原值。
+                </p>
+              )}
               <div className="create-channel-mode" aria-label="渠道填写方式">
                 <button
                   aria-pressed={!advanced}
@@ -416,16 +470,48 @@ export function CreateChannel({
                       ))}
                     </div>
                   )}
+                  {channel && (
+                    <details className="direct-request-rules">
+                      <summary>请求规则 · 服务档位与远程压缩</summary>
+                      {Object.entries({
+                        fast: "Fast",
+                        ultrafast: "Ultrafast",
+                        tool: "Tool use",
+                        persistent: "持续模式",
+                        compaction: "远程压缩",
+                      }).map(([key, name]) => {
+                        if (rules[key] === undefined) return null;
+                        const enabled = changes[key] ?? rules[key];
+                        return (
+                          <div key={key} className="settings-tier-row">
+                            <span>允许 {name} 请求</span>
+                            <button
+                              type="button"
+                              className="channel-detection-switch"
+                              role="switch"
+                              aria-label={`允许 ${name} 请求`}
+                              aria-checked={enabled}
+                              onClick={() =>
+                                setChanges((old) => ({
+                                  ...old,
+                                  [key]: !enabled,
+                                }))
+                              }
+                            >
+                              <span />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </details>
+                  )}
                   <CreateChannelModels
                     models={modelOptions}
-                    selected={selectedModels}
                     aliases={aliases}
                     disabled={busy || discovering || !!pending}
-                    onSelect={setSelectedModels}
                     onAliases={setAliases}
                     onAdd={(model) => {
-                      setKnownModels((v) => [...new Set([...v, model])]);
-                      setSelectedModels((v) => [...new Set([...v, model])]);
+                      setManualModels((v) => [...new Set([...v, model])]);
                     }}
                     discovery={
                       <button
@@ -470,7 +556,7 @@ export function CreateChannel({
             </Dialog.Close>
             <button
               className="button small primary"
-              disabled={busy || discovering}
+              disabled={busy || discovering || (!!channel && !revision)}
               onClick={() => void save()}
             >
               {busy ? "处理中…" : pending ? "核对保存结果" : "保存渠道"}
@@ -487,7 +573,9 @@ export function CreateChannel({
                   void cache.invalidateQueries({
                     queryKey: customChannelsKey(user),
                   });
-                  void cache.invalidateQueries({ queryKey: ["management-query", user] });
+                  void cache.invalidateQueries({
+                    queryKey: ["management-query", user],
+                  });
                 }}
               >
                 关闭并刷新列表

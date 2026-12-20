@@ -43,8 +43,8 @@ import { fingerprintProbabilitySteps, loadSubFilters, saveSubFilters, subFilterD
 import { useImportBindings, boundGroups } from "./sub2apiImports";
 import { readCompleteSubTarget } from "./subTargetDetails";
 import { CreateChannel } from "./CreateChannel";
-import { CustomChannelDialog, CustomChannelSaved } from "./CustomChannelDialog";
-import type { CustomChannel } from "./customChannels";
+import { CustomChannelSaved } from "./CustomChannelDialog";
+import { directSource, customChannelProvider, type CustomChannel } from "./customChannels";
 import { ChannelConfigurationDialog, ChannelSettings } from "./ChannelSettings";
 import { ChannelOptimization } from "./ChannelOptimization";
 import { ChannelProtocolSummary } from "./ChannelProtocolSummary";
@@ -697,7 +697,9 @@ function ManagementChannelDrawer({
   owner,
   close,
   onOpenChannel,
+  onSaved,
 }: {
+  onSaved:()=>void;
   row: ManagementRow;
   prices?: ModelPrice[];
   imports: InstalledChannel[];
@@ -759,7 +761,7 @@ function ManagementChannelDrawer({
           <Dialog.Description className="detail-description">
             <span>{account.name}</span>
             <span>·</span>
-            <span>{target.channel || target.platform}</span>
+            <span>{row.custom_channel?.name || target.channel || target.platform}</span>
             {target.group_id > 0 && <span>· 分组 #{target.group_id}</span>}
           </Dialog.Description>
           <FingerprintPanel onlySupported targets={fingerprintTargets(row, selected ? [selected.model] : supportedModels)} revisions={configured ? Object.fromEntries(channelMembers(configured).map(m => [JSON.stringify([m.source_id,m.provider]),m.probe_fingerprint || ""])) : undefined}/>
@@ -771,7 +773,8 @@ function ManagementChannelDrawer({
               </>}
             </span>
             <div className="sub-management-channel-actions">
-              {!account.id && configuredMembers.map(member => (
+              {row.custom_channel && <CreateChannel user={owner} channel={row.custom_channel} onSaved={onSaved}/>}
+              {!account.id && configuredMembers.filter(member=>member.source_id!==directSource).map(member => (
                 <ChannelSettings
                   key={JSON.stringify([member.source_id, member.provider])}
                   triggerLabel={configuredMembers.length > 1 ? `编辑 ${member.source_name || member.source_id}` : "编辑渠道"}
@@ -786,7 +789,7 @@ function ManagementChannelDrawer({
                   }}
                 />
               ))}
-              {(!!account.id || !configuredMembers.length) && <button className="button small primary" onClick={onOpenChannel}>
+              {!row.custom_channel && (!!account.id || !configuredMembers.length) && <button className="button small primary" onClick={onOpenChannel}>
                 {configured ? "查看接入配置" : "添加到渠道"}
               </button>}
             </div>
@@ -905,7 +908,7 @@ function ManagementChannelDrawer({
 import { ResponsiveActions, WorkbenchDisclosure, WorkbenchNotice, WorkbenchTabs } from "./Workbench";
 
 type SiteImportDialog = { account: SubAccount; target: SubTarget; configured?: ManagedChannel; draft?: SiteChannelAddDraft };
-type ConfiguredImportDialog = { item: ManagedChannel; draft?: ConfiguredChannelAddDraft };
+type ConfiguredImportDialog = { item: ManagedChannel; custom?: CustomChannel; draft?: ConfiguredChannelAddDraft };
 type ChannelAddReceipt = {
   id: string;
   label: string;
@@ -925,8 +928,8 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
   onRouting?: () => void;
 }) {
   const [section, setSection] = useState("channels");
+  const [attachError,setAttachError]=useState("");
   const [customSaved, setCustomSaved] = useState<number>();
-  const [manualAction, setManualAction] = useState<{channel: CustomChannel; mode: "check" | "route"}>();
   const notifyCustomSaved = () => setCustomSaved(Date.now());
   const client = useQueryClient();
   const detection = useChannelDetection(user);
@@ -1079,7 +1082,23 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
   const optimizationRoutes = displayedPage?.context.routes || {};
   const routeSources=Object.keys(optimizationRoutes);
   const routeQueries=routeSources.map(source=>({data:optimizationRoutes[source]}));
-  function configuredCount(item:ManagedChannel){return managedRouteCount(item,routeSources,routeQueries);}
+  function configuredCount(item:ManagedChannel,manual?:CustomChannel){
+    if(!manual)return managedRouteCount(item,routeSources,routeQueries);
+    const provider=customChannelProvider(manual.id);
+    const keys=new Set(routeSources.flatMap(source=>optimizationRoutes[source].data.filter(route=>route.provider===provider||route.origin_provider===provider).map(route=>JSON.stringify([source,route.api_key_id]))));
+    return {count:keys.size,partial:!!manual.routes_unknown || routeQueries.some(q=>!!q.data.unavailable_keys?.length || q.data.snapshot_consistent===false)};
+  }
+  function attachManual(item:ManagedChannel,custom:CustomChannel){
+    const direct=channelMembers(item).find(member=>member.source_id===directSource);
+    const available=sources.data?.data || [];
+    if(!direct||!available.length||sources.isError){
+      setAttachError("暂时无法读取可接入的 uni-api 来源，请检查来源设置后重试。");
+      void sources.refetch();
+      return;
+    }
+    const members=available.map(source=>({...direct,source_id:source.id,source_name:source.name}));
+    setConfiguredDialog({item:{...members[0],members,source_name:members.map(m=>m.source_name).join(" / ")},custom});
+  }
   // Keep the vocabulary selectable during a new query; no previous result
   // rows, counts or eligibility are rendered as the new filter's answer.
   const filterModels=[...new Set([...(metadata?.models || SUB_MODELS),...(model?[model]:[])])];
@@ -1335,13 +1354,15 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
         const members = channelMembers(configured);
         // Probe every selected model once. Prefer an existing mapping; use the
         // first source for models not yet configured on any member.
-        const models = kind === "check" ? requestedModels() : kind === "quality" ? ["gpt-6-astra"] : [];
-        if (!models.length) return (kind === "tool-use" ? members : [members[0]]).map(m=>({source_id:m.source_id,provider:m.provider,models:[]}));
+        const direct=members.find(m=>m.source_id===directSource);
+        const models = kind === "check" ? requestedModels() : kind === "quality" ? ["gpt-6-astra"] : direct && tableModel ? [tableModel] : [];
+        if (!models.length) return (direct ? [direct] : kind === "tool-use" ? members : [members[0]]).map(m=>({source_id:m.source_id,provider:m.provider,models:[]}));
         const grouped = new Map<string, NativeCheckTarget>();
         for (const model of models) {
-          const member = members.find(m => m.models.includes(model)) || members[0];
+          const member = members.find(m => m.models.includes(model)) || direct || members[0];
           const key = `${member.source_id}:${member.provider}`;
           const target = grouped.get(key) || {source_id:member.source_id,provider:member.provider,models:[]};
+          if(member.source_id===directSource)target.expected_scope=member.probe_fingerprint;
           target.models.push(model);grouped.set(key,target);
           const tier = kind === "check" ? tierTarget(member, model) : undefined;
           if (tier) {
@@ -1586,6 +1607,15 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
         </Dialog.Content></Dialog.Portal>
       </Dialog.Root>}
       <WorkbenchTabs label="管理视图" value={section} onChange={setSection} tabs={[["channels","渠道"],["sites","站点账号"]]} />
+      {!!attachError && <Dialog.Root open onOpenChange={open=>{if(!open)setAttachError("");}}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay"/>
+          <Dialog.Content className="guide-dialog compact-dialog">
+            <CompactDialogHeader>无法添加到渠道</CompactDialogHeader>
+            <Dialog.Description className="dialog-inline-note" role="alert">{attachError}</Dialog.Description>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>}
       {customSaved !== undefined && <CustomChannelSaved key={customSaved} dismiss={() => setCustomSaved(undefined)} />}
       <section className="data-panel sub-accounts management-sites" id="management-sites" aria-label="站点账号设置" hidden={section !== "sites"}>
         <div className="data-heading">
@@ -2204,7 +2234,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
             >
               <RefreshCw size={15} className={query.isFetching || pageQuery.updating ? "spin" : ""} />
             </button>
-            <ChannelOptimization
+            <ChannelOptimization rulesOnly
               disabled={!usablePage || !total || readingSelection}
               snapshot={async(includeFirstImports)=>managementOptimizationSnapshot(await withSelectionRequest(signal=>readManagementOptimizationPreview(user,filters,signal,includeFirstImports)),filters)}
             />
@@ -2271,8 +2301,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                       const verifyingModelCheck = !!account.id && justSubmittedSiteRows.current.get(JSON.stringify([user, account.id, t.group_id]))?.kinds.has("check") || configuredResults.awaiting(configured);
                       const openDrawer = () => {
                         if (!usablePage) return;
-                        if (manual && !configured) setManualAction({channel: manual, mode: "route"});
-                        else setManagementDetail(managementRow);
+                        setManagementDetail(managementRow);
                       };
                       return (
                       <tr
@@ -2296,7 +2325,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                           <strong title={t.name}>{t.name}</strong>
                           <small className="check-source" title={[account.name, t.channel].filter(Boolean).join(" · ")}>
                             {account.name}
-                            {!manual && t.channel && !(configured && t.channel.startsWith("sub2api-copy-") && t.name !== t.channel) ? ` · ${t.channel}` : ""}
+                            {manual ? ` · ${manual.name}` : t.channel && !(configured && t.channel.startsWith("sub2api-copy-") && t.name !== t.channel) ? ` · ${t.channel}` : ""}
                           </small>
                         </td>
                         {managementColumns.map(id => {
@@ -2318,7 +2347,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                               case "model": return <span className="mono management-table-label" title={tableModel}>{tableModel || ((t.list_overview?.total ?? checks.length) ? `${t.list_overview?.total ?? checks.length} 个模型` : "—")}</span>;
                               case "platform": return <>
                                 <span title={t.platform}>{t.platform}</span>
-                                <small className="check-source">{manual ? "手动添加" : t.key_id ? `key #${t.key_id}` : configured ? "配置密钥" : "尚未创建"}</small>
+                                <small className="check-source">{t.key_id ? `key #${t.key_id}` : configured ? "配置密钥" : "尚未创建"}</small>
                               </>;
                               case "protocol": return <ChannelProtocolSummary row={managementRow} imports={imports.data} routes={optimizationRoutes}/>;
                               case "rate": return <BillingRate target={t} model={tableModel} configured={configured} compact />;
@@ -2372,7 +2401,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                                 const at = selected ? selected.result?.checked_at || 0 : t.list_overview?.checked_at ?? Math.max(0, ...checks.map(c => c.result?.checked_at || 0));
                                 return <span className="mono" title={selected && pending(selected.state) && selected.result ? "上次检测结果" : undefined}>{at ? dateTime(at) : "—"}</span>;
                               }
-                              case "batch": return manual && !configured ? <span aria-label="仅支持单独检测">—</span> : <button type="button" role="switch" aria-label={`${account.name} ${t.name} 的批量检测开关`}
+                              case "batch": return <button type="button" role="switch" aria-label={`${account.name} ${t.name} 的批量检测开关`}
                             aria-checked={detectionEnabled(managementRow,detection.disabled)} className="channel-detection-switch"
                             disabled={tablePending || detection.isPending || detection.isError || detection.isSaving(managementRow)}
                             title="关闭后跳过批量检测，仍可点击此渠道的检测按钮。已提交的任务继续执行。"
@@ -2384,19 +2413,6 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                         })}
                         <td className="management-actions-cell">
                           <div className="sub-row-actions">
-                          {manual ? <>
-                            <button className="button small" disabled={tablePending} aria-label={`检测 ${t.name}`}
-                              onClick={() => setManualAction({channel: manual, mode: "check"})}>
-                              <ScanLine size={13} /><span className="management-row-action-label">检测模型</span>
-                            </button>
-                            <button className="button small" disabled={tablePending} aria-label={`${t.name} 的路由接入`}
-                              onClick={() => setManualAction({channel: manual, mode: "route"})}>
-                              {manual.route_groups ? <ArrowRight /> : <Plus />}
-                              <span className="management-row-action-label">{manual.route_groups
-                                ? `已接入 · ${manual.route_groups} 个分组`
-                                : manual.routes_unknown ? "接入待核对" : "未接入 · 加入路由"}</span>
-                            </button>
-                          </> : <>
                           <button
                             className="button small"
                             aria-label={`检测 ${account.name} ${t.name}`}
@@ -2418,7 +2434,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                             onMouseEnter={() => { if (!configured) void loadSub2apiImport(); }}
                             onFocus={() => { if (!configured) void loadSub2apiImport(); }}
                             onClick={() =>
-                              configured ? setConfiguredDialog({item:configured}) : setImporting({
+                              configured ? manual ? attachManual(configured,manual) : setConfiguredDialog({item:configured}) : setImporting({
                                 account,
                                 target: t,
                                 configured,
@@ -2428,7 +2444,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                             {(() => {
                               let label: string;
                               if (configured) {
-                                const counts=configuredCount(configured);
+                                const counts=configuredCount(configured,manual);
                                 label = !counts || (!counts.count && counts.partial) ? "查看接入状态" :
                                   counts.count ? `已添加 · ${counts.partial ? "至少 " : ""}${counts.count} 个 key` : "添加到渠道";
                               } else if (imports.data?.data.some(i => i.kind === "configured" && boundGroups(i).some(g => g.account_id === account.id && g.group_id === t.group_id))) {
@@ -2442,7 +2458,6 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                               return <>{label === "添加到渠道" ? <Plus /> : <ArrowRight />}<span className="management-row-action-label">{label}</span></>;
                             })()}
                           </button>
-                          </>}
                           </div>
                         </td>
                       </tr>
@@ -2505,17 +2520,15 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
         const member = channelMembers(configuredDialog.item)[0];
         const submit = (request: Parameters<SubmitChannelAdd<ConfiguredChannelAddDraft>>[0]) =>
           submitChannelAdd(request, () => setConfiguredDialog(null), draft => ({configured: {...configuredDialog,draft}}));
-        return !configuredDialog.draft && channelMembers(configuredDialog.item).length === 1 && !member.account_ids?.length ? (
+        return !configuredDialog.custom && !configuredDialog.draft && channelMembers(configuredDialog.item).length === 1 && !member.account_ids?.length ? (
           <ChannelConfigurationDialog open row={{provider:member.provider, provider_name:member.name, source_id:member.source_id, source_name:member.source_name, model:member.models[0] || ""}}
             member={member} prices={prices.data?.data} initialModelTab submitAdd={submit}
             onOpenChange={open => { if (!open) setConfiguredDialog(null); }} />
-        ) : <ConfiguredChannelDialog item={configuredDialog.item} prices={prices.data?.data}
+        ) : <ConfiguredChannelDialog custom={configuredDialog.custom} item={configuredDialog.item} prices={prices.data?.data}
           initialAdd={configuredDialog.draft} submitAdd={submit} close={() => setConfiguredDialog(null)} />;
       })()}
-      {manualAction && <CustomChannelDialog user={user} channel={manualAction.channel} mode={manualAction.mode}
-        model={tableModel} sources={sources.data?.data || []} sourcesUnavailable={sources.isPending || sources.isError} close={() => setManualAction(undefined)} />}
       {managementDetail && (
-        <ManagementChannelDrawer
+        <ManagementChannelDrawer onSaved={notifyCustomSaved}
           row={rows.find(row => row.id === managementDetail.id) || managementDetail}
           owner={user}
           imports={displayedPage?.context.imports || []}

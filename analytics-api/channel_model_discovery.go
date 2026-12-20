@@ -13,9 +13,10 @@ import (
 )
 
 type draftModelDiscovery struct {
-	Base   string `json:"base_url"`
-	API    string `json:"api"`
-	Engine string `json:"engine"`
+	CustomID string `json:"custom_id,omitempty"`
+	Base     string `json:"base_url"`
+	API      string `json:"api"`
+	Engine   string `json:"engine"`
 }
 
 // A new channel has no gateway provider yet. Read its catalog without creating
@@ -34,6 +35,23 @@ func (s *Service) channelDraftModels(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "来源不存在", http.StatusNotFound)
 			return
 		}
+	}
+	if in.CustomID != "" && in.API == maskedChannelField {
+		owner, _ := s.controlUser(r)
+		doc, ok := s.readCustomChannel(w, r, owner, in.CustomID)
+		if !ok {
+			return
+		}
+		if doc["base_url"] != in.Base {
+			http.Error(w, "更换上游地址后请重新填写密钥", 400)
+			return
+		}
+		keys := providerKeys(doc["api"])
+		if len(keys) == 0 {
+			http.Error(w, "请填写密钥", 400)
+			return
+		}
+		in.API = keys[0]
 	}
 	models, endpoint, err := discoverDraftModels(r.Context(), subHTTP, in)
 	if err != nil {

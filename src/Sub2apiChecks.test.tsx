@@ -204,7 +204,8 @@ it("filters joined routes independently of the selected model and opens optimiza
   await user.selectOptions(screen.getByLabelText("是否已加入渠道筛选"),"joined");
   await waitFor(()=>expect(screen.getAllByText("same-group",{selector:"strong"})).toHaveLength(1));
   await user.click(screen.getByRole("button",{name:"优化渠道模型"}));
-  expect(await screen.findByRole("checkbox",{name:"新增 gpt-6-astra · Fugue Key 1 one-0.01"})).toBeVisible();
+  expect(await screen.findByRole("checkbox",{name:"关闭不支持的 Tool use 请求"})).toBeVisible();
+  expect(screen.queryByRole("checkbox",{name:/新增|首次接入|切换已接入模型/})).toBeNull();
   expect(calls.every(method=>method==="GET")).toBe(true);
   await user.click(screen.getByRole("button",{name:"取消"}));
   await user.selectOptions(screen.getByLabelText("是否已加入渠道筛选"),"unjoined");

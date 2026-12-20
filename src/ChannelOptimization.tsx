@@ -25,7 +25,9 @@ import "./channelOptimization.css";
 export function ChannelOptimization({
   snapshot,
   disabled,
+  rulesOnly=false,
 }: {
+  rulesOnly?:boolean;
   snapshot: (
     includeFirstImports?: boolean,
   ) => OptimizationSnapshot | Promise<OptimizationSnapshot>;
@@ -33,8 +35,9 @@ export function ChannelOptimization({
 }) {
   const client = useQueryClient();
   const [input, setInput] = useState<OptimizationSnapshot | null>(null);
+  const choices=rulesOnly?optimizationEvents.filter(e=>["tool","compaction","persistent","fast-remove","ultrafast-remove"].includes(e.id)):optimizationEvents;
   const [events, setEvents] = useState<OptimizationEvent[]>(
-    optimizationEvents.filter((e) => e.id !== "first-import").map((e) => e.id),
+    choices.filter((e) => e.id !== "first-import").map((e) => e.id),
   );
   const [selected, setSelected] = useState(new Set<string>());
   const [busy, setBusy] = useState(false),
@@ -217,6 +220,7 @@ export function ChannelOptimization({
       setBusy(false);
       void Promise.all(
         [
+          "custom-channels",
           "channel-management",
           "channel-routes",
           "sub2api-imports",
@@ -303,9 +307,9 @@ export function ChannelOptimization({
             }}
           >
             <header>
-              <Dialog.Title>优化渠道模型</Dialog.Title>
+              <Dialog.Title>{rulesOnly?"优化请求规则":"优化渠道模型"}</Dialog.Title>
               <Dialog.Description>
-                分析当前筛选的全部 {input.rows.length} 个渠道
+                {rulesOnly && "仅关闭选中的请求能力，保留现有模型和路由。"}分析当前筛选的全部 {input.rows.length} 个渠道
                 {input.filters.model && ` · ${input.filters.model}`}
               </Dialog.Description>
               <Dialog.Close
@@ -322,7 +326,7 @@ export function ChannelOptimization({
                 disabled={busy || finished || importReading}
               >
                 <legend>优化事件</legend>
-                {optimizationEvents.map((event) => (
+                {choices.map((event) => (
                   <label key={event.id}>
                     <input
                       type="checkbox"
@@ -438,6 +442,7 @@ export function ChannelOptimization({
               )}
               <details className="optimization-help">
                 <summary>优化规则</summary>
+                {rulesOnly ? <p>预览使用点击时读取的最新检测结果。关闭某项能力后，该类请求会跳过此渠道。普通请求、模型别名和路由顺序保持不变。渠道资料的规则仅用于后续接入，现有接入按来源单独优化。</p> : <>
                 <p>
                   新增模型使用已验证可用的检测结果。确认不支持 Tool use、远程压缩或持续模式时，可以关闭整个渠道对应的请求规则。模型和别名保留在原有路由中。
                 </p>
@@ -452,7 +457,7 @@ export function ChannelOptimization({
                 <p>
                   档位变更作用于整个接入。新增只依据业务凭据的有效验证；取消要求相关模型都明确不支持或未命中。
                 </p>
-                <p>现有路由的相对顺序和自定义设置不变。</p>
+                <p>现有路由的相对顺序和自定义设置不变。</p></>}
               </details>
               {plan.notes.map((note) => (
                 <p className="coverage-note" role="status" key={note}>
@@ -482,8 +487,8 @@ export function ChannelOptimization({
                   全选可应用项
                 </label>
                 <span>
-                  {groups.length} 个接入 ·{" "}
-                  {eligible.filter((c) => c.action === "add").length} 项新增 ·{" "}
+                  {groups.length} 个{rulesOnly?"渠道":"接入"} ·{" "}
+                  {!rulesOnly && <>{eligible.filter((c) => c.action === "add").length} 项新增 ·{" "}</>}
                   {eligible.filter((c) => c.capability).length} 项关闭请求规则
                   {!!eligible.some((c) => c.action === "first-import") &&
                     ` · ${new Set(eligible.filter((c) => c.action === "first-import").map((c) => c.binding.id)).size} 个首次接入`}
@@ -509,7 +514,7 @@ export function ChannelOptimization({
               )}
               {!plan.changes.length && (
                 <p className="optimization-empty">
-                  {firstImport
+                  {rulesOnly ? "当前没有需要关闭的请求规则。" : firstImport
                     ? "当前没有符合条件的优化或首次接入建议。"
                     : "没有可优化的已接入模型。"}
                 </p>
@@ -517,7 +522,7 @@ export function ChannelOptimization({
               {groups.map((changes) => {
                 const b = changes[0].binding,
                   state = progress[b.source];
-                const keyLabel = keyName(b.source, b.key, b.keyPosition);
+                const keyLabel = b.customId ? "仅后续接入" : keyName(b.source, b.key, b.keyPosition);
                 const first = b.firstImport;
                 const skipped = first && state?.skipped?.some(item =>
                   item.account_id === first.account && item.group_id === first.group);
@@ -554,7 +559,7 @@ export function ChannelOptimization({
                         {b.sourceName} · {keyLabel}
                       </span>
                     </header>
-                    {!b.firstImport && (
+                    {!b.firstImport && !b.customId && (
                       <div className="optimization-protocol">
                         <strong>
                           当前协议：{channelProtocolLabel(b.protocol)}

@@ -16,6 +16,11 @@ func managementContextForPage(view managementDatabaseView, page managementQueryP
 	providers, groups := map[string]bool{}, map[string]bool{}
 	index := managementSharedFingerprints(view.Input)
 	for _, row := range page.Rows {
+		if row.Custom != nil {
+			for source := range view.Input.Routes {
+				providers[qualityChannelID(source, customProvider(row.Custom.ID))] = true
+			}
+		}
 		if row.Account.ID != "" {
 			groups[qualityGroupID(row.Account.ID, row.Target.GroupID)] = true
 		}

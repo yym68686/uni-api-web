@@ -813,7 +813,7 @@ it("opens optimization from a fresh full snapshot after results changed, while b
   await user.click(within(failure).getByRole("button", { name: "知道了" }));
   const before=calls.filter(u=>u.searchParams.has("selection")).length;
   await user.click(screen.getByRole("button",{name:"优化渠道模型"}));
-  const dialog=await screen.findByRole("dialog",{name:"优化渠道模型"});
+  const dialog=await screen.findByRole("dialog",{name:"优化请求规则"});
   expect(within(dialog).getByText(/分析当前筛选的全部 60 个渠道/)).toBeVisible();
   const rules = within(dialog).getByText("优化规则").closest("details")!;
   expect(rules).not.toHaveAttribute("open");
@@ -1646,3 +1646,59 @@ it.each(["success","conflict","unknown","capacity"])("closes the page-two import
  expect(screen.getByText("Channel 26",{selector:"strong"}).closest("tr")).toBe(row);
  expect(document.querySelector(".sub-pagination")).toHaveTextContent("2 / 2");
 }, 45000);
+
+it("opens the shared drawer and tests all seven selected models on a saved six-model channel without attaching it", async () => {
+  const owner="manual-aerorelay";
+  const selected=SUB_MODELS.slice(0,7);
+  const models=selected.slice(0,6);
+  saveSubModels(owner,selected,SUB_MODELS);
+  const name="aerorelay";
+  const configured:ManagedChannel={
+    source_id:"__direct__",source_name:"上游直连",provider:"console-channel-local",name,kind:"configured",
+    models,engine:"codex",account_ids:[],account_id:"",group_id:0,api_key_id:"",key_position:0,key_prefix:"",
+    positions:{},revision:"",manageable:false,probe_fingerprint:"test-scope",
+  };
+  const checks=models.map(model=>({model,state:"idle",message:"",result:null}));
+  const row={...rows[0],id:"custom:local",account:{...account,id:"",name:"未归属渠道"},accountIds:[],
+    configured:{...configured,members:[configured]},custom_channel:{id:"local",name,models,checks:{},revision:"catalog-1"},
+    target:{...target(0),key_id:0,name,channel:configured.provider,models:checks},checks};
+  const writes:{path:string;body:unknown}[]=[];
+  vi.stubGlobal("fetch",vi.fn(async(input:string,init?:RequestInit)=>{
+    const path=new URL(input).pathname;
+    if(init?.method==="POST"||init?.method==="PATCH"){
+      writes.push({path,body:JSON.parse(String(init.body))});
+      return Response.json({queued:7},{status:202});
+    }
+    if(path.endsWith("/channel-management/query")){
+      const p=page();
+      return Response.json({...p,rows:[row,...p.rows.slice(1)],context:{...p.context,fingerprints:{...p.context.fingerprints,"custom:local":[]}}});
+    }
+    if(path.endsWith("/sources"))return Response.json({data:[{id:"fugue",name:"Fugue"}]});
+    if(path.endsWith("/detection-settings"))return Response.json({disabled:[]});
+    if(path.endsWith("/accounts/progress"))return idleProgress();
+    if(path.endsWith("/custom/local"))return Response.json({definition:{provider:name,api:"••••••••",model:models},revision:"catalog-1",rules:{tool:true}});
+    return Response.json({data:[],keys:[],channels:[],revision:"one"});
+  }));
+  mount(owner);
+  const user=userEvent.setup();
+  const getRow=()=>within(screen.getByRole("row",{name:"查看 未归属渠道 aerorelay 渠道详情"}));
+  await user.click(await screen.findByText(name,{selector:"strong"}));
+  const drawer=within(await screen.findByRole("dialog",{name}));
+  expect(drawer.getByText("渠道概览")).toBeVisible();
+  expect(drawer.queryByText("加入分组")).toBeNull();
+  await user.click(drawer.getByRole("button",{name:"编辑渠道"}));
+  expect(await screen.findByDisplayValue(name)).toBeVisible();
+  expect(screen.queryByLabelText("uni-api 来源")).toBeNull();
+  await user.click(screen.getByRole("button",{name:"取消"}));
+  await user.click(screen.getByRole("button",{name:"关闭渠道详情"}));
+  expect(writes).toEqual([]);
+  expect(getRow().getByRole("switch")).toBeEnabled();
+  await user.click(getRow().getByText("检测已选 7 个模型"));
+  await waitFor(()=>expect(writes).toHaveLength(1));
+  expect(writes[0]).toMatchObject({path:"/analytics/v1/channel-management/checks",body:{
+    kind:"check",manual:true,full_model_check:true,targets:[{source_id:"__direct__",provider:configured.provider,models:selected}]
+  }});
+  await user.click(getRow().getByText("添加到渠道"));
+  expect(await screen.findByRole("dialog",{name:"添加到渠道"})).toBeVisible();
+  expect(writes).toHaveLength(1);
+},30000);

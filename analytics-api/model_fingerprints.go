@@ -138,8 +138,8 @@ func enqueueFingerprintForOwner(ctx context.Context, db fingerprintDB, t fingerp
 	if !t.valid() {
 		return errors.New("检测目标无效或模型未接入指纹参考库")
 	}
-	_, err := db.ExecContext(ctx, `INSERT INTO console_model_fingerprints(scope,model,source_id,provider,account_id,group_id)
- SELECT $1,$2,NULLIF($3,''),$4,NULLIF($5,''),$6
+	_, err := db.ExecContext(ctx, `INSERT INTO console_model_fingerprints(scope,model,source_id,provider,account_id,group_id,custom_channel_id)
+ SELECT $1,$2,NULLIF(NULLIF($3,''),'__direct__'),$4,NULLIF($5,''),$6,CASE WHEN $3='__direct__' THEN substr($4,17) END
  WHERE $7::text IS NULL OR COALESCE((SELECT models ? $2 FROM console_fingerprint_preferences WHERE owner=$7),$8::boolean)
  ON CONFLICT(scope,model) DO UPDATE SET
  state='queued',message='',
@@ -224,6 +224,8 @@ func (s *Service) queueModelFingerprints(w http.ResponseWriter, r *http.Request)
 		if t.Account != "" {
 			err = tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM console_sub_targets t JOIN console_sub_accounts a ON a.id=t.account_id
  WHERE a.owner=$1 AND a.id=$2 AND t.group_id=$3 AND t.active AND (t.encrypted_key<>'' OR a.provider_kind='newapi'))`, owner, t.Account, t.Group).Scan(&allowed)
+		} else if t.Source == directSource {
+			err = tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM console_custom_channels WHERE owner=$1 AND 'console-channel-'||id=$2)`, owner, t.Provider).Scan(&allowed)
 		} else {
 			err = tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM console_sources WHERE id=$1 AND enabled)`, t.Source).Scan(&allowed)
 		}
@@ -330,6 +332,23 @@ func (s *Service) prepareFingerprint(ctx context.Context, t fingerprintTarget) (
 			return plan, err
 		}
 		client = *bounded
+	} else if t.Source == directSource {
+		var encrypted, identity string
+		err := s.control.db.QueryRowContext(ctx, `SELECT encrypted_definition,probe_identity FROM console_custom_channels WHERE 'console-channel-'||id=$1`, t.Provider).Scan(&encrypted, &identity)
+		if err != nil {
+			return plan, errors.New("渠道已不可用")
+		}
+		doc, err := s.control.directDefinition(encrypted)
+		if err != nil {
+			return plan, err
+		}
+		protocol, base, key, upstream := directEndpoint(doc, t.Model)
+		if !validFingerprintContract(protocol, catalog.models[t.Model].Effort) || fingerprintWireFormat(protocol) == "" || !canProbeDirect(doc) {
+			return plan, errors.New("上游直连协议不支持参考采样")
+		}
+		revision = tokenHash(identity)
+		plan.sampleKey, plan.site = revision, fingerprintSite(base)
+		config["format"], config["base_url"], config["key"], config["upstream_model"] = fingerprintWireFormat(protocol), base, key, upstream
 	} else {
 		src, err := s.control.source(ctx, t.Source)
 		if err != nil {
@@ -504,7 +523,21 @@ func runFingerprintViaTransportProgress(ctx context.Context, client *http.Client
 		defer cancel()
 		stop := context.AfterFunc(r.Context(), cancel)
 		defer stop()
-		destination := strings.TrimRight(base, "/") + path
+		upstreamPath := path
+		if upstream, ok := config["upstream_model"].(string); ok && upstream != model {
+			if config["format"] == "gemini" {
+				upstreamPath = "/v1beta/models/" + url.PathEscape(upstream) + ":streamGenerateContent"
+			} else {
+				var payload map[string]json.RawMessage
+				if json.Unmarshal(raw, &payload) != nil {
+					http.Error(w, "invalid body", 400)
+					return
+				}
+				payload["model"], _ = json.Marshal(upstream)
+				raw, _ = json.Marshal(payload)
+			}
+		}
+		destination := strings.TrimRight(base, "/") + upstreamPath
 		if query != "" {
 			destination += "?" + query
 		}

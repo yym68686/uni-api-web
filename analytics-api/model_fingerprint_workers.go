@@ -122,7 +122,7 @@ func (s *Service) claimFingerprint(ctx context.Context) (fingerprintTarget, stri
 	}
 	site := ""
 	if len(busy) < fingerprintConcurrency {
-		rows, err = tx.QueryContext(ctx, `SELECT COALESCE(f.source_id,''),f.provider,COALESCE(f.account_id,''),f.group_id,f.model,f.site_key,COALESCE(a.base,c.base,'')
+		rows, err = tx.QueryContext(ctx, `SELECT CASE WHEN f.custom_channel_id IS NOT NULL THEN '__direct__' ELSE COALESCE(f.source_id,'') END,f.provider,COALESCE(f.account_id,''),f.group_id,f.model,f.site_key,COALESCE(a.base,c.base,'')
  FROM console_model_fingerprints f LEFT JOIN console_sub_accounts a ON a.id=f.account_id
  LEFT JOIN console_configured_channels c ON c.source_id=f.source_id AND c.provider=f.provider AND c.active
  WHERE f.state='queued' ORDER BY f.updated_at,f.scope,f.model FOR UPDATE OF f SKIP LOCKED`)

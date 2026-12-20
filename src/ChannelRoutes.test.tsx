@@ -873,3 +873,24 @@ it("hands a native addition and its draft to the background submitter", async ()
   expect(JSON.parse(request.body)).toMatchObject({ provider: "native", api_key_id: "k1", revision: "r1", models: ["gpt-5.5"] });
   expect(fetch).toHaveBeenCalledTimes(reads);
 });
+
+it("binds only explicitly chosen models, including passing unadvertised names, to the destination Key",async()=>{
+  const provider="console-channel-local";
+  const item={source_id:"fugue",source_name:"Fugue",provider,name:"aerorelay",models:["a","b"],model_mappings:{a:"mapped"},account_ids:[],probe_fingerprint:"scope"} as unknown as ManagedChannel;
+  const checks=passedModels("__direct__",provider,["a","b","newmodel"]).map(c=>({...c,fingerprint:"scope"}));
+  vi.stubGlobal("fetch",vi.fn(async (input:string)=>{
+    if(input.includes("channel-options"))return Response.json({revision:"v2",keys:[{key_id:"key1",position:1,prefix:"masked"}],channels:[]});
+    return Response.json({data:input.includes("/channel-management/checks")?checks:[],unavailable_keys:[],unavailable_sources:[]});
+  }));
+  const submitAdd=vi.fn<SubmitChannelAdd<ConfiguredChannelAddDraft>>(()=>true);
+  render(<QueryClientProvider client={new QueryClient()}><ConfiguredChannelDialog item={item} custom={{id:"local",name:item.name,revision:"v1",models:item.models,checks:{}}} close={()=>{}} submitAdd={submitAdd}/></QueryClientProvider>);
+  const user=userEvent.setup();
+  await user.selectOptions(await screen.findByLabelText("添加到 API key"),"key1");
+  const b=await screen.findByRole("checkbox",{name:"b"});
+  expect(b).toBeChecked();
+  await user.click(b);
+  await user.click(screen.getByRole("checkbox",{name:"newmodel"}));
+  await user.click(screen.getByRole("button",{name:"添加到渠道"}));
+  expect(submitAdd).toHaveBeenCalledOnce();
+  expect(JSON.parse(submitAdd.mock.lastCall![0].body)).toMatchObject({provider,source_id:"fugue",api_key_id:"key1",custom_id:"local",custom_revision:"v1",revision:"v2",models:["a","newmodel"]});
+});

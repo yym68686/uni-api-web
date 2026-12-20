@@ -251,8 +251,17 @@ func managementRowFingerprintEntries(row managementQueryRow, index map[string]ma
 }
 
 func managementRowJoined(row managementQueryRow, in managementQueryInput) string {
-	if row.Custom != nil && row.Configured == nil {
-		if row.Custom.RoutesUnknown || row.Custom.RouteGroups > 0 {
+	if row.Custom != nil {
+		unknown := row.Custom.RoutesUnknown || len(in.UnavailableImports) > 0 || len(in.UnavailableSources) > 0
+		for _, routes := range in.Routes {
+			for _, r := range routes.Data {
+				if r.KeyID != "" && (r.OriginProvider == customProvider(row.Custom.ID) || r.Provider == customProvider(row.Custom.ID)) {
+					return "joined"
+				}
+			}
+			unknown = unknown || len(routes.UnavailableKeys) > 0 || routes.SnapshotConsistent != nil && !*routes.SnapshotConsistent
+		}
+		if unknown || row.Custom.RouteGroups > 0 {
 			return "unknown"
 		}
 		return "unjoined"
@@ -281,6 +290,9 @@ func managementRowJoined(row managementQueryRow, in managementQueryInput) string
 	}
 	unknown := len(in.UnavailableImports) > 0
 	for _, member := range members {
+		if member.SourceID == directSource {
+			continue
+		}
 		routes, exists := in.Routes[member.SourceID]
 		for _, route := range routes.Data {
 			if route.KeyID != "" && (route.Provider == member.Provider || route.OriginProvider == member.Provider) {

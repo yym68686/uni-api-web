@@ -65,40 +65,20 @@
   margin: 0;
   font-size: 12px;
 }
-.create-channel-body .create-channel-models .batch-model-heading {
-  display: none;
-}
-.create-channel-models .sub-model-options {
+.upstream-catalog {
+  list-style: none;
+  display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   max-height: 270px;
   overflow: auto;
-  padding: 2px;
-}
-.create-channel-body .create-channel-models .sub-model-options label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 8px;
-  border: 0;
-  border-radius: 8px;
-  cursor: pointer;
-}
-.create-channel-models .sub-model-options label:has(input:checked) {
-  background: var(--selection);
-  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
-}
-.create-channel-models .sub-model-options label:has(input:disabled) {
-  cursor: default;
-  opacity: 0.6;
-}
-.create-channel-body .create-channel-models input[type="checkbox"] {
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
   padding: 0;
+  margin: 0;
+  font-size: 13px;
 }
-.create-channel-models .sub-model-options span {
+.upstream-catalog li {
   overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--line);
+  padding: 10px 8px;
 }
 .create-channel-models .model-aliases {
   margin-bottom: 0;
@@ -117,7 +97,7 @@
   margin: 0;
 }
 @media (max-width: 600px) {
-  .create-channel-models .sub-model-options {
+  .upstream-catalog {
     grid-template-columns: 1fr;
   }
   .create-models-filter {
@@ -129,4 +109,17 @@
   .create-models-actions .button {
     padding-inline: 8px;
   }
+}
+
+.direct-request-rules {
+  min-width: 0;
+  margin-top: 18px;
+  font-size: 13px;
+}
+.direct-request-rules > summary {
+  cursor: pointer;
+  padding-block: 6px;
+}
+.direct-request-rules .settings-tier-row {
+  grid-template-columns: minmax(0, 1fr) 40px;
 }

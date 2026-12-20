@@ -83,6 +83,36 @@ func (s *Service) detectConfiguredProtocol(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "该来源尚不支持逐模型上游端点，请先更新 uni-api", 409)
 		return
 	}
+	if id, ok := strings.CutPrefix(in.Provider, customProvider("")); ok && customChannelID.MatchString(id) {
+		owner, _ := s.controlUser(r)
+		doc, ok := s.readCustomChannel(w, r, owner, id)
+		if !ok {
+			return
+		}
+		protocol, base, key, up := directEndpoint(doc, in.Model)
+		if protocol == "" || !canProbeDirect(doc) || in.Upstream != "" && in.Upstream != up {
+			http.Error(w, "无法确认当前直连端点，请核对渠道及模型映射", 409)
+			return
+		}
+		confirmed := []string{}
+		for _, candidate := range configuredProbeOrder(in.Model, up, true) {
+			if ctx.Err() != nil {
+				break
+			}
+			attempt, stop := context.WithTimeout(ctx, 8*time.Second)
+			p := probeDirectModel(attempt, candidate, base, key, up)
+			stop()
+			if p.Status == "success" {
+				confirmed = append(confirmed, candidate)
+			}
+		}
+		preferred := ""
+		if len(confirmed) > 0 {
+			preferred = confirmed[0]
+		}
+		writeJSON(w, 200, map[string]any{"protocol": preferred, "confirmed_protocols": confirmed})
+		return
+	}
 	confirmed := []string{}
 	for _, candidate := range configuredProbeOrder(in.Model, in.Upstream, true) {
 		if ctx.Err() != nil {

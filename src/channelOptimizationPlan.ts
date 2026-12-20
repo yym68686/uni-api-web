@@ -5,6 +5,7 @@ import {
   protocolForEngine,
 } from "./channelProtocol";
 import { fingerprintKey, sharedFingerprintIndex } from "./fingerprintResults";
+import { customChannelsPath, directSource } from "./customChannels";
 import { fingerprintVerdict, type FingerprintRecord } from "./ModelFingerprints";
 import {
   optimizationTierChanges,
@@ -55,7 +56,7 @@ export const optimizationEvents = [
 export type RequestCapability = "tool" | "compaction" | "persistent";
 export const capabilityLabels: Record<RequestCapability, string> = { tool: "Tool use", compaction: "远程压缩", persistent: "持续模式" };
 export type OptimizationEvent = (typeof optimizationEvents)[number]["id"];
-export type OptimizationScopeRow = Pick<ManagementRow, "id" | "configured"> & {
+export type OptimizationScopeRow = Pick<ManagementRow, "id" | "configured" | "custom_channel"> & {
   account: Pick<SubAccount, "id">;
   target: Pick<SubTarget, "group_id">;
   first_import?: boolean;
@@ -83,6 +84,7 @@ export interface OptimizationSnapshot {
   filters: SubFilters;
 }
 export interface OptimizationBinding {
+  customId?:string;
   id: string;
   source: string;
   sourceName: string;
@@ -591,6 +593,41 @@ function firstImportChanges(
   return changes;
 }
 
+function directRuleChanges(snapshot:OptimizationSnapshot,events:OptimizationEvent[]){
+  const changes=new Map<string,OptimizationChange>();
+  for(const row of snapshot.rows){
+    const channel=row.custom_channel;
+    if(!channel?.revision || !channel.rules || !row.configured)continue;
+    const member=channelMembers(row.configured).find(m=>m.source_id===directSource);
+    if(!member?.probe_fingerprint)continue;
+    const source=directSource+channel.id;
+    const binding:OptimizationBinding={id:source,source,customId:channel.id,sourceName:"渠道资料",key:"",keyPosition:0,provider:member.provider,name:channel.name,revision:channel.revision,current:{}};
+    for(const check of snapshot.checks){
+      if(check.source_id!==directSource || check.provider!==member.provider || check.state!=="done" || check.fingerprint!==member.probe_fingerprint || (snapshot.filters.model && snapshot.filters.model!==check.model)) continue;
+      const rule=check.kind==="tool-use"?"tool":check.kind;
+      if(rule==="model"||rule==="availability"||!channel.rules[rule])continue;
+      const event=rule==="fast"||rule==="ultrafast"?`${rule}-remove` as const:rule;
+      const result=check.result as ServiceTierResult|null;
+      if(!events.includes(event)||!result || !serviceTierFresh(result.checked_at) || (result.status!=="unsupported" && result.status!=="not_honored"))continue;
+      if((rule==="fast"||rule==="ultrafast"||rule==="persistent") && result.binding!==member.probe_fingerprint)continue;
+      if((rule==="fast"||rule==="ultrafast") && member.models.some(model=>!snapshot.checks.some(other=>{
+        const observed=other.result as ServiceTierResult|null;
+        return other.source_id===directSource && other.provider===member.provider && other.fingerprint===member.probe_fingerprint &&
+          other.kind===rule && other.model===model && other.state==="done" && observed?.binding===member.probe_fingerprint &&
+          serviceTierFresh(observed?.checked_at) && (observed?.status==="unsupported"||observed?.status==="not_honored");
+      })))continue;
+      const id=JSON.stringify([source,rule]);
+      const detail=`${check.model} · ${result.status==="unsupported"?"不支持":"请求参数未生效"}`;
+      const existing=changes.get(id);
+      if(existing){existing.reasons.push(detail);continue;}
+      const base={id,binding,reasons:[detail],checkedAt:result.checked_at};
+      if(rule==="fast"||rule==="ultrafast")changes.set(id,{...base,model:rule,upstream:rule,action:"tier-remove",tier:rule});
+      else changes.set(id,{...base,model:"",upstream:"",action:"capability-disable",capability:rule});
+    }
+  }
+  return [...changes.values()];
+}
+
 export function buildOptimizationPlan(
   snapshot: OptimizationSnapshot,
   events: OptimizationEvent[],
@@ -618,7 +655,7 @@ export function buildOptimizationPlan(
   const allowedSite = new Map<string, InstalledChannel>();
   for (const row of snapshot.rows) {
     if (row.configured)
-      for (const member of channelMembers(row.configured))
+      for (const member of channelMembers(row.configured).filter(m=>m.source_id!==directSource))
         allowedNative.set(
           providerID(member.source_id, member.provider),
           member,
@@ -1078,6 +1115,7 @@ export function buildOptimizationPlan(
           additions.get(destinationID(c)) === c,
       ),
       ...capabilityChanges.values(),
+      ...directRuleChanges(snapshot,events),
       ...optimizationTierChanges(snapshot, events),
       ...(destination && events.includes("first-import")
         ? firstImportChanges(snapshot, destination, fingerprints, firstImportNotes)
@@ -1381,8 +1419,24 @@ export async function applyOptimization(
     skipped?: SkippedOptimizationImport[],
   ) => void,
 ) {
-  await Promise.all(
-    [...optimizationRequests(changes, routes)].map(async ([source, body]) => {
+  const gateway=optimizationRequests(changes.filter(c=>!c.binding.customId),routes);
+  const local=new Map<string,OptimizationChange[]>();
+  for(const c of changes)if(c.binding.customId) {
+    if(c.blockedReason || !(c.action==="capability-disable"&&c.capability||c.action==="tier-remove"&&c.tier))throw Error("渠道资料只支持关闭请求规则");
+    local.set(c.binding.source,[...(local.get(c.binding.source)||[]),c]);
+  }
+  await Promise.all([
+    ...[...local].map(async ([source,items])=>{
+      const {customId,revision}=items[0].binding;
+      const disable=[...new Set(items.map(item=>item.capability||item.tier))];
+      progress(source,"running");
+      try {
+        const receipt=await controlRequest<{changed:number}>(`${customChannelsPath}/${customId}/rules`,{method:"POST",body:JSON.stringify({disable,revision}),signal:AbortSignal.timeout(30000)});
+        if(receipt?.changed!==disable.length)throw Error("未取得完整回执，请刷新核对");
+        progress(source,"done");
+      }catch(error){progress(source,error instanceof ApiError && error.status===409?"rejected":"error",error instanceof Error?error.message:"保存结果未知，请重新读取");}
+    }),
+    ...[...gateway].map(async ([source, body]) => {
       progress(source, "running");
       try {
         const result = await controlRequest<{
@@ -1434,5 +1488,5 @@ export async function applyOptimization(
         );
       }
     }),
-  );
+  ]);
 }

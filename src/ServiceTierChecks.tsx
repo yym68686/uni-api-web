@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { directSource } from "./customChannels";
 import { ChevronDown } from "./icons";
 import { controlRequest } from "./api";
 import { submitTierChecks, tierTarget } from "./serviceTierTable";
 import type { ConfiguredCheck } from "./channelManagement";
 import type { InstalledChannel } from "./sub2apiImports";
-import { serviceTierFilterLabels, serviceTierFresh, serviceTierName, serviceTiers, serviceTierVerified } from "./serviceTierStatus";
-import type { ServiceTier, ServiceTierResult } from "./serviceTierStatus";
+import { serviceTierFilterLabels, serviceTierFresh, serviceTierName, serviceTiers, serviceTierVerified, persistentModel, capabilityChecks } from "./serviceTierStatus";
+import type { ChannelCapabilityCheck, ServiceTierResult } from "./serviceTierStatus";
 import "./serviceTierChecks.css";
 
 const memberKey = (member: InstalledChannel) => JSON.stringify([member.source_id, member.provider]);
@@ -29,7 +30,7 @@ export function ServiceTierChecks({ owner, members, initialModel }: {
     {choices.length > 1 && <label className="select-field">
       <select aria-label="档位检测渠道" value={memberKey(current)} onChange={event => setSelection(event.target.value)}>
         {choices.map(member => <option key={memberKey(member)} value={memberKey(member)}>
-          {member.source_name || member.source_id} · {member.provider}
+          {member.source_name || member.source_id} · {member.source_id===directSource ? member.name:member.provider}
         </option>)}
       </select><ChevronDown size={13} />
     </label>}
@@ -51,6 +52,7 @@ function TierMember({ owner, member, initialModel }: { owner: string; member: In
 
 function TierModel({ owner, member, model }: { owner: string; member: InstalledChannel; model: string }) {
   const client = useQueryClient();
+  const checks = (member.model_mappings?.[model]||model)===persistentModel?capabilityChecks:serviceTiers;
   const queryKey = ["service-tier-checks", owner, member.source_id, member.provider, member.service_tier_scope, model];
   const query = useQuery({
     queryKey,
@@ -60,9 +62,9 @@ function TierModel({ owner, member, model }: { owner: string; member: InstalledC
     ),
     retry: false,
     refetchInterval: q => q.state.data?.data.some(check =>
-      check.model === model && serviceTiers.some(tier => tier === check.kind) && pending(check)) ? 2000 : false,
+      check.model === model && checks.some(tier => tier === check.kind) && pending(check)) ? 2000 : false,
   });
-  const wasPending = useRef<ServiceTier[]>([]);
+  const wasPending = useRef<ChannelCapabilityCheck[]>([]);
   const refreshManagement = () => void client.invalidateQueries({
     queryKey: ["management-query", owner],
     predicate: q => {
@@ -72,7 +74,7 @@ function TierModel({ owner, member, model }: { owner: string; member: InstalledC
   }, { cancelRefetch: false });
   useEffect(() => {
     if (!query.data) return;
-    const current = serviceTiers.filter(tier =>
+    const current = checks.filter(tier =>
       query.data.data.some(check => check.kind === tier && check.model === model && pending(check)));
     if (wasPending.current.some(tier => !current.includes(tier))) refreshManagement();
     wasPending.current = current;
@@ -80,7 +82,7 @@ function TierModel({ owner, member, model }: { owner: string; member: InstalledC
 
   return <>
     {query.isError && <div role="alert" className="negative">{query.error.message} <button type="button" className="button small" onClick={() => void query.refetch()}>重试读取</button></div>}
-    {serviceTiers.map(tier => {
+    {checks.map(tier => {
       const check = query.data?.data.find(check => check.kind === tier && check.model === model);
       return <TierAction key={tier} tier={tier} member={member} model={model} check={check}
         ready={query.isSuccess} reload={() => query.refetch({cancelRefetch: false})} refreshManagement={refreshManagement} />;
@@ -89,7 +91,7 @@ function TierModel({ owner, member, model }: { owner: string; member: InstalledC
 }
 
 function TierAction({ tier, member, model, check, ready, reload, refreshManagement }: {
-  tier: ServiceTier; member: InstalledChannel; model: string; check?: ConfiguredCheck;
+  tier: ChannelCapabilityCheck; member: InstalledChannel; model: string; check?: ConfiguredCheck;
   ready: boolean; reload: () => Promise<unknown>; refreshManagement: () => void;
 }) {
   const busy = useRef(false);
@@ -118,7 +120,7 @@ function TierAction({ tier, member, model, check, ready, reload, refreshManageme
     setNotice(undefined);
     try {
       if (action === "probe") {
-        const target = tierTarget(member, model);
+        const target = tierTarget(member, model,tier);
         if (!target) throw Error("当前模型不适用档位检测");
         await submitTierChecks(tier, [target], true);
       } else {
@@ -146,10 +148,10 @@ function TierAction({ tier, member, model, check, ready, reload, refreshManageme
     <div className="service-tier-actions">
       <button type="button" className="button small" disabled={!ready || active} aria-label={`检测 ${label}`} aria-busy={active}
         onClick={() => void act("probe")}>检测</button>
-      <button type="button" className="button small" disabled={!verified || active} aria-label={`应用 ${label} 到路由`}
+      {member.source_id!==directSource && tier!=="persistent" && <><button type="button" className="button small" disabled={!verified || active} aria-label={`应用 ${label} 到路由`}
         onClick={() => void act("publish")}>应用到路由</button>
       {result?.checked_at && <button type="button" className="button small" disabled={active} aria-label={`撤销 ${label} 路由证据`}
-        onClick={() => void act("remove")}>撤销</button>}
+        onClick={() => void act("remove")}>撤销</button>}</>}
     </div>
     {notice && <small role={notice.error ? "alert" : "status"} className={notice.error ? "negative" : "positive"}>{notice.text}</small>}
   </div>;

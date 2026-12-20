@@ -109,14 +109,17 @@ func managementGroupChannels(channels []managementChannel, custom map[string]*cu
 	groups, index := []managementQueryChannel{}, map[string]int{}
 	for _, channel := range channels {
 		engine := channel.Engine
-		if custom[channel.Provider] != nil {
+		provider := channel.Provider
+		if c := custom[provider]; c != nil {
 			engine = ""
+			provider = customProvider(c.ID)
 		}
-		key := mustJSON([]string{channel.Provider, engine})
+		key := mustJSON([]string{provider, engine})
 		i, exists := index[key]
 		if !exists {
 			i, index[key] = len(groups), len(groups)
 			groups = append(groups, managementQueryChannel{managementChannel: channel})
+			groups[i].Provider = provider
 		}
 		groups[i].Members = append(groups[i].Members, channel)
 	}
@@ -215,11 +218,28 @@ func buildManagementQueryRows(in managementQueryInput, model, accountFilter stri
 		channel := &in.CustomChannels[i]
 		custom[customProvider(channel.ID)] = channel
 	}
+	for _, routes := range in.Routes {
+		for _, r := range routes.Data {
+			if c := custom[r.OriginProvider]; c != nil && r.Provider != "" {
+				custom[r.Provider] = c
+			}
+		}
+	}
 	nativeChannels := []managementChannel{}
 	for _, channel := range in.Channels {
 		if channel.Provider != "" && (custom[channel.Provider] != nil || !imported[qualityChannelID(channel.SourceID, channel.Provider)]) {
+			if custom[channel.Provider] != nil {
+				channel.AccountID = ""
+				channel.AccountIDs = []string{}
+				channel.GroupID = 0
+			}
 			nativeChannels = append(nativeChannels, channel)
 		}
+	}
+	// The local member represents an upstream probe target, never a route.
+	for _, c := range in.CustomChannels {
+		nativeChannels = append(nativeChannels, managementChannel{Engine: c.Engine, ProbeFingerprint: c.Scope, AccountIDs: []string{}, subInstalledChannel: subInstalledChannel{
+			SourceID: directSource, SourceName: "上游直连", Kind: "configured", Provider: customProvider(c.ID), Name: c.Name, Models: c.Models, ModelMappings: c.Mappings, ServiceTierScope: c.Scope, Positions: map[string]int{}}})
 	}
 	manualRows := make(map[string]managementQueryRow, len(custom))
 	for _, group := range managementGroupChannels(nativeChannels, custom) {
@@ -375,8 +395,10 @@ func buildManagementQueryRows(in managementQueryInput, model, accountFilter stri
 		}
 		row := managementQueryRow{ID: "configured:" + group.SourceID + ":" + group.Provider, Account: account, Target: target, AccountIDs: group.AccountIDs, Configured: &group, Checks: []managementQueryCheck{}}
 		models := append([]string{}, group.Models...)
-		if preferred == nil {
+		if preferred == nil && custom[group.Provider] == nil {
 			models = append(models, subModels...)
+		} else if custom[group.Provider] != nil && model != "" {
+			models = append(models, model)
 		}
 		nativeModels := map[string][]managementQueryCheck{}
 		for _, c := range native {

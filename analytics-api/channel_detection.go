@@ -82,6 +82,8 @@ func (s *Service) channelDetectionSettings(w http.ResponseWriter, r *http.Reques
 		var allowed bool
 		if t.Account != "" {
 			err = tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM console_sub_targets t JOIN console_sub_accounts a ON a.id=t.account_id WHERE a.owner=$1 AND a.id=$2 AND t.group_id=$3)`, owner, t.Account, t.Group).Scan(&allowed)
+		} else if t.Source == directSource {
+			err = tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM console_custom_channels WHERE owner=$1 AND 'console-channel-'||id=$2)`, owner, t.Provider).Scan(&allowed)
 		} else {
 			err = tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM console_channel_management_snapshots m JOIN console_sources s ON s.id=m.source_id WHERE s.enabled AND m.source_id=$1 AND m.catalog->'providers' ? $2)`, t.Source, t.Provider).Scan(&allowed)
 		}

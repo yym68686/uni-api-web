@@ -14,12 +14,19 @@ import (
 	"time"
 )
 
+const directSource = "__direct__"
 const customChannelsPath = "/v1/channel-management/custom"
 
 var customChannelID = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 var customChannelName = regexp.MustCompile("^[\\p{L}\\p{N}_.-]+$")
 
 type customChannel struct {
+	Rules    map[string]bool   `json:"rules,omitempty"`
+	Revision string            `json:"revision"`
+	Scope    string            `json:"probe_fingerprint"`
+	Engine   string            `json:"engine"`
+	Mappings map[string]string `json:"model_mappings,omitempty"`
+
 	ID            string                        `json:"id"`
 	Name          string                        `json:"name"`
 	Models        []string                      `json:"models"`
@@ -82,7 +89,7 @@ func (s *Service) listCustomChannels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	channels, err := readCustomChannelsFrom(r.Context(), s.control.db, owner)
+	channels, err := s.control.readCustomChannelsFrom(r.Context(), s.control.db, owner)
 	if err != nil {
 		http.Error(w, "读取自定义渠道失败", http.StatusServiceUnavailable)
 		return
@@ -90,8 +97,8 @@ func (s *Service) listCustomChannels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"data": channels})
 }
 
-func readCustomChannelsFrom(ctx context.Context, db controlQueryDB, owner string) ([]customChannel, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id,name,models,checks FROM console_custom_channels WHERE owner=$1 ORDER BY created_at,id`, owner)
+func (s *controlStore) readCustomChannelsFrom(ctx context.Context, db controlQueryDB, owner string) ([]customChannel, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id,name,models,checks,revision,probe_identity,encrypted_definition FROM console_custom_channels WHERE owner=$1 ORDER BY created_at,id`, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +107,8 @@ func readCustomChannelsFrom(ctx context.Context, db controlQueryDB, owner string
 	for rows.Next() {
 		var c customChannel
 		var models, checks []byte
-		if err = rows.Scan(&c.ID, &c.Name, &models, &checks); err != nil {
+		var identity, encrypted string
+		if err = rows.Scan(&c.ID, &c.Name, &models, &checks, &c.Revision, &identity, &encrypted); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal(models, &c.Models); err != nil {
@@ -108,6 +116,17 @@ func readCustomChannelsFrom(ctx context.Context, db controlQueryDB, owner string
 		}
 		if err = json.Unmarshal(checks, &c.Checks); err != nil {
 			return nil, err
+		}
+		c.Scope = tokenHash(identity)
+		if doc, err := s.directDefinition(encrypted); err == nil {
+			c.Rules = directRules(doc)
+			c.Mappings, _ = customChannelModels(doc)
+			c.Engine, _ = doc["engine"].(string)
+			if c.Engine == "" || c.Engine == "auto" {
+				address, _ := doc["base_url"].(string)
+				protocol, _ := customProbeEndpoint(address, c.Engine)
+				c.Engine = map[string]string{"chat": "gpt", "messages": "claude", "responses": "codex", "gemini": "gemini", systemOneProtocol: "typesafe"}[protocol]
+			}
 		}
 		channels = append(channels, c)
 	}
@@ -128,6 +147,45 @@ func (s *Service) saveCustomChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	var def map[string]any
 	if !decodeConfiguration(w, r, &def) {
+		return
+	}
+	var revision string
+	var old map[string]any
+	if r.Method == "PATCH" {
+		revision, _ = def["revision"].(string)
+		rules, _ := def["rules"].(map[string]any)
+		def, _ = def["definition"].(map[string]any)
+		if revision == "" || def == nil {
+			http.Error(w, "缺少渠道配置或版本", 400)
+			return
+		}
+		var ok bool
+		old, ok = s.readCustomChannel(w, r, owner, id)
+		if !ok {
+			return
+		}
+		for k, v := range def {
+			if !publicChannelField(k) && v == maskedChannelField {
+				if old[k] == nil || (old["base_url"] != def["base_url"] && k != "preferences") {
+					http.Error(w, "更换地址后请重新填写渠道凭据", 400)
+					return
+				}
+				def[k] = old[k]
+			}
+		}
+		if len(rules) > 0 {
+			// Masked preferences share nested maps with the original.
+			var clone map[string]any
+			_ = json.Unmarshal([]byte(mustJSON(def)), &clone)
+			if err := setDirectRules(clone, rules, false); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			def = clone
+		}
+	}
+	if api, _ := def["api"].(string); api == maskedChannelField || slices.Contains(providerKeys(def["api"]), maskedChannelField) {
+		http.Error(w, "请保留原密钥占位符或填写完整的新密钥列表", 400)
 		return
 	}
 	name, _ := def["provider"].(string)
@@ -162,6 +220,29 @@ func (s *Service) saveCustomChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	if old != nil {
+		changed := directIdentityChanged(old, def)
+		// A repeat after an uncertain acknowledgement is a no-op only for
+		// the identical canonical definition.
+		res, e := s.control.db.ExecContext(ctx, `UPDATE console_custom_channels SET
+        name=$3,models=$4,encrypted_definition=$5,revision=gen_random_uuid()::text,
+        probe_identity=CASE WHEN $7 THEN gen_random_uuid()::text ELSE probe_identity END,
+        checks=CASE WHEN $7 THEN '{}'::jsonb ELSE checks END WHERE owner=$1 AND id=$2 AND revision=$6`,
+			owner, id, name, mustJSON(names), encrypted, revision, changed)
+		if e != nil {
+			http.Error(w, "保存未确认，请核对渠道名称和版本后重试", 503)
+			return
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			previous, e := s.customChannelDefinition(r, owner, id)
+			if e != nil || !bytes.Equal(previous, raw) {
+				http.Error(w, "渠道已更新，请关闭后重新打开", 409)
+				return
+			}
+		}
+		writeJSON(w, 200, customChannel{ID: id, Name: name, Models: names})
+		return
+	}
 	result, err := s.control.db.ExecContext(ctx, `INSERT INTO console_custom_channels(owner,id,name,models,encrypted_definition)
 		VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, owner, id, name, mustJSON(names), encrypted)
 	if err != nil {
@@ -223,24 +304,25 @@ func (s *Service) checkCustomChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("channel")
-	doc, ok := s.readCustomChannel(w, r, owner, id)
-	if !ok {
+	var encrypted, identity string
+	if err := s.control.db.QueryRowContext(r.Context(), `SELECT encrypted_definition,probe_identity FROM console_custom_channels WHERE owner=$1 AND id=$2`, owner, id).Scan(&encrypted, &identity); err != nil {
+		http.Error(w, "渠道不存在", 404)
 		return
 	}
-	models, _ := customChannelModels(doc)
-	if models[in.Model] == "" {
-		http.Error(w, "请选择该渠道配置的模型", http.StatusBadRequest)
+	doc, err := s.control.directDefinition(encrypted)
+	if err != nil || !canProbeDirect(doc) || !validProbeModel(in.Model) {
+		http.Error(w, "此配置或模型无法直连检测", 400)
 		return
 	}
 	ctx, cancel := controlWriteContext(w, r, 45*time.Second)
 	defer cancel()
 	probeCtx, stopProbe := context.WithTimeout(ctx, 35*time.Second)
-	check := runCustomChannelCheck(r.WithContext(probeCtx), doc, in.Model, models[in.Model])
+	check := runCustomChannelCheck(r.WithContext(probeCtx), doc, in.Model)
 	stopProbe()
 	_, err = s.control.db.ExecContext(ctx, `UPDATE console_custom_channels
 		SET checks=jsonb_set(checks,ARRAY[$3::text],$4::jsonb)
-		WHERE owner=$1 AND id=$2 AND COALESCE((checks->($3::text)->>'checked_at')::bigint,0)<=$5`,
-		owner, id, in.Model, mustJSON(check), check.CheckedAt)
+		WHERE owner=$1 AND id=$2 AND probe_identity=$6 AND COALESCE((checks->($3::text)->>'checked_at')::bigint,0)<=$5`,
+		owner, id, in.Model, mustJSON(check), check.CheckedAt, identity)
 	if err != nil {
 		http.Error(w, "未能确认检测结果是否保存，请刷新渠道。", http.StatusServiceUnavailable)
 		return
@@ -248,40 +330,22 @@ func (s *Service) checkCustomChannel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, check)
 }
 
-func runCustomChannelCheck(r *http.Request, doc map[string]any, public, upstream string) customChannelCheck {
-	base, _ := doc["base_url"].(string)
-	engine, _ := doc["engine"].(string)
-	key, _ := doc["api"].(string)
-	if keys, ok := doc["api"].([]any); ok && len(keys) > 0 {
-		key, _ = keys[0].(string)
-	}
-	start := time.Now()
-	result := customChannelCheck{Status: "error", CheckedAt: start.Unix()}
-	protocol, probeBase := customProbeEndpoint(base, engine)
+func runCustomChannelCheck(r *http.Request, doc map[string]any, public string) customChannelCheck {
+	result := customChannelCheck{Status: "error", CheckedAt: time.Now().Unix()}
+	protocol, probeBase, key, upstream := directEndpoint(doc, public)
 	if protocol == "" {
 		result.Message = "此上游协议需要通过已接入的网关检测。"
 		return result
 	}
 	var probe subProbe
-	switch protocol {
-	case "chat":
-		probe = probeConfiguredChat(r.Context(), subHTTP, controlSource{sourceView: sourceView{Base: probeBase}, Key: key}, upstream)
-	case systemOneProtocol:
-		probe = probeConfiguredSystemOne(r.Context(), subHTTP, controlSource{sourceView: sourceView{Base: probeBase}, Key: key}, upstream)
-	case "responses":
-		prompt := "say test"
-		if public == checkModel {
-			prompt = checkPrompt
+	if protocol == "responses" && public == checkModel {
+		probe = subProbeStream(r.Context(), subHTTP, probeBase, key, checkPrompt, upstream)
+		result.Verdict = "error"
+		if quality := probe.qualityResult(); quality.Status == "success" {
+			result.Verdict = checkVerdict(quality.Text)
 		}
-		probe = subProbeStream(r.Context(), subHTTP, probeBase, key, prompt, upstream)
-		if public == checkModel {
-			result.Verdict = "error"
-			if quality := probe.qualityResult(); quality.Status == "success" {
-				result.Verdict = checkVerdict(quality.Text)
-			}
-		}
-	default:
-		probe = subProbeNativeProtocol(r.Context(), subHTTP, probeBase, key, upstream, protocol)
+	} else {
+		probe = probeDirectModel(r.Context(), protocol, probeBase, key, upstream)
 	}
 	result.Status, result.Duration = probe.Status, probe.Duration
 	if probe.Status != "success" {
@@ -382,4 +446,63 @@ func (s *Service) customRouteGroupMutation(w http.ResponseWriter, r *http.Reques
 		in.Definition, _ = json.Marshal(def)
 	}
 	return true
+}
+
+const maskedChannelField = "••••••••"
+
+func publicChannelField(name string) bool {
+	switch name {
+	case "provider", "model", "base_url", "engine", "only_request_types", "exclude_request_types", "timeout", "cooldown":
+		return true
+	}
+	return false
+}
+func directIdentityChanged(old, next map[string]any) bool {
+	identity := func(doc map[string]any) string {
+		data := map[string]any{}
+		for k, v := range doc {
+			switch k {
+			case "provider", "only_request_types", "exclude_request_types", "timeout", "cooldown":
+				continue
+			case "preferences":
+				prefs, _ := v.(map[string]any)
+				for field, value := range prefs {
+					switch field {
+					case "allow_tool_use", "allow_persistent", "service_tier_disabled", "compaction_ultrafast_only":
+						continue
+					}
+					data["preferences."+field] = value
+				}
+			default:
+				data[k] = v
+			}
+		}
+		return mustJSON(data)
+	}
+	return identity(old) != identity(next)
+}
+func (s *Service) editCustomChannel(w http.ResponseWriter, r *http.Request) {
+	owner, err := s.controlUser(r)
+	if err != nil {
+		http.Error(w, "请重新登录", 401)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	var revision, encrypted string
+	if err := s.control.db.QueryRowContext(r.Context(), `SELECT revision,encrypted_definition FROM console_custom_channels WHERE owner=$1 AND id=$2`, owner, r.PathValue("channel")).Scan(&revision, &encrypted); err != nil {
+		http.Error(w, "无法读取渠道", 404)
+		return
+	}
+	doc, err := s.control.directDefinition(encrypted)
+	if err != nil {
+		http.Error(w, err.Error(), 503)
+		return
+	}
+	rules := directRules(doc)
+	for k := range doc {
+		if !publicChannelField(k) {
+			doc[k] = maskedChannelField
+		}
+	}
+	writeJSON(w, 200, map[string]any{"revision": revision, "definition": doc, "rules": rules})
 }

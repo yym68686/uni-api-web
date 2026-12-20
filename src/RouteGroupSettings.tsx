@@ -50,7 +50,7 @@ function RoutingSearch({label, value, onChange}: {label:string;value:string;onCh
 }
 
 type RoutingWorkspaceProps = {
-  source:string; sourceName:string; user?:string; restoreFocus?:()=>void; channel?:{name:string; models:string[]};
+  source:string; sourceName:string; user?:string; restoreFocus?:()=>void; channel?:{name:string; models:string[];customId?:string;displayName?:string};
   site?:{account:string; group:number; models:string[]};
   sources?:{id:string; name:string}[];
   onSource?:(source:string)=>void;
@@ -265,7 +265,7 @@ export function RouteGroupSettings({source, sourceName, user, page, close, resto
     restoreFocus={() => opener.current?.focus({preventScroll:true})} />;
   const workspace = <>
         {!page && <CompactDialogHeader context={<><span className="routing-source">{sourceName}</span><span className="routing-context">
-          {channel ? channel.name : site ? "选择站点渠道的目标分组" : "Key 决定可调用哪些模型；分组决定每个模型的渠道顺序。"}</span></>}
+          {channel ? channel.displayName || channel.name : site ? "选择站点渠道的目标分组" : "Key 决定可调用哪些模型；分组决定每个模型的渠道顺序。"}</span></>}
           busy={busy || !!pending}>{pickGroup ? "渠道接入路由分组" : "调用 API Key 管理"}</CompactDialogHeader>}
         <div className={`routing-toolbar${page ? " routing-flat-toolbar" : ""}`}>
           {page ? <div className="routing-group-filters">{sourceFilter}{page === "groups" ? groupFilterControls :
@@ -323,6 +323,7 @@ export function RouteGroupSettings({source, sourceName, user, page, close, resto
                     <td><div className="routing-actions routing-group-actions">
                       {pickGroup ? <button type="button" className="button small" disabled={!writable || attached}
                         onClick={() => site ? begin({type:"site",group,account:site.account,siteGroup:site.group,models:site.models,keyCount:count})
+                          : channel?.customId ? begin({type:"confirm",title:"加入路由分组",description:`将 ${channel.displayName} 的 ${group.model} 加入 ${sourceName} 的 ${name}？`,action:{action:"custom_channel",id:group.id,model:group.model,channel_id:channel.customId}})
                           : begin({type:"group",group:channel ? {...group,channels:[...group.channels,channel.name]} : group})}>
                         {attached ? "已在分组" : "加入分组"}
                       </button> : <>

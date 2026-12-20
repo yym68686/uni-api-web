@@ -10,6 +10,15 @@ import (
 	"testing"
 )
 
+func TestDirectResultRedactsEchoWithoutCorruptingStatus(t *testing.T) {
+	probe := subProbe{Text: "echo 200", Status: "success", ResponseModel: "echo-success", RequestIDs: []string{"200"}, HTTPStatus: 200}
+	out := redactDirectResult(subResult{Availability: probe, CheckedAt: 200}, []string{"200", "success"}).(subResult)
+	p := out.Availability
+	if out.CheckedAt != 200 || p.HTTPStatus != 200 || p.Status != "success" || p.Text != "echo [redacted]" || p.ResponseModel != "echo-[redacted]" || p.RequestIDs[0] != "[redacted]" {
+		t.Fatalf("unexpected redaction: %+v", out)
+	}
+}
+
 func TestCustomChannelSavedAndAttachedIndependently(t *testing.T) {
 	store, err := newControlStore(isolatedControlTestDSN(t), strings.Repeat("c", 32))
 	if err != nil {
@@ -67,7 +76,7 @@ func TestCustomChannelSavedAndAttachedIndependently(t *testing.T) {
 			t.Fatalf("unexpected upstream request %v", r.URL)
 		}
 		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["model"] != "vendor/model" {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["model"] != "vendor/model" && !strings.HasPrefix(body["model"].(string), "extra-") {
 			t.Fatalf("check did not address the mapped upstream model: %v", body)
 		}
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},
@@ -117,5 +126,66 @@ func TestCustomChannelSavedAndAttachedIndependently(t *testing.T) {
 				t.Fatal("adding an existing provider changed group order or disabled members")
 			}
 		})
+	}
+
+	var saved struct {
+		Revision   string         `json:"revision"`
+		Definition map[string]any `json:"definition"`
+	}
+	if json.Unmarshal([]byte(call("GET", path, "", auth, 200)), &saved) != nil || saved.Definition["api"] != maskedChannelField {
+		t.Fatal("edit must keep the key on the server")
+	}
+	call("GET", path, "", other, 404)
+	const checksPath = "/v1/channel-management/checks"
+	target := map[string]any{"source_id": directSource, "provider": customProvider(id), "models": []string{"public-model", "extra-1", "extra-2", "extra-3", "extra-4", "extra-5", "extra-6"}}
+	submit := mustJSON(map[string]any{"kind": "check", "manual": true, "full_model_check": true, "targets": []any{target}})
+	call("POST", checksPath, submit, other, 409)
+	if receipt := call("POST", checksPath, submit, auth, 202); !strings.Contains(receipt, `"queued":7`) {
+		t.Fatal(receipt)
+	}
+	if receipt := call("POST", checksPath, submit, auth, 202); !strings.Contains(receipt, `"queued":0`) {
+		t.Fatal(receipt)
+	}
+	for i := 0; i < 7; i++ {
+		if did, err := s.runNextDirectCheck(ctx); !did || err != nil {
+			t.Fatalf("worker %d: %v", i, err)
+		}
+	}
+	if did, err := s.runNextDirectCheck(ctx); did || err != nil {
+		t.Fatalf("duplicate job: %v", err)
+	}
+	records := call("GET", checksPath+"?source_id=__direct__", "", auth, 200)
+	if !strings.Contains(records, "extra-6") || !strings.Contains(records, `"status":"success"`) {
+		t.Fatal(records)
+	}
+	if strings.Contains(call("GET", checksPath, "", other, 200), "extra-6") {
+		t.Fatal("other user saw checks")
+	}
+	original, _ := s.control.directDefinition(encrypted)
+	desired := map[string]string{"renamed": "extra-6", "model": "vendor/model"}
+	if err := s.validateDirectChanges(ctx, "catalog-owner", id, saved.Revision, original, original, nil, desired); err != nil {
+		t.Fatal(err)
+	}
+	desired["unverified"] = "not-checked"
+	if s.validateDirectChanges(ctx, "catalog-owner", id, saved.Revision, original, original, nil, desired) == nil {
+		t.Fatal("unverified model accepted")
+	}
+	disable := mustJSON(map[string]any{"disable": []string{"tool", "persistent", "compaction"}, "revision": saved.Revision})
+	call("POST", path+"/rules", disable, auth, 200)
+	call("POST", path+"/rules", disable, auth, 409)
+	if !strings.Contains(call("GET", path, "", auth, 200), `"tool":false`) {
+		t.Fatal("request rules not saved")
+	}
+	if !strings.Contains(call("GET", checksPath, "", auth, 200), "extra-6") {
+		t.Fatal("switches must not clear results")
+	}
+	if json.Unmarshal([]byte(call("GET", path, "", auth, 200)), &saved) != nil {
+		t.Fatal("edit read failed")
+	}
+	saved.Definition["api"] = "replacement"
+	call("PATCH", path, mustJSON(saved), auth, 200)
+	call("PATCH", path, mustJSON(saved), auth, 200)
+	if strings.Contains(call("GET", checksPath, "", auth, 200), "extra-6") {
+		t.Fatal("rotated key inherited old evidence")
 	}
 }

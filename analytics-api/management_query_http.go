@@ -100,7 +100,7 @@ func managementTierSelection(page managementQueryPage, rows []managementQueryRow
 		}
 	}
 	for _, check := range in.Checks {
-		if (check.Kind == "fast" || check.Kind == "ultrafast") && managementPending(check.State) {
+		if isChannelCapabilityCheck(check.Kind) && managementPending(check.State) {
 			response.Checks = append(response.Checks, configuredCheck{Source: check.Source, Provider: check.Provider, Model: check.Model, Kind: check.Kind, State: check.State})
 		}
 	}

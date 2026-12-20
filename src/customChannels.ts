@@ -1,5 +1,6 @@
 import { controlRequest } from "./api";
 
+export const directSource = "__direct__";
 export const customChannelsPath = "/v1/channel-management/custom";
 export const customChannelsKey = (user: string) =>
   ["custom-channels", user] as const;
@@ -18,6 +19,9 @@ export type CustomChannel = {
   name: string;
   models: string[];
   checks: Record<string, CustomChannelCheck>;
+  rules?: Record<string,boolean>;
+  revision?: string;
+  probe_fingerprint?: string;
   route_groups?: number;
   routes_unknown?: boolean;
 };

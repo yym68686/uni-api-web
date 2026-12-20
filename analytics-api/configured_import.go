@@ -165,8 +165,10 @@ func setImportPath(document map[string]any, path string, value any, remove bool)
 func (s *Service) configuredImport(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		subImportInput
-		Provider     string `json:"provider"`
-		EditProvider string `json:"edit_provider"`
+		Provider       string `json:"provider"`
+		EditProvider   string `json:"edit_provider"`
+		CustomID       string `json:"custom_id"`
+		CustomRevision string `json:"custom_revision"`
 	}
 	if !decodeConfiguration(w, r, &in) {
 		return
@@ -251,7 +253,36 @@ func (s *Service) configuredImport(w http.ResponseWriter, r *http.Request) {
 			documentProvider = provider
 		}
 	}
-	document, code, err := s.importProviderDocument(ctx, src, snapshot, documentProvider, in.Revision)
+	owner, _ := s.controlUser(r)
+	var document, template map[string]any
+	if in.CustomID != "" {
+		if in.Provider != customProvider(in.CustomID) || !customChannelID.MatchString(in.CustomID) || in.EditProvider == in.Provider {
+			http.Error(w, "渠道标识无效", 400)
+			return
+		}
+		var encrypted string
+		if s.control.db.QueryRowContext(ctx, `SELECT encrypted_definition FROM console_custom_channels WHERE owner=$1 AND id=$2 AND revision=$3`, owner, in.CustomID, in.CustomRevision).Scan(&encrypted) != nil {
+			http.Error(w, "渠道已变更，请重新读取", 409)
+			return
+		}
+		template, err = s.control.directDefinition(encrypted)
+		if err != nil {
+			http.Error(w, err.Error(), 503)
+			return
+		}
+		if in.EditProvider == "" {
+			for _, c := range snapshot.Channels {
+				if c.Provider == provider {
+					http.Error(w, "该 Key 已接入，请使用编辑接入", 409)
+					return
+				}
+			}
+			document = template
+		}
+	}
+	if document == nil {
+		document, code, err = s.importProviderDocument(ctx, src, snapshot, documentProvider, in.Revision)
+	}
 	if err != nil {
 		http.Error(w, err.Error(), code)
 		return
@@ -287,6 +318,12 @@ func (s *Service) configuredImport(w http.ResponseWriter, r *http.Request) {
 					available[up] = up
 				}
 			}
+		}
+	}
+	if template != nil {
+		mappings, _ := customChannelModels(template)
+		for public, up := range mappings {
+			available[public] = up
 		}
 	}
 	for _, model := range importUpstreamModels(in.Models, in.ModelMappings) {
@@ -328,8 +365,12 @@ func (s *Service) configuredImport(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	owner, _ := s.controlUser(r)
-	if err = s.validateConfiguredModelChanges(ctx, src, in.Provider, owner, current, resolved); err != nil {
+	if template != nil {
+		err = s.validateDirectChanges(ctx, owner, in.CustomID, in.CustomRevision, template, document, current, resolved)
+	} else {
+		err = s.validateConfiguredModelChanges(ctx, src, in.Provider, owner, current, resolved)
+	}
+	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
 	}

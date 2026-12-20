@@ -1,25 +1,20 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { Plus, Search } from "./icons";
-import { ChannelModelSelection } from "./ChannelModelSelection";
 import { ModelAliases, aliasMappings } from "./ModelAliases";
 import type { ModelAlias } from "./ModelAliases";
 import "./createChannelModels.css";
 
 export function CreateChannelModels({
   models,
-  selected,
   aliases,
-  onSelect,
   onAliases,
   onAdd,
   disabled,
   discovery,
 }: {
   models: string[];
-  selected: string[];
   aliases: ModelAlias[];
-  onSelect: (models: string[]) => void;
   onAliases: (aliases: ModelAlias[]) => void;
   onAdd: (model: string) => void;
   disabled: boolean;
@@ -44,12 +39,12 @@ export function CreateChannelModels({
     setSearch("");
     setError("");
   }
-  const mapping = aliasMappings(aliases, selected);
+  const mapping = aliasMappings(aliases, models);
   return (
     <section className="create-channel-models" aria-label="模型与映射">
       <div className="create-models-heading">
         <h3>
-          模型与映射 <small>已选 {mapping.models.length}</small>
+          上游模型 <small>共 {models.length} 个模型</small>
         </h3>
         <div className="create-models-actions">
           {discovery}
@@ -100,39 +95,21 @@ export function CreateChannelModels({
           <label>
             <Search size={14} />
             <input
-              aria-label="搜索可选模型"
+              aria-label="搜索上游模型"
               placeholder="搜索模型…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
           </label>
-          <span>{models.length} 个模型</span>
-          <button
-            className="button small ghost"
-            type="button"
-            disabled={disabled || selected.length === models.length}
-            onClick={() => onSelect(models)}
-          >
-            全选
-          </button>
-          <button
-            className="button small ghost"
-            type="button"
-            disabled={disabled || !selected.length}
-            onClick={() => onSelect([])}
-          >
-            清空勾选
-          </button>
         </div>
       )}
       {models.length ? (
         <>
-          <ChannelModelSelection
-            models={visible}
-            selected={selected}
-            onChange={onSelect}
-            disabled={disabled}
-          />
+          <ul className="upstream-catalog" aria-label="上游模型目录">
+            {visible.map((model) => (
+              <li key={model}>{model}</li>
+            ))}
+          </ul>
           {!visible.length && <p className="muted">没有匹配的模型</p>}
         </>
       ) : (
@@ -146,7 +123,10 @@ export function CreateChannelModels({
       />
       {mapping.error && (
         <p role="alert" className="negative">
-          {mapping.error}
+          {mapping.error.replace(
+            "取消勾选同名原模型或更换名称",
+            "更换对外名称",
+          )}
         </p>
       )}
     </section>

@@ -725,3 +725,31 @@ it("deduplicates Tool use failures into a single provider setting", () => {
     targets: [], capability_disables:[{provider:"p", capability:"tool"}],
   });
 });
+
+it("limits saved channel optimization to confirmed current rules and writes no gateway changes",async()=>{
+  const s:OptimizationSnapshot=optimizationFixture();
+  const scope="d".repeat(64);
+  const member={source_id:"__direct__",provider:"console-channel-local",name:"aerorelay",models:["alpha"],probe_fingerprint:scope,account_ids:[]} as unknown as ManagedChannel;
+  s.rows=[{id:"custom:local",account:{id:""},target:{group_id:0},configured:{...member,members:[member]},
+    custom_channel:{id:"local",name:member.name,models:member.models,checks:{},revision:"v1",rules:{tool:true,persistent:true,compaction:true}}}];
+  s.routes={};
+  s.filters.model="";
+  const checked_at=Math.floor(Date.now()/1000);
+  const base={source_id:member.source_id,provider:member.provider,model:"alpha",fingerprint:scope,state:"done",message:"",history:undefined};
+  s.checks=[
+    {...base,kind:"tool-use",result:{checked_at,status:"unsupported"}},
+    {...base,kind:"compaction",result:{checked_at,status:"inconclusive"}},
+    {...base,kind:"persistent",fingerprint:"other",result:{checked_at,binding:scope,status:"unsupported"}},
+  ];
+  const plan=buildOptimizationPlan(s,events);
+  expect(plan.changes.map(c=>c.capability)).toEqual(["tool"]);
+  const send=vi.fn(async()=>Response.json({changed:1}));
+  vi.stubGlobal("fetch",send);
+  try{
+    const progress=vi.fn();
+    await applyOptimization(plan.changes,{},progress);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(expect.stringMatching(/custom\/local\/rules$/),expect.objectContaining({body:JSON.stringify({disable:["tool"],revision:"v1"})}));
+    expect(progress).toHaveBeenLastCalledWith("__direct__local","done");
+  }finally{vi.unstubAllGlobals()}
+});

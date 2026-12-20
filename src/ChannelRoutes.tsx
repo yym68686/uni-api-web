@@ -17,7 +17,7 @@ import {
   ChannelBindingActions,
   RemoveConfiguredBinding,
 } from "./ChannelBindingActions";
-import type { ManagedChannel } from "./channelManagement";
+import type { ConfiguredCheck, ManagedChannel } from "./channelManagement";
 import { channelMembers,configuredModelChecks,configuredToolUseResult,useConfiguredChecks,useChannelManagement } from "./channelManagement";
 import { ChannelModelSelection, splitChannelModels, modelIsAvailable, unavailableModelChanges, retainedOnlyModels } from "./ChannelModelSelection";
 import { importModelLabel, modelIsDefaultSelected, probeHasWarning } from "./sub2apiResults";
@@ -42,6 +42,7 @@ import { ModelAliases, aliasMappings } from "./ModelAliases";
 import type { ModelAlias } from "./ModelAliases";
 import type { KeyInfo, ModelPrice } from "./types";
 import type { ChannelRoute } from "./channelRouteData";
+import { directSource, type CustomChannel } from "./customChannels";
 import { RouteGroupSettings } from "./RouteGroupSettings";
 import {
   ModelPositions,
@@ -251,6 +252,7 @@ export function RouteModelTable({
 
 export function ConfiguredChannelDialog({
   item: group,
+  custom,
   close,
   initialEdit,
   initialSourceId,
@@ -262,6 +264,7 @@ export function ConfiguredChannelDialog({
   catalog,
 }: {
   item: ManagedChannel;
+  custom?: CustomChannel;
   close: () => void;
   initialEdit?: ChannelRoute[];
   initialSourceId?: string;
@@ -282,7 +285,7 @@ export function ConfiguredChannelDialog({
   // A site binding carries identity only and may have an empty model list.
   // Hydrate from the already-loaded live inventory instead of treating it as
   // the channel definition or allowing it to hide the saved routes.
-  const item = inventory.data?.data.find(m=>m.source_id===member.source_id&&m.provider===member.provider) || member;
+  const item = custom ? member : inventory.data?.data.find(m=>m.source_id===member.source_id&&m.provider===member.provider) || member;
   const accounts = useSubGroupAccounts(boundGroups(item), true, !!catalog);
   const sources = members.map((m) => m.source_id);
   const keyDirectories = useChannelImportKeys(sources);
@@ -304,15 +307,22 @@ export function ConfiguredChannelDialog({
   const initializedEdit = useRef(initialAdd?.editingProvider ? `${initialAdd.source}:${initialAdd.key}:${initialAdd.editingProvider}` : "");
   const [selectedOverride, setSelected] = useState<string[]|null>(initialAdd?.models || null);
   const [aliases, setAliases] = useState<ModelAlias[]>(initialAdd?.aliases || []);
+  const evidence=custom?{...item,source_id:directSource}:item;
   const modelOptions = [
     ...new Set([...item.models, ...(selectedOverride||[]), ...aliases.map(a=>a.upstream),
-      ...(catalog ? catalog.models.map(m => m.model) : SUB_MODELS),
+      ...(catalog ? catalog.models.map(m => m.model) : custom? []:SUB_MODELS),
       ...providerRoutes(routes[sources.indexOf(item.source_id)]?.data?.data||[],[item.provider]).flatMap(r=>[r.model,r.upstream_model||r.model]),
-      ...(catalog ? [] : (toolChecks.data?.data||[]).filter(c=>c.source_id===item.source_id&&c.provider===item.provider&&(c.kind==="model"||c.kind==="availability")).map(c=>c.model))]),
+      ...(catalog ? [] : (toolChecks.data?.data||[]).filter(c=>c.source_id===evidence.source_id&&c.provider===item.provider&&(c.kind==="model"||c.kind==="availability")).map(c=>c.model))]),
   ];
-  const allChecks=configuredModelChecks(item,accounts.data?.data||[],toolChecks.data?.data||[],modelOptions);
-  const toolTarget={tool_use:configuredToolUseResult(item,accounts.data?.data||[],toolChecks.data?.data||[],modelOptions)};
-  const quality=configuredQualityResult(item,accounts.data?.data||[],toolChecks.data?.data||[]);
+  // Legacy single-probe results are still valid until a credential change.
+  const results=[...(toolChecks.data?.data||[])];
+  if(custom)for(const [model,check] of Object.entries(custom.checks||{})){
+    results.push({model,source_id:directSource,provider:item.provider,fingerprint:item.probe_fingerprint||"",kind:"availability",state:"done",message:check.message||"",
+      result:{model,checked_at:check.checked_at,availability:{status:check.status,duration_ms:check.duration_ms}}} as ConfiguredCheck);
+  }
+  const allChecks=configuredModelChecks(evidence,accounts.data?.data||[],results,modelOptions);
+  const toolTarget={tool_use:configuredToolUseResult(evidence,accounts.data?.data||[],toolChecks.data?.data||[],modelOptions)};
+  const quality=configuredQualityResult(evidence,accounts.data?.data||[],toolChecks.data?.data||[]);
   const checkByModel = new Map(allChecks.map(check => [check.model, check]));
   const canSelectModel=(model:string)=>!toolDefaultsPending&&!toolDefaultsError&&modelIsAvailable(checkByModel.get(model));
   const selected=selectedOverride ?? (catalog ? [] : item.models.filter(model=>canSelectModel(model)&&modelIsDefaultSelected(checkByModel.get(model))&&!toolUseFailed(toolTarget,model)));
@@ -468,7 +478,7 @@ export function ConfiguredChannelDialog({
     return {part,name:group.name,scope:batchScope||{kind:"configured",source:item.source_id,provider:item.provider},originals,aliases:renamed,models:desired,retainedOnly:retainedOnlyModels(desired,savedModels,up=>allChecks.some(c=>resolve(c.model)===up&&canSelectModel(c.model))),positions:selectedModelPositions(mapping.models,activePositions,Math.min(position,positions)),anchor:{source:item.source_id,key,provider:editingProvider,revision:options.data?.revision||""}};
   }
   function batchButton(part:BatchPart,section?:string) {
-    if(!editingProvider)return undefined;
+    if(!editingProvider || custom)return undefined;
     return <ChannelBatchApply section={section} draft={()=>batchDraft(part)}
       disabled={busy||detecting||staleDraft||Object.keys(protocolChoices).length>0||invalidModels.length>0||toolDefaultsPending||toolDefaultsError||inventory.isPending||options.isFetching||options.isError||!options.data||!key||(part!=="models"&&!!mapping.error)||((part==="all"||part==="positions")&&!mapping.models.length)}
       onApplied={()=>{if (catalog || initialEdit) close(); else { setSuccess("批量操作结果已更新，请核对各来源接入状态。"); setAdding(false); }}}/>;
@@ -494,6 +504,7 @@ export function ConfiguredChannelDialog({
     const body = JSON.stringify({
       source_id: item.source_id,
       provider: item.provider,
+      ...(custom ? {custom_id:custom.id, custom_revision:custom.revision}:{}),
       ...(editingProvider ? { edit_provider: editingProvider } : {}),
       api_key_id: key,
       revision: options.data.revision,
@@ -555,7 +566,7 @@ export function ConfiguredChannelDialog({
     setError("");
     try {
       await controlRequest("/v1/channel-management/checks", { method: "POST",
-        body: JSON.stringify({ kind: "availability", manual: true, targets: [{ source_id: item.source_id, provider: item.provider, models: [model] }] }),
+        body: JSON.stringify({ kind: "availability", manual: true, targets: [{ source_id: evidence.source_id, provider: item.provider, models: [model] }] }),
       });
       await toolChecks.refetch();
     } catch (error) {
@@ -843,8 +854,8 @@ export function ConfiguredChannelDialog({
                       ? `已添加到 ${counts.partial ? "至少 " : ""}${counts.count} 个 API key`
                       : "已保存接入"}
                   </h3>
-                  <ChannelBatchApply remove draft={()=>batchDraft("delete")} disabled={busy||!counts?.count||counts.partial}
-                    onApplied={()=>{setSuccess("批量删除结果已更新，请核对各来源接入状态。");if(initialEdit)close();}}/>
+                  {!custom && <ChannelBatchApply remove draft={()=>batchDraft("delete")} disabled={busy||!counts?.count||counts.partial}
+                    onApplied={()=>{setSuccess("批量删除结果已更新，请核对各来源接入状态。");if(initialEdit)close();}}/>}
                 </div>
                 <ChannelRoutes
                   key={item.source_id}
@@ -1105,7 +1116,7 @@ export function ConfiguredChannelDialog({
         >
           {content}
           {addingToGroup && <RouteGroupSettings source={item.source_id} sourceName={item.source_name}
-            channel={{name:item.provider,models:item.models}} close={() => setAddingToGroup(false)} />}
+            channel={{name:item.provider,models:item.models,customId:custom?.id,displayName:custom?.name}} close={() => setAddingToGroup(false)} />}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
