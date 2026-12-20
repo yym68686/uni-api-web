@@ -54,8 +54,23 @@ func TestCustomChannelSavedAndAttachedIndependently(t *testing.T) {
 		return w.Body.String()
 	}
 	path := customChannelsPath + "/" + id
+	if got := call("PUT", path, definition, auth, 200); !strings.Contains(got, `"multiplier":1`) {
+		t.Fatal("legacy create must default to 1")
+	}
 	call("PUT", path, definition, auth, 200)
-	call("PUT", path, definition, auth, 200)
+	another := customChannelsPath + "/a51debf3-34bd-4238-80d2-7d4e63bcf8df"
+	create := func(value string) string {
+		return `{"definition":` + strings.Replace(definition, "测试渠道", "第二渠道", 1) + `,"multiplier":` + value + `}`
+	}
+	for _, invalid := range []string{"null", "-0.02", `"0.5"`, "false"} {
+		call("PUT", another, create(invalid), auth, 400)
+	}
+	call("PUT", another, create("0.025"), auth, 200)
+	call("PUT", another, create("0.025"), auth, 200)
+	call("PUT", another, create("1"), auth, 409)
+	if got := call("GET", another, "", auth, 200); !strings.Contains(got, `"multiplier":0.025`) {
+		t.Fatal("create lost channel multiplier")
+	}
 	call("PUT", path, definition, other, 409)
 	call("PUT", path, strings.Replace(definition, "only-server-credential", "replacement", 1), auth, 409)
 	if catalog := call("GET", customChannelsPath, "", auth, 200); !strings.Contains(catalog, "public-model") || strings.Count(catalog, id) != 1 {
@@ -89,6 +104,25 @@ func TestCustomChannelSavedAndAttachedIndependently(t *testing.T) {
 		t.Fatal("check did not persist")
 	}
 
+	var initial struct {
+		Revision   string         `json:"revision"`
+		Definition map[string]any `json:"definition"`
+		Multiplier float64        `json:"multiplier"`
+	}
+	if err := json.Unmarshal([]byte(call("GET", path, "", auth, 200)), &initial); err != nil || initial.Multiplier != 1 {
+		t.Fatal("legacy edit must default to 1")
+	}
+	initial.Multiplier = -1
+	call("PATCH", path, mustJSON(initial), auth, 400)
+	initial.Multiplier = 0
+	call("PATCH", path, mustJSON(initial), auth, 200)
+	call("PATCH", path, mustJSON(initial), auth, 200)
+	initial.Multiplier = 1
+	call("PATCH", path, mustJSON(initial), auth, 409)
+	if body := call("GET", customChannelsPath, "", auth, 200); !strings.Contains(body, `"multiplier":0,`) || !strings.Contains(body, `"status":"success"`) {
+		t.Fatal("free rate or existing check lost")
+	}
+
 	for _, fixture := range []struct {
 		name      string
 		providers map[string][]string
@@ -118,7 +152,7 @@ func TestCustomChannelSavedAndAttachedIndependently(t *testing.T) {
 			}
 			if in.Action == "create_channel" {
 				var doc map[string]any
-				if json.Unmarshal(in.Definition, &doc) != nil || doc["provider"] != customProvider(id) || doc["api"] != "only-server-credential" {
+				if json.Unmarshal(in.Definition, &doc) != nil || doc["provider"] != customProvider(id) || doc["api"] != "only-server-credential" || doc["multiplier"] != nil {
 					t.Fatal("gateway did not receive the stored channel")
 				}
 			} else if in.Channels == nil || strings.Join(*in.Channels, ",") != "existing,"+customProvider(id) ||
@@ -182,10 +216,21 @@ func TestCustomChannelSavedAndAttachedIndependently(t *testing.T) {
 	if json.Unmarshal([]byte(call("GET", path, "", auth, 200)), &saved) != nil {
 		t.Fatal("edit read failed")
 	}
+	changeRate := mustJSON(map[string]any{"definition": saved.Definition, "revision": saved.Revision, "multiplier": 0.35})
+	call("PATCH", path, changeRate, auth, 200)
+	if !strings.Contains(call("GET", checksPath, "", auth, 200), "extra-6") {
+		t.Fatal("multiplier change invalidated detection evidence")
+	}
+	if json.Unmarshal([]byte(call("GET", path, "", auth, 200)), &saved) != nil {
+		t.Fatal("edit read failed")
+	}
 	saved.Definition["api"] = "replacement"
 	call("PATCH", path, mustJSON(saved), auth, 200)
 	call("PATCH", path, mustJSON(saved), auth, 200)
 	if strings.Contains(call("GET", checksPath, "", auth, 200), "extra-6") {
 		t.Fatal("rotated key inherited old evidence")
+	}
+	if !strings.Contains(call("GET", path, "", auth, 200), `"multiplier":0.35`) {
+		t.Fatal("legacy edit reset multiplier")
 	}
 }

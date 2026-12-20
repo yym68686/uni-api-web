@@ -18,6 +18,7 @@ export type CustomChannel = {
   id: string;
   name: string;
   models: string[];
+  multiplier?: number;
   checks: Record<string, CustomChannelCheck>;
   rules?: Record<string,boolean>;
   revision?: string;

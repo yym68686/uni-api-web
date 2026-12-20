@@ -9,7 +9,7 @@ import (
 )
 
 func TestManagementCustomChannelsMergeAndFilter(t *testing.T) {
-	channel := customChannel{ID: "manual-id", Name: "手动渠道", Models: []string{"manual-model"},
+	channel := customChannel{ID: "manual-id", Multiplier: 0.025, Name: "手动渠道", Models: []string{"manual-model"},
 		Checks: map[string]customChannelCheck{"manual-model": {Status: "success", CheckedAt: 42}}}
 	in := managementQueryInput{CustomChannels: []customChannel{channel}, Imports: []subInstalledChannel{}}
 	base := managementQueryFilters{GroupStatus: "all", AccountID: "__unassigned__", Model: "manual-model", Availability: "success"}
@@ -40,6 +40,8 @@ func TestManagementCustomChannelsMergeAndFilter(t *testing.T) {
 			{func(*managementQueryFilters) {}, 1},
 			{func(f *managementQueryFilters) { f.Search = "manual-model" }, 1},
 			{func(f *managementQueryFilters) { f.AccountID = "site" }, 0},
+			{func(f *managementQueryFilters) { f.MaxRate = "0.025" }, 1},
+			{func(f *managementQueryFilters) { f.MaxRate = "0.024" }, 0},
 			{func(f *managementQueryFilters) { f.Model = "missing" }, 1},
 		} {
 			f := base
@@ -99,6 +101,9 @@ func TestManagementCustomChannelEpochPagingAndOwnerScope(t *testing.T) {
 		snapshot.Proof.Epochs["console_custom_channels"] == before.Epochs["console_custom_channels"] {
 		t.Fatalf("manual channels missing from fresh page or batch count: total=%d eligible=%d err=%v", snapshot.Page.Total, snapshot.Page.EligibleCount, err)
 	}
+	if first := snapshot.Page.Rows[0]; first.Target.Billing == nil || first.Target.Billing.Source != "manual" || first.Target.Billing.Rate == nil || *first.Target.Billing.Rate != 1 || first.Custom.Multiplier != 1 {
+		t.Fatal("manual rows must report the default rate")
+	}
 	if !s.rememberManagementPagingPlanMode("owner", f, snapshot, true) {
 		t.Fatal("page directory was not retained")
 	}
@@ -117,6 +122,17 @@ func TestManagementCustomChannelEpochPagingAndOwnerScope(t *testing.T) {
 	after, _, err := s.managementReadProof(ctx, db, "owner")
 	if err != nil || after.Epochs["console_custom_channels"] == snapshot.Proof.Epochs["console_custom_channels"] {
 		t.Fatalf("updated detection results did not invalidate the previous page: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE console_custom_channels SET multiplier=0.15 WHERE id='manual-1'`); err != nil {
+		t.Fatal(err)
+	}
+	updated, _, err := s.managementReadProof(ctx, db, "owner")
+	if err != nil || updated.Epochs["console_custom_channels"] == after.Epochs["console_custom_channels"] {
+		t.Fatal("editing a multiplier must invalidate cached pages")
+	}
+	fast, err := s.readManagementQuerySnapshot(ctx, "owner", managementQueryFilters{GroupStatus: "all", Sort: "asc"}, "", false)
+	if err != nil || fast.Page.Rows[0].Custom == nil || fast.Page.Rows[0].Custom.ID != "manual-1" || fast.Page.Rows[0].Custom.Multiplier != 0.15 || !slices.Contains(fast.Page.Rates, 0.15) {
+		t.Fatalf("manual rate missing from sorted page or filter: %v", err)
 	}
 	foreign, err := s.readManagementQuerySnapshot(ctx, "foreign", f, "", false)
 	if err != nil || foreign.Page.Total != 1 || foreign.Page.Rows[0].Custom == nil || foreign.Page.Rows[0].Custom.ID != "manual-27" {

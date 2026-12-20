@@ -41,6 +41,18 @@ const configured: ManagedChannel = {
   engine: "gpt",
 };
 
+it.each([0, 0.025, 1])("uses the manual channel multiplier %s across models without applying a site coefficient", (rate) => {
+  const manual = { ...target, rate_coefficient: 0.2, billing: { source: "manual", rate, checked_at: 0 } };
+  render(<BillingRate target={manual} model="luna" />);
+  expect(screen.getByText(String(rate))).toBeVisible();
+  expect(screen.getByText(rate === 1 ? "默认" : "手动")).toBeVisible();
+  expect(screen.queryByText(/公布分组倍率/)).toBeNull();
+  const result = billingRate(manual,"luna",configured);
+  expect(result).toMatchObject({ rate, minimum: rate, observed: false, mismatch: false });
+  expect(matchesBillingRateFilter(result,String(rate))).toBe(true);
+  expect(matchesBillingRateFilter(result,"mismatch")).toBe(false);
+});
+
 it("shows receipt rate with a discrepancy annotation only in management", () => {
   render(<BillingRate target={target} model="luna" />);
   expect(screen.getByText("3")).toBeVisible();

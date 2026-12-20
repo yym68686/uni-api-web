@@ -49,6 +49,8 @@ func managementCustomRow(channel *customChannel, row managementQueryRow, model s
 	row.ID = "custom:" + channel.ID
 	row.Custom = channel
 	row.Target.Name = channel.Name
+	row.Target.Rate = channel.Multiplier
+	row.Target.Billing = &subBilling{Source: "manual", Rate: &channel.Multiplier}
 	row.Account = subAccount{Name: "未归属渠道", State: "idle", Targets: []subTarget{}}
 	row.Target.Active, row.Target.State = true, "idle"
 	row.AccountIDs = []string{}

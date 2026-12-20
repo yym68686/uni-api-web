@@ -10,7 +10,10 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CreateChannel } from "./CreateChannel";
 
-let mutations: { url: string; body: Record<string, unknown> }[];
+let mutations: {
+  url: string;
+  body: { definition: Record<string, unknown>; multiplier: number };
+}[];
 let responseStatus: number;
 let loseACK: boolean;
 beforeEach(() => {
@@ -32,8 +35,9 @@ beforeEach(() => {
         return new Response("渠道名称已存在。", { status: responseStatus });
       return Response.json({
         id: url.split("/").at(-1),
-        name: body.provider,
-        models: body.model,
+        name: body.definition.provider,
+        models: body.definition.model,
+        multiplier: body.multiplier,
         checks: {},
       });
     }),
@@ -81,28 +85,40 @@ it("saves an independent channel with no source, group or calling key", async ()
   expect(screen.queryByLabelText("路由分组")).toBeNull();
   expect(screen.queryByLabelText("调用 API key")).toBeNull();
   expect(screen.getByLabelText("渠道引擎")).toHaveValue("auto");
+  expect(screen.getByRole("spinbutton", { name: "倍率" })).toHaveValue(1);
   await fill(user);
   await user.selectOptions(screen.getByLabelText("渠道引擎"), "auto");
   await user.click(screen.getByRole("button", { name: "保存渠道" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(mutations).toHaveLength(1);
-  expect(mutations[0].body).toMatchObject({
+  expect(mutations[0].body.multiplier).toBe(1);
+  expect(mutations[0].body.definition).toMatchObject({
     model: [
       "vendor/upstream-model",
       "second-model",
       { "vendor/upstream-model": "public-model" },
     ],
   });
-  expect(mutations[0].body).not.toHaveProperty("engine");
+  expect(mutations[0].body.definition).not.toHaveProperty("engine");
+  expect(mutations[0].body.definition).not.toHaveProperty("multiplier");
 });
 
 it("preserves the definition after rejection and retries the same operation after losing a receipt", async () => {
   const user = await mount();
   await fill(user);
+  const multiplier = screen.getByRole("spinbutton", { name: "倍率" });
+  for (const value of ["", "-1"]) {
+    fireEvent.change(multiplier, { target: { value } });
+    await user.click(screen.getByRole("button", { name: "保存渠道" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("倍率");
+    expect(mutations).toHaveLength(0);
+  }
+  fireEvent.change(multiplier, { target: { value: "0.025" } });
   responseStatus = 409;
   await user.click(screen.getByRole("button", { name: "保存渠道" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("渠道名称已存在");
   expect(screen.getByLabelText("渠道名称")).toBeEnabled();
+  expect(multiplier).toHaveValue(0.025);
   responseStatus = 200;
   loseACK = true;
   await user.click(screen.getByRole("button", { name: "保存渠道" }));
@@ -114,12 +130,15 @@ it("preserves the definition after rejection and retries the same operation afte
   await user.click(screen.getByRole("button", { name: "核对保存结果" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(mutations).toHaveLength(3);
+  expect(mutations[1].body.multiplier).toBe(0.025);
   expect(mutations[2]).toEqual(mutations[1]);
 });
 
 it("saves advanced YAML with platform credentials", async () => {
   const user = await mount();
+  fireEvent.change(screen.getByLabelText("倍率"), { target: { value: "0" } });
   await user.click(screen.getByRole("button", { name: "高级配置" }));
+  expect(screen.getByLabelText("倍率")).toHaveValue(0);
   fireEvent.change(screen.getByLabelText("渠道配置 · JSON / YAML"), {
     target: {
       value: [
@@ -134,7 +153,8 @@ it("saves advanced YAML with platform credentials", async () => {
   });
   await user.click(screen.getByRole("button", { name: "保存渠道" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(mutations[0].body).toMatchObject({
+  expect(mutations[0].body.multiplier).toBe(0);
+  expect(mutations[0].body.definition).toMatchObject({
     provider: "aws-test",
     engine: "aws",
     aws_secret_key: "fixture-secret",
@@ -197,8 +217,8 @@ it("fetches draft models without saving a channel, refreshes the whole catalog a
   expect(screen.queryByRole("checkbox")).toBeNull();
   await user.click(screen.getByRole("button", { name: "保存渠道" }));
   await waitFor(() => expect(mutations).toHaveLength(1));
-  expect(mutations[0].body.engine).toBe("codex");
-  expect(mutations[0].body.model).toEqual([
+  expect(mutations[0].body.definition.engine).toBe("codex");
+  expect(mutations[0].body.definition.model).toEqual([
     "upstream-a",
     "upstream-b",
     { "upstream-a": "public-a" },

@@ -93,6 +93,9 @@ func mixedRateBindings(row managementQueryRow) bool {
 // Preserve the raw advertised-vs-receipt discrepancy filter. Numeric
 // thresholds and ordering use only comparable official-price multiples.
 func managementCostRate(row managementQueryRow, model string, now int64) managementRate {
+	if billing := row.Target.Billing; billing != nil && billing.Source == "manual" {
+		return managementRate{Rate: subValidCost(billing.Rate)}
+	}
 	if mixedRateBindings(row) {
 		return managementRate{}
 	}

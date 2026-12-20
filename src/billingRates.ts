@@ -42,6 +42,14 @@ export function billingRate(
   model = "",
   configured?: ManagedChannel,
 ) {
+  if (target?.billing?.source === "manual" && validRate(target.billing.rate)) {
+    const rate = target.billing.rate;
+    return {
+      rate, minimum: rate, quote: undefined, model: undefined,
+      advertised: null, groupRate: null, coefficient: 1,
+      observed: false, observedAt: null, mismatch: false,
+    };
+  }
   const groups = new Set(
     (configured?.members?.length ? configured.members : configured ? [configured] : [])
       .flatMap((member) => boundGroups(member))

@@ -2853,6 +2853,7 @@ nav > button.active > svg {
 .create-channel-body small {font-size:11px;line-height:1.7;color:var(--muted);}
 .create-channel-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}
 .create-channel-mode {display:flex;gap:6px;border-bottom:1px solid var(--line);padding-bottom:7px;}
+@media(min-width:441px){.create-channel-upstream{grid-template-columns:minmax(0,3fr) minmax(90px,1fr);}}
 @media(max-width:440px){.create-channel-grid{grid-template-columns:minmax(0,1fr);}}
 
 .sub-route-table { overflow-x: auto; margin: 16px 0; }

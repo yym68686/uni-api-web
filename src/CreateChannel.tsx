@@ -12,6 +12,7 @@ import {
 } from "./creationModelMapping";
 import type { ModelAlias } from "./ModelAliases";
 import { Spinner } from "./ui";
+import { validRate } from "./costRates";
 import { automaticChannelDocument } from "./channelProtocol";
 import { CompactDialogHeader } from "./CompactDialog";
 import {
@@ -68,12 +69,15 @@ export function CreateChannel({
 }: {
   channel?: CustomChannel;
   user: string;
-  onSaved: () => void;
+  onSaved: (channel: CustomChannel) => void;
 }) {
   const cache = useQueryClient();
   const [rules, setRules] = useState<Record<string, boolean>>({});
   const [changes, setChanges] = useState<Record<string, boolean>>({});
   const [revision, setRevision] = useState("");
+  const [multiplier, setMultiplier] = useState("1");
+  const rate = Number(multiplier);
+  const rateValid = multiplier.trim() !== "" && validRate(rate);
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Document>(initialDocument);
   const [knownModels, setKnownModels] = useState<string[]>([]);
@@ -168,6 +172,7 @@ export function CreateChannel({
   }
   function clearDraft() {
     setDraft(initialDocument());
+    setMultiplier("1");
     setRaw("");
     setKeyText("");
     setKnownModels([]);
@@ -244,12 +249,15 @@ export function CreateChannel({
     let operation = pending;
     try {
       if (!operation) {
+        if (!rateValid) throw Error("倍率必须是大于或等于 0 的数字");
         const definition = automaticChannelDocument(readDocument());
         operation = {
           id: channel?.id || crypto.randomUUID(),
-          body: JSON.stringify(
-            channel ? { revision, definition, rules: changes } : definition,
-          ),
+          body: JSON.stringify({
+            definition,
+            multiplier: rate,
+            ...(channel ? { revision, rules: changes } : {}),
+          }),
         };
         setPending(operation);
       }
@@ -263,12 +271,14 @@ export function CreateChannel({
       );
       if (saved?.id !== operation.id || !Array.isArray(saved.models))
         throw new Error("未收到保存回执。");
+      if (saved.multiplier !== rate)
+        throw new Error("保存回执中的倍率与提交值不一致。");
       void cache.invalidateQueries({ queryKey: customChannelsKey(user) });
       void cache.invalidateQueries({ queryKey: ["management-query", user] });
       setPending(null);
       clearDraft();
       setOpen(false);
-      onSaved();
+      onSaved(saved);
     } catch (error) {
       const detail = error instanceof Error ? error.message : "保存失败";
       if (
@@ -296,10 +306,12 @@ export function CreateChannel({
       const data = await controlRequest<{
         revision: string;
         definition: Document;
+        multiplier?: number;
         rules: Record<string, boolean>;
       }>(`${customChannelsPath}/${id}`, { signal: AbortSignal.timeout(15000) });
       const models = readCreationModels(data.definition.model);
       setDraft(data.definition);
+      setMultiplier(String(data.multiplier ?? 1));
       setKnownModels(models.originals);
       setAliases(models.aliases);
       setKeyText(String(data.definition.api || ""));
@@ -320,6 +332,24 @@ export function CreateChannel({
       setMessage("");
     }
   }
+  const multiplierField = (
+    <label>
+      倍率
+      <input
+        type="number"
+        min="0"
+        step="any"
+        required
+        inputMode="decimal"
+        aria-invalid={!rateValid}
+        value={multiplier}
+        onChange={(e) => {
+          setMultiplier(e.target.value);
+          setMessage("");
+        }}
+      />
+    </label>
+  );
   const engine = String(draft.engine ?? "auto");
   const cloudFields =
     engine === "aws"
@@ -382,16 +412,19 @@ export function CreateChannel({
                 </button>
               </div>
               {advanced ? (
-                <label>
-                  渠道配置 · JSON / YAML
-                  <textarea
-                    aria-label="渠道配置 · JSON / YAML"
-                    className="create-channel-raw"
-                    spellCheck={false}
-                    value={raw}
-                    onChange={(e) => setRaw(e.target.value)}
-                  />
-                </label>
+                <>
+                  {multiplierField}
+                  <label>
+                    渠道配置 · JSON / YAML
+                    <textarea
+                      aria-label="渠道配置 · JSON / YAML"
+                      className="create-channel-raw"
+                      spellCheck={false}
+                      value={raw}
+                      onChange={(e) => setRaw(e.target.value)}
+                    />
+                  </label>
+                </>
               ) : (
                 <>
                   <div className="create-channel-grid">
@@ -420,15 +453,18 @@ export function CreateChannel({
                       </select>
                     </label>
                   </div>
-                  <label>
-                    上游地址
-                    <input
-                      value={String(draft.base_url)}
-                      placeholder="https://api.example.com/v1/responses"
-                      onChange={(e) => edit("base_url", e.target.value)}
-                      spellCheck={false}
-                    />
-                  </label>
+                  <div className="create-channel-grid create-channel-upstream">
+                    <label>
+                      上游地址
+                      <input
+                        value={String(draft.base_url)}
+                        placeholder="https://api.example.com/v1/responses"
+                        onChange={(e) => edit("base_url", e.target.value)}
+                        spellCheck={false}
+                      />
+                    </label>
+                    {multiplierField}
+                  </div>
                   <label>
                     上游 API key
                     <textarea

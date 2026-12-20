@@ -699,7 +699,7 @@ function ManagementChannelDrawer({
   onOpenChannel,
   onSaved,
 }: {
-  onSaved:()=>void;
+  onSaved:(channel:CustomChannel)=>void;
   row: ManagementRow;
   prices?: ModelPrice[];
   imports: InstalledChannel[];
@@ -2528,7 +2528,15 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
           initialAdd={configuredDialog.draft} submitAdd={submit} close={() => setConfiguredDialog(null)} />;
       })()}
       {managementDetail && (
-        <ManagementChannelDrawer onSaved={notifyCustomSaved}
+        <ManagementChannelDrawer onSaved={saved=>{
+          // A rate edit can move the channel off this page or outside the active filter.
+          setManagementDetail(previous=>{
+            if(!previous || previous.custom_channel?.id!==saved.id || saved.multiplier==null)return previous;
+            return {...previous, custom_channel:{...previous.custom_channel,name:saved.name,multiplier:saved.multiplier},
+              target:{...previous.target,name:saved.name,rate:saved.multiplier,billing:{rate:saved.multiplier,source:"manual",checked_at:0}}};
+          });
+          notifyCustomSaved();
+        }}
           row={rows.find(row => row.id === managementDetail.id) || managementDetail}
           owner={user}
           imports={displayedPage?.context.imports || []}

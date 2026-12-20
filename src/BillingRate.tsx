@@ -15,7 +15,8 @@ export function BillingRate({
   compact?: boolean;
 }) {
   const { rate, quote, model: upstream, mismatch, advertised, coefficient, groupRate } = billingRate(target, model, configured);
-  const description = [
+  const manual = target.billing?.source === "manual" && rate != null;
+  const description = manual ? `渠道倍率 ${rate}×，用于渠道管理的价格对比、筛选和排序。` : [
     rate != null
       ? "按官方标价归一化，显示已知分项的最高倍率" + (model ? "" : "，跨模型取最高值")
       : groupRate != null ? `默认倍率 ${rateText(groupRate, 8)}×（分组倍率）` : "默认倍率 1×（分组倍率未提供或无法确定）",
@@ -25,7 +26,7 @@ export function BillingRate({
   ].join("\n");
   const content = <span className="mono management-metric normalized-cost">
     <span>{rateText(rate ?? groupRate ?? 1)}</span>
-    <small>{channelBillingMarker[quote?.source ?? "default"]}</small>
+    <small>{manual ? (rate === 1 ? "默认" : "手动") : channelBillingMarker[quote?.source ?? "default"]}</small>
     {mismatch && <CircleAlert className="negative" aria-label="倍率不一致" size={12} />}
   </span>;
   return compact

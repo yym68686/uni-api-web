@@ -201,6 +201,9 @@ var customChannelsSQL string
 //go:embed migrations/0052_direct_checks.sql
 var directChecksSQL string
 
+//go:embed migrations/0053_custom_channel_multiplier.sql
+var customChannelMultiplierSQL string
+
 //go:embed migrations/0051_custom_channel_management_epoch.sql
 var customChannelManagementEpochSQL string
 
@@ -259,6 +262,7 @@ func controlMigrations() []controlMigration {
 		{"0050_custom_channels", customChannelsSQL, nil},
 		{"0051_custom_channel_management_epoch", customChannelManagementEpochSQL, []string{"console_custom_channels", "console_management_view_epoch"}},
 		{"0052_direct_checks", directChecksSQL, []string{"console_custom_channels", "console_management_view_epoch", "console_model_fingerprints"}},
+		{"0053_custom_channel_multiplier", customChannelMultiplierSQL, []string{"console_custom_channels", "console_management_view_epoch"}},
 	}
 }
 

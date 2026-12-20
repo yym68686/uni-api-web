@@ -1660,8 +1660,8 @@ it("opens the shared drawer and tests all seven selected models on a saved six-m
   };
   const checks=models.map(model=>({model,state:"idle",message:"",result:null}));
   const row={...rows[0],id:"custom:local",account:{...account,id:"",name:"未归属渠道"},accountIds:[],
-    configured:{...configured,members:[configured]},custom_channel:{id:"local",name,models,checks:{},revision:"catalog-1"},
-    target:{...target(0),key_id:0,name,channel:configured.provider,models:checks},checks};
+    configured:{...configured,members:[configured]},custom_channel:{id:"local",name,models,checks:{},revision:"catalog-1",multiplier:0.025},
+    target:{...target(0),key_id:0,name,channel:configured.provider,models:checks,billing:{rate:0.025,source:"manual",checked_at:0}},checks};
   const writes:{path:string;body:unknown}[]=[];
   vi.stubGlobal("fetch",vi.fn(async(input:string,init?:RequestInit)=>{
     const path=new URL(input).pathname;
@@ -1676,7 +1676,7 @@ it("opens the shared drawer and tests all seven selected models on a saved six-m
     if(path.endsWith("/sources"))return Response.json({data:[{id:"fugue",name:"Fugue"}]});
     if(path.endsWith("/detection-settings"))return Response.json({disabled:[]});
     if(path.endsWith("/accounts/progress"))return idleProgress();
-    if(path.endsWith("/custom/local"))return Response.json({definition:{provider:name,api:"••••••••",model:models},revision:"catalog-1",rules:{tool:true}});
+    if(path.endsWith("/custom/local"))return Response.json({multiplier:0.025,definition:{provider:name,api:"••••••••",model:models},revision:"catalog-1",rules:{tool:true}});
     return Response.json({data:[],keys:[],channels:[],revision:"one"});
   }));
   mount(owner);
@@ -1686,13 +1686,16 @@ it("opens the shared drawer and tests all seven selected models on a saved six-m
   const drawer=within(await screen.findByRole("dialog",{name}));
   expect(drawer.getByText("渠道概览")).toBeVisible();
   expect(drawer.queryByText("加入分组")).toBeNull();
+  expect(drawer.getByText("0.025")).toBeVisible();
   await user.click(drawer.getByRole("button",{name:"编辑渠道"}));
   expect(await screen.findByDisplayValue(name)).toBeVisible();
+  expect(screen.getByRole("spinbutton",{name:"倍率"})).toHaveValue(0.025);
   expect(screen.queryByLabelText("uni-api 来源")).toBeNull();
   await user.click(screen.getByRole("button",{name:"取消"}));
   await user.click(screen.getByRole("button",{name:"关闭渠道详情"}));
   expect(writes).toEqual([]);
   expect(getRow().getByRole("switch")).toBeEnabled();
+  expect(getRow().getByText("0.025")).toBeVisible();
   await user.click(getRow().getByText("检测已选 7 个模型"));
   await waitFor(()=>expect(writes).toHaveLength(1));
   expect(writes[0]).toMatchObject({path:"/analytics/v1/channel-management/checks",body:{

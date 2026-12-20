@@ -21,11 +21,12 @@ var customChannelID = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[
 var customChannelName = regexp.MustCompile("^[\\p{L}\\p{N}_.-]+$")
 
 type customChannel struct {
-	Rules    map[string]bool   `json:"rules,omitempty"`
-	Revision string            `json:"revision"`
-	Scope    string            `json:"probe_fingerprint"`
-	Engine   string            `json:"engine"`
-	Mappings map[string]string `json:"model_mappings,omitempty"`
+	Multiplier float64           `json:"multiplier"`
+	Rules      map[string]bool   `json:"rules,omitempty"`
+	Revision   string            `json:"revision"`
+	Scope      string            `json:"probe_fingerprint"`
+	Engine     string            `json:"engine"`
+	Mappings   map[string]string `json:"model_mappings,omitempty"`
 
 	ID            string                        `json:"id"`
 	Name          string                        `json:"name"`
@@ -98,7 +99,7 @@ func (s *Service) listCustomChannels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *controlStore) readCustomChannelsFrom(ctx context.Context, db controlQueryDB, owner string) ([]customChannel, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id,name,models,checks,revision,probe_identity,encrypted_definition FROM console_custom_channels WHERE owner=$1 ORDER BY created_at,id`, owner)
+	rows, err := db.QueryContext(ctx, `SELECT id,name,models,checks,revision,probe_identity,encrypted_definition,multiplier FROM console_custom_channels WHERE owner=$1 ORDER BY created_at,id`, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +109,7 @@ func (s *controlStore) readCustomChannelsFrom(ctx context.Context, db controlQue
 		var c customChannel
 		var models, checks []byte
 		var identity, encrypted string
-		if err = rows.Scan(&c.ID, &c.Name, &models, &checks, &c.Revision, &identity, &encrypted); err != nil {
+		if err = rows.Scan(&c.ID, &c.Name, &models, &checks, &c.Revision, &identity, &encrypted, &c.Multiplier); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal(models, &c.Models); err != nil {
@@ -145,16 +146,30 @@ func (s *Service) saveCustomChannel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "无效的渠道标识", http.StatusBadRequest)
 		return
 	}
-	var def map[string]any
-	if !decodeConfiguration(w, r, &def) {
+	var payload map[string]any
+	if !decodeConfiguration(w, r, &payload) {
 		return
+	}
+	// Older clients PUT the gateway definition directly. New clients keep
+	// console metadata outside it, like the existing PATCH envelope.
+	def := payload
+	var multiplier *float64
+	if r.Method == "PATCH" || payload["provider"] == nil {
+		def, _ = payload["definition"].(map[string]any)
+		if raw, provided := payload["multiplier"]; provided {
+			n, ok := raw.(float64)
+			if !ok || subValidCost(&n) == nil {
+				http.Error(w, "倍率必须是大于或等于 0 的数字", http.StatusBadRequest)
+				return
+			}
+			multiplier = &n
+		}
 	}
 	var revision string
 	var old map[string]any
 	if r.Method == "PATCH" {
-		revision, _ = def["revision"].(string)
-		rules, _ := def["rules"].(map[string]any)
-		def, _ = def["definition"].(map[string]any)
+		revision, _ = payload["revision"].(string)
+		rules, _ := payload["rules"].(map[string]any)
 		if revision == "" || def == nil {
 			http.Error(w, "缺少渠道配置或版本", 400)
 			return
@@ -224,33 +239,38 @@ func (s *Service) saveCustomChannel(w http.ResponseWriter, r *http.Request) {
 		changed := directIdentityChanged(old, def)
 		// A repeat after an uncertain acknowledgement is a no-op only for
 		// the identical canonical definition.
-		res, e := s.control.db.ExecContext(ctx, `UPDATE console_custom_channels SET
-        name=$3,models=$4,encrypted_definition=$5,revision=gen_random_uuid()::text,
+		var rate float64
+		e := s.control.db.QueryRowContext(ctx, `UPDATE console_custom_channels SET
+        name=$3,models=$4,encrypted_definition=$5,revision=gen_random_uuid()::text,multiplier=COALESCE($8,multiplier),
         probe_identity=CASE WHEN $7 THEN gen_random_uuid()::text ELSE probe_identity END,
-        checks=CASE WHEN $7 THEN '{}'::jsonb ELSE checks END WHERE owner=$1 AND id=$2 AND revision=$6`,
-			owner, id, name, mustJSON(names), encrypted, revision, changed)
-		if e != nil {
-			http.Error(w, "保存未确认，请核对渠道名称和版本后重试", 503)
-			return
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			previous, e := s.customChannelDefinition(r, owner, id)
-			if e != nil || !bytes.Equal(previous, raw) {
+        checks=CASE WHEN $7 THEN '{}'::jsonb ELSE checks END WHERE owner=$1 AND id=$2 AND revision=$6 RETURNING multiplier`,
+			owner, id, name, mustJSON(names), encrypted, revision, changed, multiplier).Scan(&rate)
+		if errors.Is(e, sql.ErrNoRows) {
+			previous, savedRate, readErr := s.customChannelDefinition(r, owner, id)
+			if readErr != nil || !bytes.Equal(previous, raw) || multiplier != nil && savedRate != *multiplier {
 				http.Error(w, "渠道已更新，请关闭后重新打开", 409)
 				return
 			}
+			rate = savedRate
+		} else if e != nil {
+			http.Error(w, "保存未确认，请核对渠道名称和版本后重试", 503)
+			return
 		}
-		writeJSON(w, 200, customChannel{ID: id, Name: name, Models: names})
+		writeJSON(w, 200, customChannel{ID: id, Name: name, Models: names, Multiplier: rate})
 		return
 	}
-	result, err := s.control.db.ExecContext(ctx, `INSERT INTO console_custom_channels(owner,id,name,models,encrypted_definition)
-		VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, owner, id, name, mustJSON(names), encrypted)
+	rate := 1.0
+	if multiplier != nil {
+		rate = *multiplier
+	}
+	result, err := s.control.db.ExecContext(ctx, `INSERT INTO console_custom_channels(owner,id,name,models,encrypted_definition,multiplier)
+		VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, owner, id, name, mustJSON(names), encrypted, rate)
 	if err != nil {
 		http.Error(w, "暂时无法确认保存结果，请核对原操作", http.StatusServiceUnavailable)
 		return
 	}
 	if n, _ := result.RowsAffected(); n == 0 {
-		previous, err := s.customChannelDefinition(r, owner, id)
+		previous, savedRate, err := s.customChannelDefinition(r, owner, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			http.Error(w, "已有同名渠道。", http.StatusConflict)
 			return
@@ -259,25 +279,26 @@ func (s *Service) saveCustomChannel(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "暂时无法确认保存结果，请核对原操作", http.StatusServiceUnavailable)
 			return
 		}
-		if !bytes.Equal(previous, raw) {
+		if !bytes.Equal(previous, raw) || rate != savedRate {
 			http.Error(w, "此操作已保存其他配置。", http.StatusConflict)
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, customChannel{ID: id, Name: name, Models: names, Checks: map[string]customChannelCheck{}})
+	writeJSON(w, http.StatusOK, customChannel{ID: id, Name: name, Models: names, Multiplier: rate, Checks: map[string]customChannelCheck{}})
 }
 
-func (s *Service) customChannelDefinition(r *http.Request, owner, id string) ([]byte, error) {
+func (s *Service) customChannelDefinition(r *http.Request, owner, id string) ([]byte, float64, error) {
 	var encrypted string
-	if err := s.control.db.QueryRowContext(r.Context(), `SELECT encrypted_definition FROM console_custom_channels WHERE owner=$1 AND id=$2`, owner, id).Scan(&encrypted); err != nil {
-		return nil, err
+	var rate float64
+	if err := s.control.db.QueryRowContext(r.Context(), `SELECT encrypted_definition,multiplier FROM console_custom_channels WHERE owner=$1 AND id=$2`, owner, id).Scan(&encrypted, &rate); err != nil {
+		return nil, 0, err
 	}
 	raw, err := s.control.decrypt(encrypted)
-	return []byte(raw), err
+	return []byte(raw), rate, err
 }
 
 func (s *Service) readCustomChannel(w http.ResponseWriter, r *http.Request, owner, id string) (map[string]any, bool) {
-	raw, err := s.customChannelDefinition(r, owner, id)
+	raw, _, err := s.customChannelDefinition(r, owner, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "自定义渠道不存在", http.StatusNotFound)
 		return nil, false
@@ -489,7 +510,8 @@ func (s *Service) editCustomChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	var revision, encrypted string
-	if err := s.control.db.QueryRowContext(r.Context(), `SELECT revision,encrypted_definition FROM console_custom_channels WHERE owner=$1 AND id=$2`, owner, r.PathValue("channel")).Scan(&revision, &encrypted); err != nil {
+	var multiplier float64
+	if err := s.control.db.QueryRowContext(r.Context(), `SELECT revision,encrypted_definition,multiplier FROM console_custom_channels WHERE owner=$1 AND id=$2`, owner, r.PathValue("channel")).Scan(&revision, &encrypted, &multiplier); err != nil {
 		http.Error(w, "无法读取渠道", 404)
 		return
 	}
@@ -504,5 +526,5 @@ func (s *Service) editCustomChannel(w http.ResponseWriter, r *http.Request) {
 			doc[k] = maskedChannelField
 		}
 	}
-	writeJSON(w, 200, map[string]any{"revision": revision, "definition": doc, "rules": rules})
+	writeJSON(w, 200, map[string]any{"revision": revision, "definition": doc, "rules": rules, "multiplier": multiplier})
 }
