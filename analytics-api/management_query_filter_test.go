@@ -48,17 +48,21 @@ func TestManagementFiltersMatchBrowserContract(t *testing.T) {
 
 func TestManagementNameExclusion(t *testing.T) {
 	rows := []managementQueryRow{}
-	for _, name := range []string{"Claude KiRo proxy", "Safe channel", "KIRO90", "literal.*", "literal12"} {
+	names := []string{"Claude KiRo proxy", "Safe channel", "KIRO90", "literal.*", "literal12", "Grok Ultra"}
+	for _, name := range names {
 		rows = append(rows, managementQueryRow{ID: name, Account: subAccount{Name: "Kiro site"}, Target: subTarget{Name: name, Channel: "kiro", Platform: "kiro", Active: true}})
 	}
 	for _, c := range []struct {
 		query string
 		want  []string
 	}{
-		{"kiro", []string{"Safe channel", "literal.*", "literal12"}},
-		{" KIRO ", []string{"Safe channel", "literal.*", "literal12"}},
-		{"literal.*", []string{"Claude KiRo proxy", "Safe channel", "KIRO90", "literal12"}},
-		{"   ", []string{"Claude KiRo proxy", "Safe channel", "KIRO90", "literal.*", "literal12"}},
+		{"kiro", []string{"Safe channel", "literal.*", "literal12", "Grok Ultra"}},
+		{" KIRO ", []string{"Safe channel", "literal.*", "literal12", "Grok Ultra"}},
+		{"kiro,grok", []string{"Safe channel", "literal.*", "literal12"}},
+		{" KIRO ， , groK, literal.* ,", []string{"Safe channel", "literal12"}},
+		{"literal.*", []string{"Claude KiRo proxy", "Safe channel", "KIRO90", "literal12", "Grok Ultra"}},
+		{"   ", names},
+		{"， , ,", names},
 	} {
 		out := filterManagementQueryRows(rows, managementQueryFilters{ExcludeName: c.query}, managementFilterEvidence{})
 		ids := []string{}

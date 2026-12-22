@@ -1945,8 +1945,8 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
               <label className="search-field sub-name-exclude">
                 <input
                   aria-label="排除渠道名"
-                  placeholder="排除渠道名，如 kiro"
-                  title="排除名称包含此字符串的渠道，不区分大小写"
+                  placeholder="排除渠道名，如 kiro,grok"
+                  title="用中英文逗号分隔多个关键词，渠道名包含任一关键词即排除，不区分大小写"
                   maxLength={512}
                   value={excludeName}
                   onChange={(e) => {

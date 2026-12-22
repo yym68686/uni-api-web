@@ -26,9 +26,13 @@ export function filterManagementRows(
 
 export function managementCandidateRows(input:ManagementRow[],filters:SubFilters,prices?:ModelPrice[]) {
   const {search,accountId,model,availability,groupStatus,priceStatus,compaction,toolUse,quality,minQuality,modelMatch}=filters;
-  const excludeName = (filters.excludeName || "").trim().toLowerCase();
+  const excludedNames = (filters.excludeName || "").split(/[,，]/).map(term => term.trim().toLowerCase()).filter(Boolean);
+  const isExcluded = (name: string) => {
+    const lowerName = name.toLowerCase();
+    return excludedNames.some(term => lowerName.includes(term));
+  };
   return input.filter(({account,target,checks,selected,accountIds,configured})=>
-    (!excludeName || !target.name.toLowerCase().includes(excludeName)) &&
+    (!excludedNames.length || !isExcluded(target.name)) &&
     (!accountId || (accountId===UNASSIGNED_ACCOUNT ? !accountIds.length : accountIds.includes(accountId))) &&
     (!configured || !account.id || !model || checks.some(c=>c.model===model)) &&
     (groupStatus==="all" || (groupStatus==="unavailable" ? !configured && !target.active : !!configured || target.active)) &&

@@ -66,6 +66,7 @@ func TestManagementHTTPTierSelectionKeepsSignedFilteredScopeWithoutRawReceipts(t
 	}{
 		{`{"excludeName":"ignore"}`, 979, true},
 		{`{"availability":"success","excludeName":"ignore"}`, 978, true},
+		{`{"availability":"success","excludeName":"ignore, GROUP 980 "}`, 977, true},
 		{`{"availability":"success","excludeName":"ignore","model":"gpt-5.5","ultrafast":"unknown"}`, 977, false},
 	} {
 		filters, err := parseManagementQuery(url.Values{"filters": {c.filters}})

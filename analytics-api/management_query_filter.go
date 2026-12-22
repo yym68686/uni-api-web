@@ -365,10 +365,18 @@ func filterManagementQueryRows(rows []managementQueryRow, f managementQueryFilte
 	candidates := []managementQueryRow{}
 	lower := cases.Lower(language.Und)
 	search := lower.String(f.Search)
-	excludeName := lower.String(strings.TrimSpace(f.ExcludeName))
+	var excludedNames []string
+	for part := range strings.SplitSeq(strings.ReplaceAll(f.ExcludeName, "，", ","), ",") {
+		if term := strings.TrimSpace(part); term != "" {
+			excludedNames = append(excludedNames, lower.String(term))
+		}
+	}
 	for _, row := range rows {
-		if excludeName != "" && strings.Contains(lower.String(row.Target.Name), excludeName) {
-			continue
+		if len(excludedNames) > 0 {
+			name := lower.String(row.Target.Name)
+			if slices.ContainsFunc(excludedNames, func(term string) bool { return strings.Contains(name, term) }) {
+				continue
+			}
 		}
 		if f.AccountID != "" && (f.AccountID == "__unassigned__" && len(row.AccountIDs) != 0 || f.AccountID != "__unassigned__" && !slices.Contains(row.AccountIDs, f.AccountID)) {
 			continue
