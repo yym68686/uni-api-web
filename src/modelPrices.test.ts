@@ -5,7 +5,7 @@ import {
   MODEL_PRICE_CATALOG,
 } from "./modelPrices";
 import { SUB_MODELS } from "./sub2apiModels";
-import { referencePrice } from "./sub2apiPriceCheck";
+import { configuredPrice, referencePrice } from "./sub2apiPriceCheck";
 
 it.each([
   ["gpt-6.3-astra", "gpt-6.2-astra", 8, 40, .4, 10],
@@ -35,6 +35,7 @@ it.each([
 });
 
 it.each([
+ ['gemini-4-helium',1.5,7.5,.075],
  ['gemini-4-hydrogen',1.5,7.5,.075],
  ['gemini-4-neon',3,15,.15],
  ['gemini-3.1-flash-lite',.25,1.5,.025],
@@ -49,6 +50,17 @@ it.each([
  expect(prices.find(p=>p.model==='gemini-4-carbon')).toEqual(carbon);
  expect(referencePrice(model,[custom])).toBeUndefined();
  expect(referencePrice(model+'-high',[carbon,reference])).toEqual(reference);
+});
+
+it("uses the Helium reference for Google's API ID and honors an explicit price for it", () => {
+  const model = "gemini-4-helium";
+  const official = "gemini-helium";
+  const reference = MODEL_PRICE_CATALOG.find(price => price.model === model)!;
+  const manual = { ...reference, model: official, input: 2, source: "manual", verified: false };
+  expect(canonicalPriceModel(official + "-high")).toBe(model);
+  expect(referencePrice(official, [reference])).toEqual(reference);
+  expect(configuredPrice(official, [reference, manual])).toEqual(manual);
+  expect(configuredPrice(model, [reference, manual])).toEqual(reference);
 });
 
 it('keeps Carbon reference prices and operator overrides separate from Argon',()=>{

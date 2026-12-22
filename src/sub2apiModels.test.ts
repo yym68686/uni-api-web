@@ -13,7 +13,7 @@ it('offers GPT 6.2 and 6.3 models independently through Responses without expand
  saveSubModels(user,models);
  expect(loadSubModels(user)).toEqual(models);
 });
-it.each(['gemini-4-hydrogen','gemini-4-neon'])('offers %s through Gemini without expanding saved detection selections',model=>{
+it.each(['gemini-4-hydrogen','gemini-4-helium','gemini-4-neon'])('offers %s through Gemini without expanding saved detection selections',model=>{
  const user=model+'-catalog-upgrade';
  const previous=SUB_MODELS.filter(m=>m!==model);
  saveSubModels(user,['gemini-4-carbon'],previous);

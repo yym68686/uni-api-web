@@ -164,6 +164,49 @@ func TestHydrogenCatalogPreservesPricesAndManagementScope(t *testing.T) {
 	}
 }
 
+func TestHeliumCatalogAndPricingAliases(t *testing.T) {
+	const model, official = "gemini-4-helium", "gemini-helium"
+	prices := withCatalogPrices([]Price{{Model: model, Source: "fact-discovered"}})
+	var count int
+	for _, p := range prices {
+		if p.Model != model {
+			continue
+		}
+		count++
+		if p.Input != 1.5 || p.Output != 7.5 || p.CacheRead != .075 ||
+			p.CacheWrite != 1.5 || p.CacheWrite1h != 1.5 ||
+			!p.Verified || p.promptPriceTier() != nil || p.Source != "https://aistudio.google.com/docs/pricing#gemini-helium" {
+			t.Fatal("incorrect Helium Standard pricing", p)
+		}
+	}
+	if count != 1 || !subModelAllowed(model) || subModelProtocol(model) != "gemini" ||
+		subModelProtocol(official) != "gemini" || !subToolUseSupportedModel(model) ||
+		!slices.Contains(managementPageModelCatalog(managementQueryInput{}, ""), model) ||
+		!slices.Contains(managementPageDetectionModels(nil), model) {
+		t.Fatal("Helium missing from management, price, or probe catalogs")
+	}
+	for _, upstream := range []string{model, official, official + "-high", "google/" + official, "google/" + model} {
+		name, p := lookupUsagePrice(officialPriceMap, "gemini-4-hydrogen", upstream)
+		if name != model || p.Input != 1.5 || p.CacheRead != .075 || !p.Verified {
+			t.Fatalf("upstream %q priced as %q: %+v", upstream, name, p)
+		}
+	}
+	manual := Price{Model: official, Input: 2, Output: 9, Source: "manual"}
+	name, p := lookupUsagePrice(map[string]Price{official: manual, model: officialPriceMap[model]}, model, official)
+	if name != official || !reflect.DeepEqual(p, manual) {
+		t.Fatal("an explicit price for the official ID was overridden", name, p)
+	}
+	if p := managementConfiguredPrice(official, canonicalPriceModel(official), append(prices, manual)); p == nil || !reflect.DeepEqual(*p, manual) {
+		t.Fatal("management ignored the explicit price for the official ID", p)
+	}
+	for returned, want := range map[string]string{official: "match", model: "match", "gemini-4-hydrogen": "mismatch"} {
+		actual, match := subCompareModel(model, []byte(`"`+returned+`"`))
+		if actual != returned || match != want {
+			t.Fatalf("response model %q compared as %q/%q", returned, actual, match)
+		}
+	}
+}
+
 func TestFlashLiteCatalogAndCachedUsageCost(t *testing.T) {
 	const model = "gemini-3.1-flash-lite"
 	if !slices.Contains(managementPageModelCatalog(managementQueryInput{}, ""), model) ||

@@ -132,7 +132,7 @@ func managementOptimizationPriceProbes(accounts []subAccount, prices []Price, pr
 		}
 		match, known := comparable[model]
 		if !known {
-			price := managementConfiguredPrice(canonicalPriceModel(model), prices)
+			price := managementConfiguredPrice(model, canonicalPriceModel(model), prices)
 			match = price != nil && (price.Verified || compareUnverified)
 			comparable[model] = match
 		}

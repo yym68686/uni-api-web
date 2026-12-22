@@ -266,14 +266,22 @@ func managementToolMatches(target subTarget, filter, model string) bool {
 	return false
 }
 
-func managementConfiguredPrice(canonical string, prices []Price) *Price {
-	for _, price := range prices {
-		if price.Model == canonical && subValidCost(&price.Input) != nil && subValidCost(&price.Output) != nil &&
-			(price.Verified || price.Source == "manual" || price.Input > 0 || price.Output > 0) {
-			return &price
+func managementConfiguredPrice(model, canonical string, prices []Price) *Price {
+	find := func(name string) *Price {
+		for _, price := range prices {
+			if price.Model == name && subValidCost(&price.Input) != nil && subValidCost(&price.Output) != nil &&
+				(price.Verified || price.Source == "manual" || price.Input > 0 || price.Output > 0) {
+				return &price
+			}
+		}
+		return nil
+	}
+	if isGeminiHeliumGooglePriceID(model) {
+		if price := find(model); price != nil {
+			return price
 		}
 	}
-	return nil
+	return find(canonical)
 }
 
 func managementPriceAssessment(check managementQueryCheck, prices []Price) (status, comparison string) {
@@ -283,7 +291,7 @@ func managementPriceAssessment(check managementQueryCheck, prices []Price) (stat
 		usage = check.Result.Availability.Usage
 	}
 	canonical := canonicalPriceModel(check.Model)
-	expected := managementConfiguredPrice(canonical, prices)
+	expected := managementConfiguredPrice(check.Model, canonical, prices)
 	var tier *PromptPriceTier
 	for _, price := range modelCatalog {
 		if price.Model == canonical {

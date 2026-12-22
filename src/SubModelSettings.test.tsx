@@ -20,7 +20,7 @@ it("selects GPT 6.2 Astra, 6.3 Astra, and 6.2 Sol independently of older models"
  expect(save).toHaveBeenCalledExactlyOnceWith(['gpt-6.2-astra','gpt-6.3-astra','gpt-6.2-sol']);
 });
 
-it.each(['gemini-4-hydrogen','gemini-4-neon','gemini-3.1-flash-lite'])('selects %s independently with the native Gemini protocol',async model=>{
+it.each(['gemini-4-hydrogen','gemini-4-helium','gemini-4-neon','gemini-3.1-flash-lite'])('selects %s independently with the native Gemini protocol',async model=>{
  const save=vi.fn(),user=userEvent.setup();
  render(<SubModelSettings models={['gemini-4-carbon']} onSave={save}/>);
  await user.click(screen.getByRole('button',{name:'检测模型设置'}));

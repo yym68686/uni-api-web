@@ -48,7 +48,19 @@ var subModels = func() []string {
 	return models
 }()
 
+const (
+	geminiHeliumModel    = "gemini-4-helium"
+	geminiHeliumGoogleID = "gemini-helium"
+)
+
+func isGeminiHeliumGooglePriceID(model string) bool {
+	return model == geminiHeliumGoogleID || strings.HasPrefix(model, geminiHeliumGoogleID+"-")
+}
+
 func canonicalPriceModel(model string) string {
+	if isGeminiHeliumGooglePriceID(model) {
+		return geminiHeliumModel
+	}
 	best := ""
 	for _, price := range modelCatalog {
 		base := price.Model
@@ -69,6 +81,11 @@ func usagePriceModel(model, upstream string) string {
 	if upstream = strings.TrimSpace(upstream); upstream != "" {
 		model = upstream
 	}
+	// Keep the explicit name for the first lookup so a saved price for
+	// Google's ID takes precedence over the catalog alias.
+	if isGeminiHeliumGooglePriceID(model) {
+		return model
+	}
 	return canonicalPriceModel(model)
 }
 
@@ -77,10 +94,10 @@ const googlePriceNamespace = "google/"
 func lookupUsagePrice(prices map[string]Price, model, upstream string) (string, Price) {
 	name := usagePriceModel(model, upstream)
 	price, found := prices[name]
-	// Relay IDs preserve the publisher namespace in request facts. Only map
-	// Google/Gemini IDs to their matching reference price; honor explicit
-	// prices (including unverified ones), and never borrow from a public alias.
-	if gemini, ok := strings.CutPrefix(name, googlePriceNamespace); ok && strings.HasPrefix(gemini, "gemini-") && !strings.Contains(gemini, "/") {
+	// Relay IDs preserve the publisher namespace in request facts. Allow a
+	// reference fallback for Google/Gemini IDs and Helium's official ID.
+	gemini, namespaced := strings.CutPrefix(name, googlePriceNamespace)
+	if !strings.Contains(gemini, "/") && (isGeminiHeliumGooglePriceID(gemini) || namespaced && strings.HasPrefix(gemini, "gemini-")) {
 		if !found || price.Source == "fact-discovered" && !price.Verified && price.Input == 0 && price.Output == 0 && price.CacheRead == 0 && price.CacheWrite == 0 && price.CacheWrite1h == 0 {
 			canonical := canonicalPriceModel(gemini)
 			if fallback, ok := prices[canonical]; ok && fallback.Verified {

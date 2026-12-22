@@ -657,7 +657,9 @@ func subCompareModel(requested string, raw json.RawMessage) (string, string) {
 	if strings.TrimSpace(returned) == "" {
 		return "", "missing"
 	}
-	if returned == requested {
+	if returned == requested ||
+		requested == geminiHeliumModel && returned == geminiHeliumGoogleID ||
+		requested == geminiHeliumGoogleID && returned == geminiHeliumModel {
 		return returned, "match"
 	}
 	return returned, "mismatch"
@@ -665,7 +667,7 @@ func subCompareModel(requested string, raw json.RawMessage) (string, string) {
 
 func subModelProtocol(model string) string {
 	switch model {
-	case "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon",
+	case geminiHeliumModel, geminiHeliumGoogleID, "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon",
 		"gemini-3.1-pro", "gemini-3.1-flash-lite", "gemini-3.8-flash":
 		return "gemini"
 	}

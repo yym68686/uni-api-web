@@ -23,7 +23,14 @@ export function salePercent(
   );
 }
 
+export function isGeminiHeliumGooglePriceID(model: string): boolean {
+  return model === "gemini-helium" || model.startsWith("gemini-helium-");
+}
+
 export function canonicalPriceModel(model: string): string {
+  if (isGeminiHeliumGooglePriceID(model)) {
+    return "gemini-4-helium";
+  }
   return (
     baseModels.find((base) => model === base || model.startsWith(`${base}-`)) ||
     model

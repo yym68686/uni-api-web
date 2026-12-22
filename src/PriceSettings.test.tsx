@@ -97,6 +97,7 @@ it("shows official GPT 6.2 Standard prices and explains cache retention limits",
 });
 
 it.each([
+ ['gemini-4-helium',1.5,7.5,.075],
  ['gemini-4-hydrogen',1.5,7.5,.075],
  ['gemini-4-neon',3,15,.15],
 ] as const)('shows %s Standard pricing and implicit caching',async(model,input,output,cacheRead)=>{
@@ -111,7 +112,9 @@ it.each([
  expect(screen.getByRole('checkbox',{name:model+' 超过272k加价'})).not.toBeChecked();
  await user.click(screen.getByRole('button',{name:'查看 '+model+' 价格说明'}));
  const dialog=screen.getByRole('dialog',{name:model});
- expect(within(dialog).getByRole('link',{name:'查看官方价格来源'})).toHaveAttribute('href',`https://aistudio.google.com/docs/pricing#${model}`);
+ const officialId = model === 'gemini-4-helium' ? 'gemini-helium' : model;
+ expect(within(dialog).getByRole('link',{name:'查看官方价格来源'})).toHaveAttribute('href',`https://aistudio.google.com/docs/pricing#${officialId}`);
+ if(model==='gemini-4-helium') expect(dialog).toHaveTextContent('Google 官方模型 ID 为 gemini-helium');
  if(model==='gemini-4-hydrogen') expect(dialog).toHaveTextContent('完整 1M 上下文使用同一单价');
  expect(dialog).toHaveTextContent('不支持显式缓存');
 });

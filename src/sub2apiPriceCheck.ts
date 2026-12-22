@@ -1,4 +1,9 @@
-import { canonicalPriceModel, priceForPrompt, promptPriceTier } from "./modelPrices";
+import {
+  canonicalPriceModel,
+  isGeminiHeliumGooglePriceID,
+  priceForPrompt,
+  promptPriceTier,
+} from "./modelPrices";
 import type { SubModelCheck } from "./sub2apiResults";
 import type { ModelPrice } from "./types";
 
@@ -28,11 +33,12 @@ export interface SubUsage {
 
 const known = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 export function configuredPrice(model: string, prices?: ModelPrice[]) {
-  const canonical = canonicalPriceModel(model);
-  return prices?.find(price => price.model === canonical && known(price.input) && known(price.output) &&
+  const find = (name: string) => prices?.find(price => price.model === name && known(price.input) && known(price.output) &&
     // Unpublished catalog/discovered prices use zero as a placeholder. An
     // explicitly saved manual zero remains a valid comparison price.
     (price.verified || price.source === "manual" || price.input > 0 || price.output > 0));
+  const explicit = isGeminiHeliumGooglePriceID(model) ? find(model) : undefined;
+  return explicit ?? find(canonicalPriceModel(model));
 }
 export function referencePrice(model: string, prices?: ModelPrice[]) {
   const price = configuredPrice(model, prices);
