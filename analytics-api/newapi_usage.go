@@ -365,30 +365,25 @@ func (s *Service) newAPIUsage(ctx context.Context, account, base string, q url.V
 	if list.Items == nil || list.Total < 0 {
 		return errors.New("账单分页信息无效")
 	}
-	usage := []subUsageLog{}
-	spend := []subSpendLog{}
-	for _, log := range list.Items {
-		if log.Type != 2 || log.Key <= 0 || log.At <= 0 || subSafeRequestID(log.Request, "") == "" || len(log.Request) > 192 {
-			return errors.New("账单缺少稳定请求标识")
-		}
-		receipt, cost, e := newAPIReceipt(log, auth.QuotaPerUnit)
-		if e != nil {
-			return e
-		}
-		// Numeric IDs exposed by new-api are page-relative display numbers. Allocate
-		// a persistent local ID for the stable request/type/token identity instead.
-		var id int64
-		err = s.control.db.QueryRowContext(ctx, `INSERT INTO console_site_receipt_ids(account_id,request_id,event_type,key_id) VALUES($1,$2,$3,$4) ON CONFLICT(account_id,request_id,event_type,key_id) DO UPDATE SET request_id=excluded.request_id RETURNING id`, account, log.Request, log.Type, log.Key).Scan(&id)
+	// Validate every charge before allocating any durable identities.
+	usage := make([]subUsageLog, len(list.Items))
+	costs := make([]json.Number, len(list.Items))
+	for i, log := range list.Items {
+		usage[i], costs[i], err = newAPIReceipt(log, auth.QuotaPerUnit)
 		if err != nil {
 			return err
 		}
+	}
+	ids, err := s.newAPIPageIDs(ctx, account, list.Items)
+	if err != nil {
+		return err
+	}
+	spend := make([]subSpendLog, 0, len(list.Items))
+	for i, log := range list.Items {
+		receipt, cost := &usage[i], costs[i]
+		id, group := ids[i].receipt, ids[i].group
 		receipt.ID = id
-		group, e := s.newAPIGroupID(ctx, account, log.Group)
-		if e != nil {
-			return e
-		}
 		receipt.GroupID = &group
-		usage = append(usage, receipt)
 		var meta struct {
 			Path string `json:"request_path"`
 		}
@@ -407,4 +402,72 @@ func (s *Service) newAPIUsage(ctx context.Context, account, base string, q url.V
 		return nil
 	}
 	return decodeMap(map[string]any{"items": usage, "page": page, "page_size": 100, "pages": (list.Total + 99) / 100}, out)
+}
+
+// New API display IDs are page-relative. Resolve immutable IDs in original
+// page order, including duplicates. A concurrent ON CONFLICT winner can be
+// invisible to this statement's snapshot. Only in that case read again.
+type newAPIPageID struct{ receipt, group int64 }
+
+func (s *Service) newAPIPageIDs(ctx context.Context, account string, logs []newAPILog) ([]newAPIPageID, error) {
+	ids := make([]newAPIPageID, len(logs))
+	if len(logs) == 0 {
+		return ids, nil
+	}
+	requests, groups := make([]string, len(logs)), make([]string, len(logs))
+	keys := make([]int64, len(logs))
+	for i, log := range logs {
+		if log.Type != 2 || log.Key <= 0 || log.At <= 0 || subSafeRequestID(log.Request, "") == "" || len(log.Request) > 192 {
+			return nil, errors.New("账单缺少稳定请求标识")
+		}
+
+		if log.Group == "" || len(log.Group) > 256 {
+			return nil, errors.New("站点分组标识无效")
+		}
+		requests[i], keys[i], groups[i] = log.Request, log.Key, log.Group
+	}
+	const lookup = `WITH page AS MATERIALIZED (
+ SELECT * FROM unnest($2::text[],$3::bigint[],$4::text[]) WITH ORDINALITY p(request_id,key_id,remote_key,ord)
+), known AS MATERIALIZED (
+ SELECT p.*,r.id AS rid,g.id AS gid FROM page p
+ LEFT JOIN console_site_receipt_ids r ON r.account_id=$1 AND r.event_type=2 AND r.request_id=p.request_id AND r.key_id=p.key_id
+ LEFT JOIN console_site_groups g ON g.account_id=$1 AND g.remote_key=p.remote_key
+), receipts AS (
+ INSERT INTO console_site_receipt_ids(account_id,request_id,event_type,key_id)
+ SELECT DISTINCT $1::text,request_id,2,key_id FROM known WHERE rid IS NULL ORDER BY request_id,key_id
+ ON CONFLICT(account_id,request_id,event_type,key_id) DO NOTHING RETURNING request_id,key_id,id
+), added_groups AS (
+ INSERT INTO console_site_groups(account_id,remote_key)
+ SELECT DISTINCT $1::text,remote_key FROM known WHERE gid IS NULL ORDER BY remote_key
+ ON CONFLICT(account_id,remote_key) DO NOTHING RETURNING remote_key,id
+)
+SELECT coalesce(k.rid,r.id,0),coalesce(k.gid,g.id,0) FROM known k
+ LEFT JOIN receipts r USING(request_id,key_id) LEFT JOIN added_groups g USING(remote_key) ORDER BY k.ord`
+	for attempt := 0; attempt < 2; attempt++ {
+		rows, err := s.control.db.QueryContext(ctx, lookup, account, requests, keys, groups)
+		if err != nil {
+			return nil, err
+		}
+		n, complete := 0, true
+		for rows.Next() {
+			if n >= len(ids) {
+				rows.Close()
+				return nil, errors.New("账单身份数量不一致")
+			}
+			if err := rows.Scan(&ids[n].receipt, &ids[n].group); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			complete = complete && ids[n].receipt > 0 && ids[n].group > 0
+			n++
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		if complete && n == len(ids) {
+			return ids, nil
+		}
+	}
+	return nil, errors.New("账单身份尚未确认")
 }

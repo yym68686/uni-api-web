@@ -536,3 +536,45 @@ func TestAccountSpendLargeResponseFallsBackWithoutSkippingOffsets(t *testing.T) 
 		t.Fatal(out)
 	}
 }
+
+func TestSpendReplayOnlyWritesCorrections(t *testing.T) {
+	s, account, _, request := spendTestService(t)
+	now := time.Now().Truncate(time.Second)
+	request("7d", now)
+	task, err := s.subClaimSpend(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.from, task.to = now.Add(-time.Hour).UnixMilli(), now.UnixMilli()
+	save := func(log subSpendLog) string {
+		t.Helper()
+		if err := s.subStoreSpendReceipts(t.Context(), task, subSpendPage{Items: []subSpendLog{log}}, false, false); err != nil {
+			t.Fatal(err)
+		}
+		var version string
+		if err := s.control.db.QueryRow("SELECT xmin::text FROM console_sub_spend_logs WHERE account_id=$1 AND key_id=42 AND log_id=101", account).Scan(&version); err != nil {
+			t.Fatal(err)
+		}
+		return version
+	}
+	at := now.Add(-time.Minute)
+	row := spendLog(101, at, "0.1234567891")
+	first := save(row)
+	if save(row) != first {
+		t.Fatal("wrote unchanged receipt")
+	}
+	streamed := false
+	row.Stream = &streamed
+	second := save(row)
+	if second == first || save(row) != second {
+		t.Fatal("nullable field correction")
+	}
+	zero := spendLog(101, at, "0")
+	if save(zero) == second {
+		t.Fatal("missed corrected cost")
+	}
+	var ok bool
+	if err = s.control.db.QueryRow("SELECT actual_cost=0 AND stream IS NULL FROM console_sub_spend_logs WHERE account_id=$1 AND key_id=42 AND log_id=101", account).Scan(&ok); err != nil || !ok {
+		t.Fatal("wrong ledger", err)
+	}
+}

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, Sparkles, X } from "./icons";
@@ -24,9 +24,11 @@ import "./channelOptimization.css";
 
 export function ChannelOptimization({
   snapshot,
+  cancelRead,
   disabled,
   rulesOnly=false,
 }: {
+  cancelRead?: () => void;
   rulesOnly?:boolean;
   snapshot: (
     includeFirstImports?: boolean,
@@ -47,6 +49,13 @@ export function ChannelOptimization({
   const [readError, setReadError] = useState("");
   const readingRef = useRef(false);
   const snapshotReader = useRef(snapshot);
+  const readSequence = useRef(0);
+  const cancel = useRef(cancelRead);
+  cancel.current = cancelRead;
+  useEffect(() => () => {
+    readSequence.current++;
+    if (readingRef.current) cancel.current?.();
+  }, []);
   const [destination, setDestination] = useState<OptimizationDestination>();
   const [importReading, setImportReading] = useState(false);
   const [importError, setImportError] = useState("");
@@ -79,8 +88,11 @@ export function ChannelOptimization({
   );
   const groups = useMemo(() => {
     const result = new Map<string, typeof plan.changes>();
-    for (const c of plan.changes)
-      result.set(c.binding.id, [...(result.get(c.binding.id) || []), c]);
+    for (const c of plan.changes) {
+      const group = result.get(c.binding.id);
+      if (group) group.push(c);
+      else result.set(c.binding.id, [c]);
+    }
     return [...result.values()];
   }, [plan]);
   const eligible = plan.changes.filter((c) => !c.blockedReason);
@@ -150,17 +162,25 @@ export function ChannelOptimization({
   async function open() {
     if (readingRef.current) return;
     readingRef.current = true;
+    const sequence = ++readSequence.current;
+    setReadError("");
     setReading(true);
     snapshotReader.current = snapshot;
     try {
-      setInput(structuredClone(await snapshot()));
-      setReadError("");
+      // The reader hands off a new, independently decoded response. Treat it
+      // as immutable for the lifetime of this review.
+      const next = await snapshot();
+      if (readSequence.current !== sequence) return;
+      setInput({ ...next, filters: { ...next.filters } });
     } catch (error) {
+      if (readSequence.current !== sequence) return;
       setReadError(error instanceof Error ? error.message : "优化数据读取失败");
       return;
     } finally {
-      readingRef.current = false;
-      setReading(false);
+      if (readSequence.current === sequence) {
+        readingRef.current = false;
+        setReading(false);
+      }
     }
     setSelected(new Set());
     setFinished(false);
@@ -180,7 +200,7 @@ export function ChannelOptimization({
       const next = await snapshotReader.current(true);
       if (!Array.isArray(next.importDestinations))
         throw Error("首次接入服务待更新，请稍后重试。");
-      setInput(structuredClone(next));
+      setInput({ ...next, filters: { ...next.filters } });
       setImportsLoaded(true);
     } catch (error) {
       setImportError(
@@ -239,11 +259,17 @@ export function ChannelOptimization({
   }
   return (
     <Dialog.Root
-      open={!!input || !!readError}
+      open={reading || !!input || !!readError}
       onOpenChange={(next) => {
-        if (busy || reading || importReading) return;
+        if (busy || importReading) return;
         if (next) open();
         else {
+          if (readingRef.current) {
+            readSequence.current++;
+            readingRef.current = false;
+            cancel.current?.();
+            setReading(false);
+          }
           setInput(null);
           setReadError("");
         }
@@ -260,6 +286,19 @@ export function ChannelOptimization({
           优化
         </button>
       </Dialog.Trigger>
+      {reading && (
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="guide-dialog channel-optimization-dialog optimization-read-error">
+            <header>
+              <Dialog.Title>正在读取优化预览</Dialog.Title>
+              <Dialog.Description>读取当前筛选范围，关闭即可取消。</Dialog.Description>
+              <Dialog.Close className="icon-button detail-close" aria-label="关闭优化预览"><X size={18} /></Dialog.Close>
+            </header>
+            <div className="channel-optimization-body" role="status"><Spinner small /> 正在核对渠道配置和检测记录…</div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      )}
       {readError && (
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay" />

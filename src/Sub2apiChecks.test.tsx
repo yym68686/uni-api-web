@@ -1706,7 +1706,7 @@ it("all-models groups channels and probes all supported models despite available
   await user.click(screen.getByRole("button", { name: "添加到渠道" }));
   const dialog = screen.getByRole("dialog");
   expect(
-    within(dialog).getByRole("checkbox", { name: "gpt-6-astra" }),
+    await within(dialog).findByRole("checkbox", { name: "gpt-6-astra" }),
   ).toBeChecked();
   expect(
     within(dialog).getByRole("checkbox", { name: "gpt-5.6-sol" }),

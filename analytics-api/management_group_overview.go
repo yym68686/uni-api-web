@@ -88,7 +88,7 @@ func warmManagementOverviewBatch(ctx context.Context, db *sql.DB, afterOwner str
  JOIN console_sub_accounts a ON a.id=t.account_id
  LEFT JOIN console_management_group_overview o USING(account_id,group_id)
  WHERE a.owner=$1 AND (o.account_id IS NULL OR o.generation<>$2 OR o.catalog<>$3
- OR EXISTS (SELECT 1 FROM console_management_overview_dirty d WHERE d.account_id=t.account_id AND d.group_id=t.group_id))
+ OR (t.account_id,t.group_id) IN (SELECT account_id,group_id FROM console_management_overview_dirty))
  ORDER BY t.account_id,t.group_id LIMIT $4`, owner, generation, catalog, managementOverviewWarmBatch)
 	if err != nil {
 		return owner, 0, err

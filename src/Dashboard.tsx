@@ -1,3 +1,4 @@
+import { sessionExpired } from "./polling";
 import { channelLatency } from "./channelLatency";
 import type { ManagementPagePosition } from "./managementQuery";
 import { restoredDashboardAt, saveDashboardSnapshot, dashboardSnapshotKey } from "./dashboardSnapshot";
@@ -773,7 +774,11 @@ export default function Dashboard({
     !!baseConnection.account && needsChannelData,
   );
   const subQuality = useSubQualitySummary(!!baseConnection.account && needsChannelData);
-  const legacyChecks = withSubQuality(rawChecks, imported.data?.data || [], subQuality.data?.data || []);
+  const qualityResults = useMemo(() =>
+    withSubQuality(rawChecks, imported.data?.data || [], subQuality.data?.data || []).results,
+    [rawChecks.results, imported.data, subQuality.data],
+  );
+  const legacyChecks = { ...rawChecks, results: qualityResults };
   const { siteFor } = useChannelSites(baseConnection, imported.data?.data || [], needsChannelData);
   const selectedSourceId = filters.sourceId;
   const observationGroup = observingAccountChannels ? filters.routeGroup : "";
@@ -1009,7 +1014,7 @@ export default function Dashboard({
       ),
     staleTime: view === "overview" ? 60_000 : 30_000,
     enabled: needsChannelData && !noSources && !keyRemoved && !invalidGroupScope && (baseConnection.account || (keysLoaded && !!catalog.data)),
-    refetchInterval: (query) => initializationRetryInterval(query) || (auto ? 30_000 : false),
+    refetchInterval: (query) => sessionExpired(query.state.error) ? false : initializationRetryInterval(query) || (auto ? 30_000 : false),
     refetchIntervalInBackground: false,
   });
   const tierThroughput = useChannelTierTPS(connection, {
@@ -1033,7 +1038,7 @@ export default function Dashboard({
       (view === "overview" || channelView),
     staleTime: 2_000,
     gcTime: 0,
-    refetchInterval: auto ? 5_000 : false,
+    refetchInterval: q => auto && !sessionExpired(q.state.error) ? 5_000 : false,
     refetchIntervalInBackground: false,
   });
   const balanceModelMetrics = useBalanceModelMetrics(connection, {
@@ -1263,7 +1268,7 @@ export default function Dashboard({
           JSON.parse(provider)[0] || connection.sourceId || connection.base,
         ),
       staleTime: 300_000,
-      refetchInterval: auto ? 300_000 : false,
+      refetchInterval: (q: { state: { error: unknown } }) => auto && !sessionExpired(q.state.error) ? 300_000 : false,
       refetchIntervalInBackground: false,
       retry: false,
     })),

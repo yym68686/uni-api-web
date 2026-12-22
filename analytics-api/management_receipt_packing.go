@@ -48,7 +48,10 @@ func (e *managementReceiptSet) pack(ctx context.Context) {
 }
 
 func unpackManagementReceiptData(ctx context.Context, body []byte, size int) ([]byte, bool) {
-	if ctx.Err() != nil || size < 0 || size > managementReceiptSetBudget {
+	return unpackManagementData(ctx, body, size, managementReceiptSetBudget)
+}
+func unpackManagementData(ctx context.Context, body []byte, size, limit int) ([]byte, bool) {
+	if ctx.Err() != nil || size < 0 || size > limit {
 		return nil, false
 	}
 	if size == 0 {

@@ -1,3 +1,4 @@
+import { sessionExpired } from "./polling";
 import type { CustomChannel } from "./customChannels";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { readSummary } from "./summaryFeed";
@@ -132,7 +133,7 @@ export function useConfiguredChecks(enabled = true, recoverReads = false) {
       return {data:summary.rows.map(row=>({...row.value,details_omitted:true})),summary};
     },
     enabled, staleTime:30_000,
-    refetchInterval: query => !enabled ? false : query.state.data?.data.some(c => ["queued", "running"].includes(c.state)) ? 5000 : 60000,
+    refetchInterval: query => !enabled || sessionExpired(query.state.error) ? false : query.state.data?.data.some(c => ["queued", "running"].includes(c.state)) ? 5000 : 60000,
     ...(recoverReads ? channelReadRecovery : { retry: false }),
   });
 }
@@ -168,7 +169,7 @@ export function useChannelManagement(enabled = true) {
       ),
     enabled,
     staleTime: 15000,
-    refetchInterval: enabled ? 60000 : false,
+    refetchInterval: q => enabled && !sessionExpired(q.state.error) ? 60000 : false,
     retry: false,
   });
 }

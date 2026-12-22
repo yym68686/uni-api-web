@@ -311,3 +311,32 @@ func TestRequestLogsHTTPAuthAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestLogsFacetEdges(t *testing.T) {
+	e := stateTestEngine(t)
+	ctx := context.Background()
+	hour := time.Now().UTC().Truncate(time.Hour).Add(-4 * time.Hour).UnixMilli()
+	from, to := hour+54321, hour+2*3600000+65000
+	var facts []Fact
+	for i, at := range []int64{from - 1, from, hour + 60000, hour + 3600000, hour + 7200000, to, to + 1, to - 1} {
+		id := fmt.Sprintf("historical-%d", i)
+		source := "a"
+		if i == 7 {
+			source = "b"
+		}
+		facts = append(facts, Fact{Schema: 1, EventID: id, Kind: "request", SourceID: source, KeyID: id, Model: id, Endpoint: "/" + id, AtMS: at, RequestID: id, Status: 200, Outcome: "success"})
+	}
+	if err := e.Import(ctx, "edges", "v1", facts); err != nil {
+		t.Fatal(err)
+	}
+	f := RequestLogFilter{QueryFilter: QueryFilter{SourceIDs: []string{"a"}}, FromMS: from, ToMS: to}
+	result, err := e.RequestLogs(ctx, f)
+	if err != nil || fmt.Sprint(result.Models) != "[historical-1 historical-2 historical-3 historical-4 historical-5]" || len(result.Keys) != 5 || len(result.Endpoints) != 5 {
+		t.Fatal(err, result.Models)
+	}
+	f.KeyID = "historical-3"
+	result, err = e.RequestLogs(ctx, f)
+	if err != nil || fmt.Sprint(result.Models) != "[historical-3]" || len(result.Keys) != 5 {
+		t.Fatal(err, result.Models)
+	}
+}

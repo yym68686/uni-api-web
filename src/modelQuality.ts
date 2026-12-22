@@ -1,3 +1,4 @@
+import { sessionExpired } from "./polling";
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { controlRequest } from "./api";
@@ -40,7 +41,7 @@ export function useAstraQuality(owner: string, enabled: boolean, model: AstraQua
     enabled,
     retry: false,
     queryFn: ({ signal }) => controlRequest<ModelQualityData>(path, { signal }),
-    refetchInterval: q => q.state.data?.data.some(c => c.state === "queued" || c.state === "running") ? 3_000 : 15_000,
+    refetchInterval: q => sessionExpired(q.state.error) ? false : q.state.data?.data.some(c => c.state === "queued" || c.state === "running") ? 3_000 : 15_000,
   });
   const entries = new Map((query.data?.data || []).map(entry => [providerId(entry), entry]));
   const results = new Map<string, ChannelCheck>();

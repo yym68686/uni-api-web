@@ -14,7 +14,7 @@ var legacyFingerprintRequestID = regexp.MustCompile(`^fingerprint-[a-f0-9]{8}-[a
 // upstream codes. Recover only allowlisted evidence from indexed, exact
 // request correlations. This is a bounded, best-effort read: no replay,
 // migrations, raw upstream text or dependency on analytics for listing jobs.
-func (s *Service) annotateLegacyFingerprintRejections(ctx context.Context, records []fingerprintRecord) {
+func (s *Service) annotateLegacyFingerprintRejections(ctx context.Context, records []fingerprintRecord) (requiresAnalytics bool) {
 	if s.engine == nil || s.engine.DB == nil {
 		return
 	}
@@ -88,6 +88,7 @@ func (s *Service) annotateLegacyFingerprintRejections(ctx context.Context, recor
 	if len(lookups) == 0 {
 		return
 	}
+	requiresAnalytics = true
 	ctx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 	defer cancel()
 	// The per-job time fence covers three sequential requests (250s each).
@@ -137,4 +138,5 @@ func (s *Service) annotateLegacyFingerprintRejections(ctx context.Context, recor
 		results[i]["samples"] = json.RawMessage(mustJSON(samples[i]))
 		records[i].Result = json.RawMessage(mustJSON(results[i]))
 	}
+	return
 }

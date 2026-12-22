@@ -145,6 +145,11 @@ func runChannelCheck(ctx context.Context, src controlSource, provider string) Ch
 }
 
 func (s *Service) channelChecks(w http.ResponseWriter, r *http.Request) {
+	owner, _ := s.controlUser(r)
+	tag, hit := s.validateObservation(w, r, owner, false)
+	if hit {
+		return
+	}
 	id := r.PathValue("id")
 	rows, err := s.control.db.QueryContext(r.Context(), `SELECT c.result || jsonb_build_object('history',jsonb_build_object('total',COALESCE(h.total,0),'successful',COALESCE(h.successful,0),'passed',COALESCE(h.passed,0))) FROM console_channel_checks c JOIN console_sources s ON s.id=c.source_id LEFT JOIN console_quality_totals h ON h.source_id=c.source_id AND h.provider=c.provider WHERE s.enabled AND ($1='all' OR c.source_id=$1) ORDER BY c.source_id,c.provider`, id)
 	if err != nil {
@@ -173,7 +178,7 @@ func (s *Service) channelChecks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows.Close()
-	owner, _ := s.controlUser(r)
+
 	shared, err := s.sharedQuality(r.Context(), owner)
 	if err != nil {
 		http.Error(w, "共享检测记录暂不可用", 503)
@@ -197,6 +202,7 @@ func (s *Service) channelChecks(w http.ResponseWriter, r *http.Request) {
 			data = append(data, *c)
 		}
 	}
+	s.stampObservation(w, r, owner, false, tag)
 	writeJSON(w, 200, map[string]any{"data": data})
 }
 func (s *Service) checkChannel(w http.ResponseWriter, r *http.Request) {

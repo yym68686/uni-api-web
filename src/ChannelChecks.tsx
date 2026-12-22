@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { sessionExpired } from "./polling";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, X, CircleHelp, Play, TriangleAlert } from "./icons";
 import { hasStreamWarning, StreamEvidence, type AstraStreamSignals } from "./AstraStreamSignals";
@@ -38,14 +39,15 @@ export function useChannelChecks(session: string, enabled: boolean) {
   const queryKey = ["channel-checks", session];
   const query = useQuery({
     queryKey,
+    structuralSharing: false,
     queryFn: ({ signal }) =>
       controlRequest<{ data: ChannelCheck[] }>(
         "/v1/sources/all/channel-checks",
-        { signal },
+        { signal }, { previous: client.getQueryData(queryKey) },
       ),
     enabled,
     staleTime: 30_000,
-    refetchInterval: enabled ? 15000 : false,
+    refetchInterval: q => enabled && !sessionExpired(q.state.error) ? 15000 : false,
     retry: false,
   });
   const [pending, setPending] = useState<Set<string>>(new Set());
@@ -150,13 +152,16 @@ export function useChannelChecks(session: string, enabled: boolean) {
       }
     }
   }
-  const results = new Map(
-    (query.data?.data || []).map((item) => [providerId(item), item]),
-  );
-  for (const [id, item] of errors) {
-    if (item.checked_at > (results.get(id)?.checked_at || 0))
-      results.set(id, { ...item, history: results.get(id)?.history, history_scope: results.get(id)?.history_scope });
-  }
+  const results = useMemo(() => {
+    const latest = new Map(
+      (query.data?.data || []).map((item) => [providerId(item), item]),
+    );
+    for (const [id, item] of errors) {
+      if (item.checked_at > (latest.get(id)?.checked_at || 0))
+        latest.set(id, { ...item, history: latest.get(id)?.history, history_scope: latest.get(id)?.history_scope });
+    }
+    return latest;
+  }, [query.data, errors]);
   return {
     results,
     pending,
@@ -188,7 +193,7 @@ export function qualityForRow(row: Channel, checks: Checks) {
 // counted once per channel view, alongside checks sent through this gateway.
 interface SubQuality { account_id: string; group_id: number; check: ChannelCheck; history: QualitySummary }
 export function useSubQualitySummary(enabled: boolean) {
-  return useQuery({ queryKey: ["sub-quality-summary"], queryFn: ({ signal }) => controlRequest<{ data: SubQuality[] }>("/v1/sub2api/quality-summary", { signal }), enabled, retry: false, refetchInterval: enabled ? 15000 : false });
+  return useQuery({ queryKey: ["sub-quality-summary"], structuralSharing: false, queryFn: ({ signal, client, queryKey }) => controlRequest<{ data: SubQuality[] }>("/v1/sub2api/quality-summary", { signal }, { previous: client.getQueryData(queryKey) }), enabled, retry: false, refetchInterval: q => enabled && !sessionExpired(q.state.error) ? 15000 : false });
 }
 export function withSubQuality(checks: Checks, installed: InstalledChannel[], summaries: SubQuality[]): Checks {
   const results = new Map(checks.results);

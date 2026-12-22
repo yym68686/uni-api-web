@@ -179,6 +179,10 @@ func (s *Service) qualityHistory(w http.ResponseWriter, r *http.Request) {
 // replies for every other model merely to display quality probabilities.
 func (s *Service) subQualitySummary(w http.ResponseWriter, r *http.Request) {
 	owner, _ := s.controlUser(r)
+	tag, hit := s.validateObservation(w, r, owner, false)
+	if hit {
+		return
+	}
 	shared, err := s.sharedQuality(r.Context(), owner)
 	if err != nil {
 		http.Error(w, "检测统计暂不可用", 503)
@@ -199,5 +203,6 @@ func (s *Service) subQualitySummary(w http.ResponseWriter, r *http.Request) {
 		group, _ := strconv.ParseInt(key[pos+1:], 10, 64)
 		data = append(data, item{key[:pos], group, p.Check, p.History})
 	}
+	s.stampObservation(w, r, owner, false, tag)
 	writeJSON(w, 200, map[string]any{"data": data})
 }

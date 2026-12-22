@@ -263,6 +263,7 @@ func (s *Service) managementOptimizationPreview(w http.ResponseWriter, r *http.R
 		return
 	}
 	compact := r.Header.Get(managementOptimizationViewHeader) == managementOptimizationCompactView
+	rulesOnly := compact && r.Header.Get("X-Console-Optimization-Rules") == "only" && r.Header.Get("X-Console-Optimization-Imports") != "include"
 	allModels := compact && filters.Model == ""
 	timeout := 20 * time.Second
 	if allModels {
@@ -274,6 +275,9 @@ func (s *Service) managementOptimizationPreview(w http.ResponseWriter, r *http.R
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
+	if rulesOnly {
+		ctx = context.WithValue(ctx, managementRulesOnlyKey{}, true)
+	}
 	if compact {
 		ctx = context.WithValue(ctx, managementCompactOptimizationKey{}, true)
 		if r.Header.Get("X-Console-Optimization-Imports") == "include" {
@@ -329,6 +333,9 @@ func (s *Service) managementOptimizationPreview(w http.ResponseWriter, r *http.R
 					destinations = append(destinations, managementOptimizationDestination{source.Source.ID, source.Source.Name, key.ID, key.Prefix, key.Position})
 				}
 			}
+			if rulesOnly {
+				preview = optimizationRuleProjection(preview)
+			}
 			payload = compactManagementOptimizationForImport(preview, view.optimizationImportable, destinations)
 		} else {
 			preview.Eligible = managementEligibleRows(rows)
@@ -344,4 +351,83 @@ func (s *Service) managementOptimizationPreview(w http.ResponseWriter, r *http.R
 		}
 	}
 	log.Printf("management_optimization_preview elapsed_ms=%d rows=%d class=%s canceled=%t request_id=%s", time.Since(start).Milliseconds(), len(snapshot.Rows), class, ctx.Err() != nil, consoleRequestID(r.Context()))
+}
+
+// A rules-only review can disable existing request capabilities, but cannot
+// add models, import channels or change protocols. Retain all membership,
+// route and tier evidence. Model-level evidence is only consulted for active
+// capabilities (including caller-key copies and their origin providers).
+type managementRulesOnlyKey struct{}
+type ruleProvider struct{ source, provider string }
+
+func optimizationRuleScope(in managementQueryInput, rows []managementQueryRow) (map[ruleProvider]bool, map[string]bool) {
+	providers := map[ruleProvider]bool{}
+	for source, routes := range in.Routes {
+		for _, route := range routes.Data {
+			enabled := routes.RequestCapabilities[route.Provider]
+			if enabled["tool"] || enabled["compaction"] || enabled["persistent"] {
+				providers[ruleProvider{source, route.Provider}] = true
+				if route.OriginProvider != "" {
+					providers[ruleProvider{source, route.OriginProvider}] = true
+				}
+			}
+		}
+	}
+	groups := map[string]bool{}
+	include := func(c managementChannel) {
+		if providers[ruleProvider{c.SourceID, c.Provider}] {
+			for _, key := range managementBoundGroups(c) {
+				groups[qualityGroupID(key.AccountID, key.GroupID)] = true
+			}
+		}
+	}
+	for _, channel := range in.Channels {
+		include(channel)
+	}
+	for _, channel := range in.Imports {
+		include(managementChannel{subInstalledChannel: channel})
+	}
+	for _, row := range rows {
+		if row.Configured != nil {
+			include(row.Configured.managementChannel)
+			for _, member := range row.Configured.Members {
+				include(member)
+			}
+		}
+	}
+	return providers, groups
+}
+
+func optimizationRuleProjection(preview managementOptimizationResponse) managementOptimizationResponse {
+	providers, groups := optimizationRuleScope(preview.Input, preview.Rows)
+	in := &preview.Input
+	if preview.Filters.MinFingerprint == "" {
+		in.Fingerprints = []managementFingerprintRecord{}
+		in.FingerprintReady = false
+	}
+	if preview.Filters.PriceStatus == "" {
+		preview.Prices = []Price{}
+	}
+	checks := make([]configuredCheck, 0)
+	for _, check := range in.Checks {
+		if check.Source == directSource || providers[ruleProvider{check.Source, check.Provider}] || check.Kind == "fast" || check.Kind == "ultrafast" || check.Kind == "persistent" {
+			checks = append(checks, check)
+		}
+	}
+	in.Checks = checks
+	accounts := []subAccount{}
+	for _, a := range in.Accounts {
+		targets := []subTarget{}
+		for _, t := range a.Targets {
+			if groups[qualityGroupID(a.ID, t.GroupID)] {
+				targets = append(targets, t)
+			}
+		}
+		if len(targets) > 0 {
+			a.Targets = targets
+			accounts = append(accounts, a)
+		}
+	}
+	in.Accounts = accounts
+	return preview
 }

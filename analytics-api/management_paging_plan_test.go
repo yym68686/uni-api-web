@@ -504,3 +504,30 @@ func TestManagementHydratedPagingResponseIsRetainedWithCurrentProof(t *testing.T
 		}
 	}
 }
+
+func TestManagementListPagingPackedDirectory(t *testing.T) {
+	s := managementHydrationFixture(t)
+	prepareManagementRevisionsForTest(t, s.control.db)
+	ctx := context.WithValue(context.Background(), managementListViewKey{}, true)
+	first, err := s.readManagementQuerySnapshot(ctx, "owner", managementResetFilters, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.View.Input.UnavailableSources = []string{strings.Repeat("x", 9<<20)}
+	if !s.rememberManagementPagingPlanMode("owner", managementResetFilters, first, true) || s.managementPaging.bytes > 4<<20 {
+		t.Fatal("packed admission", s.managementPaging.bytes)
+	}
+	page, ok, err := s.currentManagementPagingPage(ctx, "owner", managementResetFilters, first.Page.NextCursor, false)
+	if err != nil || !ok || page.Offset != managementPageSize {
+		t.Fatal("packed read", ok, err)
+	}
+	for _, shared := range s.managementPaging.data {
+		if shared.list.packed == nil || shared.list.site != nil {
+			t.Fatal("retained expanded list")
+		}
+		shared.list.packed[0] ^= 1
+	}
+	if _, ok, _ = s.currentManagementPagingPage(ctx, "owner", managementResetFilters, first.Page.NextCursor, false); ok {
+		t.Fatal("used damaged directory")
+	}
+}

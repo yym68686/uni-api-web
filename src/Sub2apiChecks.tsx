@@ -1,3 +1,4 @@
+import { sessionExpired } from "./polling";
 import { modelProgressDetails, useSubSyncProgress, useSubSyncResultRefresh } from "./subSyncProgress";
 import type { SyncProgress } from "./subSyncProgress";
 import { useConfiguredCheckResultRefresh } from "./configuredCheckProgress";
@@ -264,7 +265,7 @@ function AccountBalance({ account, enabled, user }: { account: SubAccount; enabl
     initialDataUpdatedAt: snapshot?.refresh_required ? 0 : (snapshot?.checked_at ?? 0) * 1000,
     enabled,
     staleTime: siteBalanceRefreshMs,
-    refetchInterval: siteBalanceRefreshMs,
+    refetchInterval: q => sessionExpired(q.state.error) ? false : siteBalanceRefreshMs,
     refetchOnWindowFocus: true,
   });
   const balance = snapshot && snapshot.checked_at > (query.data?.checked_at ?? 0)
@@ -921,6 +922,42 @@ type ChannelAddReceipt = {
 };
 const noAddReceipts: ChannelAddReceipt[] = [];
 
+// Keep composition and keystrokes local. The parent only needs the transition
+// into a pending search (disable actions on the displayed scope) and commit.
+export function ManagementSearch({ initial, inputRef, pending, commit }: {
+  initial: string;
+  inputRef: React.RefObject<HTMLInputElement | null>;
+  pending: (value: boolean) => void;
+  commit: (value: string) => void;
+}) {
+  const [draft, setDraft] = useState(initial);
+  const composing = useRef(false);
+  const timer = useRef<number | undefined>(undefined);
+  const latest = useRef(commit);
+  latest.current = commit;
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  function update(value: string, immediately = false) {
+    window.clearTimeout(timer.current);
+    setDraft(value);
+    pending(value !== initial);
+    if (composing.current || value === initial) return;
+    const submit = () => { pending(false); latest.current(value); };
+    if (immediately || !value) submit();
+    else timer.current = window.setTimeout(submit, 210);
+  }
+  return <input ref={inputRef} aria-label="搜索 sub2api 分组" placeholder="搜索站点、分组、渠道…"
+    value={draft} onChange={event => update(event.currentTarget.value)}
+    onBlur={event => { if (!composing.current) update(event.currentTarget.value, true); }}
+    onCompositionStart={() => { composing.current = true; window.clearTimeout(timer.current); }}
+    onCompositionEnd={event => { composing.current = false; update(event.currentTarget.value); }}
+    onKeyDown={event => {
+      if (event.key === "Enter" && !event.nativeEvent.isComposing && !composing.current) {
+        event.preventDefault();
+        update(event.currentTarget.value, true);
+      }
+    }} />;
+}
+
 export function Sub2apiChecks({ user = "account", initialPosition, onPositionChange, onRouting }: {
   user?: string;
   initialPosition?: ManagementPagePosition;
@@ -928,6 +965,9 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
   onRouting?: () => void;
 }) {
   const [section, setSection] = useState("channels");
+  const [visitedSites, setVisitedSites] = useState(false);
+  const [searchPending, setSearchPending] = useState(false);
+  const [searchReset, setSearchReset] = useState(0);
   const [attachError,setAttachError]=useState("");
   const [customSaved, setCustomSaved] = useState<number>();
   const notifyCustomSaved = () => setCustomSaved(Date.now());
@@ -972,7 +1012,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
   const pageData=pageQuery.data;
   const configuredResults=useConfiguredCheckResultRefresh(user, filters, section === "channels" ? pageData : undefined);
   const displayedPage=pageQuery.displayPage;
-  const usablePage=pageQuery.interactivePage;
+  const usablePage=searchPending ? undefined : pageQuery.interactivePage;
   const tablePending=!!displayedPage && !usablePage;
   const tableModel=pageQuery.displayModel;
   // Keep controls mounted during page changes. An earlier scope cannot
@@ -1606,7 +1646,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
           </div>
         </Dialog.Content></Dialog.Portal>
       </Dialog.Root>}
-      <WorkbenchTabs label="管理视图" value={section} onChange={setSection} tabs={[["channels","渠道"],["sites","站点账号"]]} />
+      <WorkbenchTabs label="管理视图" value={section} onChange={next => { if (next === "sites") setVisitedSites(true); setSection(next); }} tabs={[["channels","渠道"],["sites","站点账号"]]} />
       {!!attachError && <Dialog.Root open onOpenChange={open=>{if(!open)setAttachError("");}}>
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay"/>
@@ -1617,7 +1657,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
         </Dialog.Portal>
       </Dialog.Root>}
       {customSaved !== undefined && <CustomChannelSaved key={customSaved} dismiss={() => setCustomSaved(undefined)} />}
-      <section className="data-panel sub-accounts management-sites" id="management-sites" aria-label="站点账号设置" hidden={section !== "sites"}>
+      {visitedSites && <section className="data-panel sub-accounts management-sites" id="management-sites" aria-label="站点账号设置" hidden={section !== "sites"}>
         <div className="data-heading">
           <div className="data-title">
             <h2 className="sr-only">站点账号</h2>
@@ -1829,7 +1869,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
             </div>
           </div>
         )}
-      </section>
+      </section>}
       {removing && <RemovalDialog title="移除站点账号" context={removing.name} busy={accountBusy(removing.id)} error={removeError}
         close={() => { setRemoving(null); setRemoveError(""); }}
         confirm={() => void mutate(removing.id, `/v1/sub2api/accounts/${encodeURIComponent(removing.id)}`, undefined, "DELETE")}>
@@ -1890,16 +1930,9 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
           <div className="management-query">
             <label className="search-field">
               <Search size={16} />
-              <input
-                ref={searchInput}
-                aria-label="搜索 sub2api 分组"
-                placeholder="搜索站点、分组、渠道…"
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setPage(0);
-                }}
-              />
+              <ManagementSearch key={JSON.stringify([user, searchReset])} initial={search}
+                inputRef={searchInput} pending={setSearchPending}
+                commit={value => { setSearch(value); setPage(0); }} />
             </label>
             <WorkbenchDisclosure className="management-filters" label="筛选" align="start">
             <WorkbenchTabs label="渠道管理筛选面板" value={filterTab} onChange={setFilterTab} tabs={[["conditions","条件"],["columns","数据列"]]} />
@@ -1911,6 +1944,8 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                   const defaults = JSON.stringify(subFilterDefaults);
                   if (defaults !== JSON.stringify(filters) || cursor)
                     navigation.current = { owner: user, filter: defaults, cursor: "", action: "reset", started: performance.now() };
+                  setSearchPending(false);
+                  setSearchReset(value => value + 1);
                   setFilters({ ...subFilterDefaults });
                   setPage(0);
                 }}
@@ -2235,8 +2270,9 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
               <RefreshCw size={15} className={query.isFetching || pageQuery.updating ? "spin" : ""} />
             </button>
             <ChannelOptimization rulesOnly
+              cancelRead={() => selectionRequest.current?.abort()}
               disabled={!usablePage || !total || readingSelection}
-              snapshot={async(includeFirstImports)=>managementOptimizationSnapshot(await withSelectionRequest(signal=>readManagementOptimizationPreview(user,filters,signal,includeFirstImports)),filters)}
+              snapshot={async(includeFirstImports)=>managementOptimizationSnapshot(await withSelectionRequest(signal=>readManagementOptimizationPreview(user,filters,signal,includeFirstImports,true)),filters)}
             />
             </ResponsiveActions>
             <div className="sub-model-check-group" role="group" aria-label="模型检测与设置">

@@ -32,9 +32,11 @@ type managementPagingData struct {
 }
 
 type managementListPagingData struct {
-	data    managementPagingData
-	site    map[string]subTarget
-	headers []subAccount
+	packed   []byte
+	expanded int
+	data     managementPagingData
+	site     map[string]subTarget
+	headers  []subAccount
 }
 
 type managementListPagingPlan struct {
@@ -95,7 +97,7 @@ func (s *Service) rememberManagementPagingPlanMode(owner string, filters managem
 	}
 	if list {
 		body, err := json.Marshal(managementPagingData{plan.Input, plan.Prices})
-		if err != nil || len(body) > 8<<20 {
+		if err != nil || len(body) > managementPagingExpandedLimit {
 			log.Printf("management_paging_store stored=false reason=data_encoding_or_size bytes=%d", len(body))
 			return false
 		}
@@ -207,6 +209,18 @@ func (s *Service) currentManagementPagingPage(ctx context.Context, owner string,
 	var plan managementPagingPlan
 	decodeEnd := managementReadSpan(ctx, "paging_directory_decode")
 	if entry.ListPlan != nil {
+		if entry.ListPlan.data.packed != nil {
+			// Decode only after verifying the owner and the live source proof.
+			// Keep the shared plan immutable, including on concurrent page reads.
+			local := *entry.ListPlan
+			var ok bool
+			local.data, ok = local.data.expand(ctx)
+			if !ok {
+				decodeEnd()
+				return managementPageResponse{}, false, ctx.Err()
+			}
+			entry.ListPlan = &local
+		}
 		plan = managementPagingPlan{
 			Input: entry.ListPlan.data.data.Input, Prices: entry.ListPlan.data.data.Prices,
 			Page: entry.ListPlan.page, Rows: entry.ListPlan.rows,

@@ -16,6 +16,10 @@ const spendSliceHour int64 = 3600
 const spendSliceDay = 24 * spendSliceHour
 const spendSliceQuarter = spendSliceHour / 4
 
+// The four GIN indexes retain reusable pages even when all live slices
+// expired. Protect physical headroom independently of the 8 MiB live LRU.
+const spendSlicePhysicalLimit = 48 << 20
+
 var errSpendProjectionCapacity = errors.New("insufficient space for spend projection")
 
 func spendProjectionErrorClass(err error) string {
@@ -525,7 +529,11 @@ func (s *Service) spendSliceLoop(ctx context.Context) {
 			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, errAnalyticsPriority) && ctx.Err() == nil {
 				log.Printf("event=channel_spend_slice_deferred class=%s", spendProjectionErrorClass(err))
 			}
-			if !waitStartup(ctx, time.Second) {
+			delay := time.Second
+			if errors.Is(err, errSpendProjectionCapacity) {
+				delay = time.Minute
+			}
+			if !waitStartup(ctx, delay) {
 				return
 			}
 		}
@@ -580,8 +588,8 @@ func (s *Service) warmSpendSlice(ctx context.Context, job spendSliceJob) error {
 	var epoch int64
 	var room bool
 	if err := s.engine.DB.QueryRowContext(ctx, `SELECT epoch,pg_database_size(current_database())+?<ingest_limit_bytes
- AND pg_total_relation_size('channel_spend_slices')<? FROM channel_spend_epoch,storage_state
- WHERE channel_spend_epoch.singleton AND storage_state.singleton`, spendProjectionReserve, spendProjectionDiskLimit).Scan(&epoch, &room); err != nil {
+ AND pg_table_size('channel_spend_slices')<? AND pg_total_relation_size('channel_spend_slices')<? FROM channel_spend_epoch,storage_state
+ WHERE channel_spend_epoch.singleton AND storage_state.singleton`, spendProjectionReserve, spendProjectionDiskLimit, spendSlicePhysicalLimit).Scan(&epoch, &room); err != nil {
 		return err
 	}
 	if !room {

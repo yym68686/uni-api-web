@@ -639,7 +639,9 @@ export function buildOptimizationPlan(
     changes: OptimizationChange[] = [];
   const capabilityChanges = new Map<string, OptimizationChange>();
   const firstImportNotes = new Set<string>();
-  const fingerprints = sharedFingerprintIndex(
+  const rulesOnly = events.every(event => ["tool", "persistent", "compaction", "fast-remove", "ultrafast-remove"].includes(event));
+  const fingerprints = rulesOnly && !snapshot.filters.minFingerprint
+    ? new Map<string, FingerprintRecord>() : sharedFingerprintIndex(
     (snapshot.fingerprints || []).map((record) =>
       snapshot.fingerprintReference &&
       record.result?.reference_commit !== snapshot.fingerprintReference
@@ -651,6 +653,22 @@ export function buildOptimizationPlan(
     snapshot.imports.data,
     snapshot.imports.unavailable_sources,
   );
+  // Preserve the original first inventory match and candidate iteration
+  // order. boundGroups already collapses duplicate keys for a single import.
+  const inventory = new Map<string, ManagedChannel>();
+  for (const member of snapshot.inventory) {
+    const key = providerID(member.source_id, member.provider);
+    if (!inventory.has(key)) inventory.set(key, member);
+  }
+  const byGroup = new Map<string, InstalledChannel[]>();
+  for (const installed of snapshot.imports.data) {
+    for (const group of boundGroups(installed)) {
+      const key = JSON.stringify([group.account_id, group.group_id]);
+      const matches = byGroup.get(key);
+      if (matches) matches.push(installed);
+      else byGroup.set(key, [installed]);
+    }
+  }
   const allowedNative = new Map<string, ManagedChannel>();
   const allowedSite = new Map<string, InstalledChannel>();
   for (const row of snapshot.rows) {
@@ -661,21 +679,9 @@ export function buildOptimizationPlan(
           member,
         );
     else
-      for (const installed of snapshot.imports.data) {
-        if (
-          !boundGroups(installed).some(
-            (g) =>
-              g.account_id === row.account.id &&
-              g.group_id === row.target.group_id,
-          )
-        )
-          continue;
+      for (const installed of byGroup.get(JSON.stringify([row.account.id, row.target.group_id])) ?? []) {
         if (installed.kind === "configured") {
-          const member = snapshot.inventory.find(
-            (m) =>
-              m.source_id === installed.source_id &&
-              m.provider === installed.provider,
-          );
+          const member = inventory.get(providerID(installed.source_id, installed.provider));
           if (member)
             allowedNative.set(
               providerID(member.source_id, member.provider),
@@ -803,6 +809,8 @@ export function buildOptimizationPlan(
       validBindings.set(binding.id, binding);
     }
     for (const binding of validBindings.values()) {
+      const enabledRules = routes.request_capabilities?.[binding.provider];
+      if (rulesOnly && !enabledRules?.tool && !enabledRules?.compaction && !enabledRules?.persistent) continue;
       const groups = boundGroups(binding.installed || binding.native);
       const migrate = binding.legacyEngineEligible && events.includes("legacy");
       if (migrate)
@@ -818,7 +826,7 @@ export function buildOptimizationPlan(
           ],
         });
       const names = new Set(Object.values(binding.current));
-      for (const g of groups)
+      if (!rulesOnly) for (const g of groups)
         for (const c of modelChecks(
           snapshot.accounts
             .find((a) => a.id === g.account_id)
@@ -826,7 +834,7 @@ export function buildOptimizationPlan(
             ({ models: [], result: null } as unknown as SubTarget),
         ))
           names.add(c.model);
-      if (binding.native)
+      if (!rulesOnly && binding.native)
         for (const c of snapshot.checks)
           if (
             c.source_id === source &&
@@ -911,6 +919,7 @@ export function buildOptimizationPlan(
             }
           }
         }
+        if (rulesOnly) continue;
         const canConnect =
           !problems.length &&
           evidence.every(
@@ -1423,7 +1432,9 @@ export async function applyOptimization(
   const local=new Map<string,OptimizationChange[]>();
   for(const c of changes)if(c.binding.customId) {
     if(c.blockedReason || !(c.action==="capability-disable"&&c.capability||c.action==="tier-remove"&&c.tier))throw Error("渠道资料只支持关闭请求规则");
-    local.set(c.binding.source,[...(local.get(c.binding.source)||[]),c]);
+    const group = local.get(c.binding.source);
+    if (group) group.push(c);
+    else local.set(c.binding.source, [c]);
   }
   await Promise.all([
     ...[...local].map(async ([source,items])=>{
@@ -1431,7 +1442,7 @@ export async function applyOptimization(
       const disable=[...new Set(items.map(item=>item.capability||item.tier))];
       progress(source,"running");
       try {
-        const receipt=await controlRequest<{changed:number}>(`${customChannelsPath}/${customId}/rules`,{method:"POST",body:JSON.stringify({disable,revision}),signal:AbortSignal.timeout(30000)});
+        const receipt=await controlRequest<{changed:number}>(`${customChannelsPath}/${customId}/rules`,{method:"POST",body:JSON.stringify({disable,revision}),signal:AbortSignal.timeout(30000)},{deferManagementRefresh:true});
         if(receipt?.changed!==disable.length)throw Error("未取得完整回执，请刷新核对");
         progress(source,"done");
       }catch(error){progress(source,error instanceof ApiError && error.status===409?"rejected":"error",error instanceof Error?error.message:"保存结果未知，请重新读取");}
@@ -1453,7 +1464,7 @@ export async function applyOptimization(
             signal: AbortSignal.timeout(120000),
             body: JSON.stringify(body),
           },
-          { backgroundChannelAdd: true },
+          { backgroundChannelAdd: true, deferManagementRefresh: true },
         );
         if (!result.revision) throw Error("未取得应用版本，请刷新核对实际结果");
         const skipped = result.skipped_first_imports ?? [];

@@ -1,3 +1,4 @@
+import { sessionExpired } from "./polling";
 import { useQueries } from "@tanstack/react-query";
 import { accountBalanceQuery } from "./accountBalance";
 import type { InstalledChannel } from "./sub2apiImports";
@@ -52,7 +53,7 @@ export function useChannelAccountBalances(
     queries: accounts.map((account) => ({
       ...accountBalanceQuery(session, account.account_id, account.base),
       enabled,
-      refetchInterval: auto ? 60000 : false,
+      refetchInterval: (q: { state: { error: unknown } }) => auto && !sessionExpired(q.state.error) ? 60000 : false,
     })),
   });
   const byAccount = new Map(
@@ -81,7 +82,7 @@ export function useChannelAccountBalances(
     },
     enabled,
     staleTime: 60_000,
-    refetchInterval: auto ? 60_000 : false,
+    refetchInterval: (q: { state: { error: unknown } }) => auto && !sessionExpired(q.state.error) ? 60_000 : false,
     retry: false,
   })) });
   const result = new Map<string, SiteBalanceResult>(

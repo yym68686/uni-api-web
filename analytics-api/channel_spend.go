@@ -596,7 +596,8 @@ func (s *Service) readAttributedChannelSpend(ctx context.Context, owner string, 
 			// arrays form a cross-product and skip the middle column of the
 			// (account_id,key_id,request_id) index, rescanning unrelated keys on
 			// every page. Match only the authorized, already-resolved tuples.
-			wanted := []map[string]any{}
+			var accounts, requests []string
+			var keys []int64
 			seen := map[string]bool{}
 			for _, fact := range facts {
 				scope, ok := selectedBindings[fact.Event]
@@ -609,20 +610,19 @@ func (s *Service) readAttributedChannelSpend(ctx context.Context, owner string, 
 						continue
 					}
 					seen[identity] = true
-					wanted = append(wanted, map[string]any{"account_id": scope.Account, "key_id": scope.Key, "request_id": id})
+					accounts = append(accounts, scope.Account)
+					keys = append(keys, scope.Key)
+					requests = append(requests, id)
 				}
 			}
-			raw, e := json.Marshal(wanted)
-			if e != nil {
-				return nil, e
-			}
+
 			operation.stage("receipt_lookup")
 			lookupStarted := time.Now()
 			rows, err = ledger.QueryContext(ctx, `SELECT l.account_id,l.key_id,l.log_id,l.request_id,l.actual_cost::text
- FROM jsonb_to_recordset($1::jsonb) AS wanted(account_id text,key_id bigint,request_id text)
- JOIN console_sub_spend_logs l USING(account_id,key_id,request_id)`, string(raw))
+ FROM unnest($1::text[],$2::bigint[],$3::text[]) AS wanted(account_id,key_id,request_id)
+ JOIN console_sub_spend_logs l USING(account_id,key_id,request_id)`, accounts, keys, requests)
 			if elapsed := time.Since(lookupStarted); elapsed >= time.Second || err != nil {
-				log.Printf("event=channel_spend_receipt_lookup page=%d identities=%d duration_ms=%d failed=%t", pages, len(wanted), elapsed.Milliseconds(), err != nil)
+				log.Printf("event=channel_spend_receipt_lookup page=%d identities=%d duration_ms=%d failed=%t", pages, len(requests), elapsed.Milliseconds(), err != nil)
 			}
 			if err != nil {
 				return nil, err

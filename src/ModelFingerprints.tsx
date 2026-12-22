@@ -1,3 +1,4 @@
+import { sessionExpired } from "./polling";
 import type { ReactNode } from "react";
 import { useId, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -131,9 +132,10 @@ export function useModelFingerprints(enabled = true) {
   const imports = useSubImports(enabled);
   const query = useQuery({
     queryKey: ["model-fingerprints"],
-    queryFn: ({ signal }) => controlRequest<{data: FingerprintRecord[]; supported_models?: string[]}>("/v1/model-fingerprints", { signal }),
+    structuralSharing: false,
+    queryFn: ({ signal, client, queryKey }) => controlRequest<{data: FingerprintRecord[]; supported_models?: string[]}>("/v1/model-fingerprints", { signal }, { previous: client.getQueryData(queryKey) }),
     enabled,
-    staleTime: 5000, refetchInterval: q => !enabled ? false : q.state.data?.data?.some(fingerprintBusy) ? 5000 : 15000, retry: false,
+    staleTime: 5000, refetchInterval: q => !enabled || sessionExpired(q.state.error) ? false : q.state.data?.data?.some(fingerprintBusy) ? 5000 : 15000, retry: false,
   });
   const members = useMemo(() => new Map(
     (!management.isError ? management.data?.data || [] : []).flatMap(channelMembers)
@@ -153,7 +155,7 @@ export function useModelFingerprints(enabled = true) {
     observedGroupRejections(!query.isError && Array.isArray(query.data?.data) ? query.data.data : [], members),
     [members, query.data, query.isError],
   );
-  return { ...query, index, members, supportedModels, groupRejections };
+  return { error: query.error, isError: query.isError, isPending: query.isPending, refetch: query.refetch, index, members, supportedModels, groupRejections };
 }
 function fingerprintPresentation(record?: FingerprintRecord, unsupported = false) {
   const status = fingerprintStatus(record);

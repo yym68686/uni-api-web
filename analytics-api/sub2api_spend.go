@@ -501,7 +501,10 @@ func (s *Service) subStoreSpendReceipts(ctx context.Context, task subSpendTask, 
 	_, err = tx.ExecContext(ctx, `INSERT INTO console_sub_spend_logs(account_id,key_id,log_id,at_ms,actual_cost,request_id,model,stream,inbound_endpoint)
  SELECT $1,r.key_id,r.log_id,r.at_ms,r.actual_cost,r.request_id,r.model,r.stream,r.inbound_endpoint
  FROM jsonb_to_recordset($2::jsonb) AS r(key_id bigint,log_id bigint,at_ms bigint,actual_cost numeric,request_id text,model text,stream boolean,inbound_endpoint text)
- ON CONFLICT(account_id,key_id,log_id) DO UPDATE SET at_ms=excluded.at_ms,actual_cost=excluded.actual_cost,request_id=excluded.request_id,model=excluded.model,stream=excluded.stream,inbound_endpoint=excluded.inbound_endpoint`, task.account, string(raw))
+ ON CONFLICT(account_id,key_id,log_id) DO UPDATE SET at_ms=excluded.at_ms,actual_cost=excluded.actual_cost,request_id=excluded.request_id,model=excluded.model,stream=excluded.stream,inbound_endpoint=excluded.inbound_endpoint
+ WHERE (console_sub_spend_logs.at_ms,console_sub_spend_logs.actual_cost,console_sub_spend_logs.request_id,
+        console_sub_spend_logs.model,console_sub_spend_logs.stream,console_sub_spend_logs.inbound_endpoint)
+ IS DISTINCT FROM (excluded.at_ms,excluded.actual_cost,excluded.request_id,excluded.model,excluded.stream,excluded.inbound_endpoint)`, task.account, string(raw))
 	if err != nil {
 		return err
 	}

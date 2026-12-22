@@ -1,3 +1,4 @@
+import { sessionExpired } from "./polling";
 import { useQuery } from "@tanstack/react-query";
 import { controlRequest } from "./api";
 import { channelReadRecovery } from "./channelReadRecovery";
@@ -90,7 +91,7 @@ export function useSubImports(enabled = true, recoverReads = false) {
     enabled,
     ...(recoverReads ? channelReadRecovery : { retry: false }),
     staleTime: 5000,
-    refetchInterval: enabled ? 60000 : false,
+    refetchInterval: q => enabled && !sessionExpired(q.state.error) ? 60000 : false,
   });
 }
 
@@ -111,7 +112,7 @@ export function useImportBindings(enabled = true, group?: { accountId: string; g
     enabled,
     retry: false,
     staleTime: group?.verify ? 0 : 5000,
-    refetchInterval: enabled ? 60000 : false,
+    refetchInterval: q => enabled && !sessionExpired(q.state.error) ? 60000 : false,
   });
 }
 export type SubImportsQuery = ReturnType<typeof useSubImports>;

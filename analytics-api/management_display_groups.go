@@ -331,6 +331,13 @@ func (s *Service) managementDisplayLoop(ctx context.Context) {
 				warm = context.WithValue(context.WithValue(warm, managementListViewKey{}, true), managementOverviewKey{}, true)
 				rebuilt, err := s.warmManagementResetPlanIfNeeded(warm, owner)
 				stopWarm()
+				if err == nil && !rebuilt {
+					if _, ok := s.managementPaging.get(managementPagingKey(owner, managementResetFilters)); !ok {
+						// A rejected directory cannot make progress by retrying every minute.
+						// Interactive reads still attempt normal admission immediately.
+						planAttempt[owner] = now.Add(10 * time.Minute)
+					}
+				}
 				if err != nil || rebuilt {
 					log.Printf("management_paging_warm rebuilt=%t class=%s", rebuilt, databaseErrorClass(err))
 					return

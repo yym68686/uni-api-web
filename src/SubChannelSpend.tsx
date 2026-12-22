@@ -1,3 +1,4 @@
+import { sessionExpired } from "./polling";
 import { useEffect, useMemo } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { UseQueryResult } from "@tanstack/react-query";
@@ -78,21 +79,21 @@ type PollState = {
   dataUpdateCount: number;
   errorUpdateCount: number;
 };
-const overviewPolls = new WeakMap<object, {
+const spendPolls = new WeakMap<object, {
   updates: string; progress: string; repeats: number; interval: number | false;
 }>();
 
 function spendPollInterval(query: { state: PollState }, overview: boolean, auto: boolean) {
   const { state } = query;
   const updates = `${state.dataUpdateCount}:${state.errorUpdateCount}`;
-  const previous = overview ? overviewPolls.get(query) : undefined;
+  if (sessionExpired(state.error)) return false;
+  const previous = spendPolls.get(query);
   if (previous?.updates === updates) return previous.interval;
   const rows = state.data?.data || [];
   // Missing old observations must not mask receipts that are still syncing.
   const base = state.error || rows.some(receiptError) ? 15_000 : rows.some(receiptPending) ? 5_000 :
     rows.some(row => (row.absent_receipt_attempts || 0) > 0) ? 60_000 : false;
-  if (!overview) return base || (auto ? 30_000 : false);
-  if (!base) { overviewPolls.delete(query); return false; }
+  if (!base) { spendPolls.delete(query); return !overview && auto ? 30_000 : false; }
   // Ignore transport text, check timestamps and response ordering. Reset the
   // delay only for a real change in receipt coverage, status or cost.
   const progress = state.error ? "transport-error" : JSON.stringify(rows.map(row => JSON.stringify([
@@ -102,7 +103,7 @@ function spendPollInterval(query: { state: PollState }, overview: boolean, auto:
   ])).sort());
   const repeats = previous?.progress === progress ? Math.min(5, previous.repeats + 1) : 0;
   const interval = Math.min(120_000, base * 2 ** repeats);
-  overviewPolls.set(query, { updates, progress, repeats, interval });
+  spendPolls.set(query, { updates, progress, repeats, interval });
   return interval;
 }
 
@@ -311,8 +312,9 @@ export function useSubChannelSpend({
       staleTime: 15000,
       retry: false,
       refetchInterval: (query: {
-        state: { data?: SubChannelSpend };
+        state: { data?: SubChannelSpend; error: unknown };
       }): number | false => {
+        if (sessionExpired(query.state.error)) return false;
         const result = query.state.data;
         if (result?.status === "pending") return 3000;
         if (result?.status === "error" || result?.refreshing) return 15000;

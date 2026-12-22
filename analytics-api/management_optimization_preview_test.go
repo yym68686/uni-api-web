@@ -493,3 +493,25 @@ func TestManagementOptimizationPreviewWithoutModelKeepsAllModelEvidence(t *testi
 		t.Fatal("all-model optimization preview lost off-page model evidence", err)
 	}
 }
+
+func TestOptimizationRuleProjection(t *testing.T) {
+	preview := managementOptimizationResponse{}
+	preview.Input = managementQueryInput{
+		Routes:       map[string]managementQueryRoutes{"s": {Data: []channelRoute{{Provider: "copy", OriginProvider: "native"}}, RequestCapabilities: map[string]map[string]bool{"copy": {"tool": true}}}},
+		Imports:      []subInstalledChannel{{Kind: "configured", BindingStatus: "matched", SourceID: "s", Provider: "native", BoundKeys: []subBoundKey{{AccountID: "a", GroupID: 1}, {AccountID: "a", GroupID: 2}}}},
+		Accounts:     []subAccount{{ID: "a", Targets: []subTarget{{GroupID: 1}, {GroupID: 2}, {GroupID: 3}}}},
+		Checks:       []configuredCheck{{Source: "s", Provider: "native", Kind: "model"}, {Source: "s", Provider: "copy", Kind: "tool-use"}, {Source: "other", Provider: "native", Kind: "model"}, {Source: "other", Kind: "fast"}, {Source: directSource, Kind: "compaction"}},
+		Fingerprints: []managementFingerprintRecord{{}},
+	}
+	preview.Prices = []Price{{}}
+	got := optimizationRuleProjection(preview)
+	if len(got.Input.Accounts) != 1 || len(got.Input.Accounts[0].Targets) != 2 || len(got.Input.Checks) != 4 || len(got.Prices) != 0 || len(got.Input.Fingerprints) != 0 {
+		t.Fatal("rule scope")
+	}
+	preview.Filters.MinFingerprint = "80"
+	preview.Filters.PriceStatus = "normal"
+	got = optimizationRuleProjection(preview)
+	if len(got.Input.Fingerprints) != 1 || len(got.Prices) != 1 || len(preview.Input.Accounts[0].Targets) != 3 {
+		t.Fatal("lost filter evidence or modified snapshot")
+	}
+}

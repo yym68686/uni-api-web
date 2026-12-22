@@ -76,6 +76,44 @@ const requestLogResultSQL = `CASE
  WHEN outcome IN ('success','completed') OR response_completed=true THEN 'success'
  ELSE 'unknown' END`
 
+// Whole hours and minutes have exactly the request dimensions we need.
+// Import and eviction publish facts and those rollups atomically. Use one
+// statement snapshot and disjoint inclusive ranges, including the last ms.
+func requestFacetQuery(from, to int64, f QueryFilter) (string, []any) {
+	var parts []string
+	var args []any
+	var add func(int64, int64, int64)
+	add = func(lo, hi, width int64) {
+		if hi < lo {
+			return
+		}
+		if width == 0 || lo < 0 || hi > math.MaxInt64-3600000 {
+			parts = append(parts, `SELECT source_id,key_id,model,endpoint FROM facts WHERE kind='request' AND at_ms BETWEEN ? AND ?`)
+			args = append(args, lo, hi)
+			return
+		}
+		level, next := "hour", int64(60000)
+		if width == 60000 {
+			level, next = "minute", 0
+		}
+		start, end := (lo+width-1)/width*width, (hi+1)/width*width
+		if start >= end {
+			add(lo, hi, next)
+			return
+		}
+		parts = append(parts, `SELECT source_id,key_id,model,endpoint FROM rollups WHERE kind='request' AND level=? AND period_ms>=? AND period_ms<?`)
+		args = append(args, level, start, end)
+		add(lo, start-1, next)
+		add(end, hi, next)
+	}
+	if from > to {
+		return "SELECT source_id,key_id,model,endpoint FROM facts WHERE false", nil
+	}
+	add(from, to, 3600000)
+	where, args := sourceWhere([]string{"true"}, args, f)
+	return `SELECT DISTINCT coalesce(source_id,'') AS source_id,coalesce(key_id,'') AS key_id,coalesce(model,'') AS model,coalesce(endpoint,'') AS endpoint FROM (` + strings.Join(parts, " UNION ALL ") + `) historical WHERE ` + strings.Join(where, " AND ") + ` ORDER BY source_id,key_id,model,endpoint`, args
+}
+
 func (e *Engine) RequestLogs(ctx context.Context, f RequestLogFilter) (RequestLogsResult, error) {
 	out := RequestLogsResult{Data: []RequestLog{}, Models: []string{}}
 	now := time.Now().UTC()
@@ -104,7 +142,8 @@ func (e *Engine) RequestLogs(ctx context.Context, f RequestLogFilter) (RequestLo
 	}
 	where, args := sourceWhere([]string{"kind='request'", "at_ms>=? AND at_ms<=?"}, []any{out.From, out.To}, f.QueryFilter)
 	// Historical facets stay available when keys/models are removed from live routes.
-	models, err := e.DB.QueryContext(ctx, `SELECT DISTINCT coalesce(source_id,'') AS source_id,coalesce(key_id,'') AS key_id,coalesce(model,'') AS model,coalesce(endpoint,'') AS endpoint FROM facts WHERE `+strings.Join(where, " AND ")+` ORDER BY source_id,key_id,model,endpoint`, args...)
+	facetSQL, facetArgs := requestFacetQuery(out.From, out.To, f.QueryFilter)
+	models, err := e.DB.QueryContext(ctx, facetSQL, facetArgs...)
 	if err != nil {
 		return out, err
 	}

@@ -183,13 +183,30 @@ func (s *Service) modelFingerprints(w http.ResponseWriter, r *http.Request) {
 		}
 		target.Account, target.Group = account, id
 	}
+	var tag string
+	if !scoped {
+		var hit bool
+		tag, hit = s.validateObservation(w, r, owner, true)
+		if hit {
+			return
+		}
+	}
 	readAt := time.Now().UnixMilli()
 	data, err := s.control.readScopedManagementFingerprintsFrom(r.Context(), s.control.db, owner, target, scopes...)
 	if err != nil {
 		http.Error(w, "模型指纹记录读取失败", 503)
 		return
 	}
-	s.annotateLegacyFingerprintRejections(r.Context(), data)
+	legacy := s.annotateLegacyFingerprintRejections(r.Context(), data)
+	if !legacy && tag != "" {
+		for _, f := range data {
+			if f.State == "running" {
+				tag = ""
+				break
+			}
+		}
+		s.stampObservation(w, r, owner, true, tag)
+	}
 	if scoped {
 		writeJSON(w, 200, map[string]any{"scoped": true, "read_at_ms": readAt, "data": data})
 		return

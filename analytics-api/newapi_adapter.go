@@ -42,7 +42,11 @@ func (s *Service) newAPIGroupID(ctx context.Context, account, remote string) (in
 	if remote == "" || len(remote) > 256 {
 		return 0, errors.New("站点分组标识无效")
 	}
-	err := s.control.db.QueryRowContext(ctx, `INSERT INTO console_site_groups(account_id,remote_key) VALUES($1,$2) ON CONFLICT(account_id,remote_key) DO UPDATE SET remote_key=excluded.remote_key RETURNING id`, account, remote).Scan(&id)
+	err := s.control.db.QueryRowContext(ctx, `SELECT id FROM console_site_groups WHERE account_id=$1 AND remote_key=$2`, account, remote).Scan(&id)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return id, err
+	}
+	err = s.control.db.QueryRowContext(ctx, `INSERT INTO console_site_groups(account_id,remote_key) VALUES($1,$2) ON CONFLICT(account_id,remote_key) DO UPDATE SET remote_key=excluded.remote_key RETURNING id`, account, remote).Scan(&id)
 	return id, err
 }
 func (s *Service) newAPIGroups(ctx context.Context, account, base string) ([]subRemoteGroup, error) {

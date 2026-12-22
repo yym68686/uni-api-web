@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
+	"context"
 	"encoding/json"
 	"slices"
 	"sync"
@@ -8,6 +11,32 @@ import (
 
 const managementPagingBytes = 24 << 20
 const managementPagingEntries = 12
+const managementPagingExpandedLimit = 16 << 20
+
+// Small inputs keep the fast decoded path. Large directories are never kept
+// as object graphs. Account for the actual retained allocation independently
+// of the transient decode limit.
+func (d *managementListPagingData) index(body []byte) bool {
+	if json.Unmarshal(body, &d.data) != nil {
+		return false
+	}
+	d.site = make(map[string]subTarget)
+	for _, a := range d.data.Input.Accounts {
+		for _, t := range a.Targets {
+			d.site[qualityGroupID(a.ID, t.GroupID)] = t
+		}
+	}
+	d.headers = managementAccountHeaders(d.data.Input.Accounts)
+	return true
+}
+func (d *managementListPagingData) expand(ctx context.Context) (*managementListPagingData, bool) {
+	body, ok := unpackManagementData(ctx, d.packed, d.expanded, managementPagingExpandedLimit)
+	if !ok {
+		return nil, false
+	}
+	out := new(managementListPagingData)
+	return out, out.index(body) && ctx.Err() == nil
+}
 
 type managementPagingDirectories struct {
 	mu      sync.Mutex
@@ -48,17 +77,24 @@ func (c *managementPagingDirectories) put(key, dataKey string, proof *management
 	c.mu.Unlock()
 	if data == nil {
 		data = &managementPagingSharedData{}
-		if err := json.Unmarshal(body, &data.list.data); err != nil {
+		if len(body) > managementPagingExpandedLimit {
 			return false, false
 		}
-		data.list.site = make(map[string]subTarget)
-		for _, account := range data.list.data.Input.Accounts {
-			for _, target := range account.Targets {
-				data.list.site[qualityGroupID(account.ID, target.GroupID)] = target
+		if len(body) > 8<<20 {
+			var buf bytes.Buffer
+			w, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+			if _, err := w.Write(body); err != nil || w.Close() != nil || buf.Len() > 4<<20 {
+				return false, false
 			}
+			data.list.packed = bytes.Clone(buf.Bytes())
+			data.list.expanded = len(body)
+			data.bytes = cap(data.list.packed) + 1024
+		} else {
+			if !data.list.index(body) {
+				return false, false
+			}
+			data.bytes = 2*len(body) + 768*len(data.list.site)
 		}
-		data.list.headers = managementAccountHeaders(data.list.data.Input.Accounts)
-		data.bytes = 2*len(body) + 768*len(data.list.site)
 	}
 	if page.Bytes+data.bytes > managementPagingBytes {
 		return false, false

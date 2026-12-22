@@ -230,7 +230,20 @@ function upstreamUnreached(response: Response) {
   return response.status === 502 && response.headers.get("X-Console-Upstream-Unreached") === "1";
 }
 
-export async function controlRequest<T>(path:string,init:RequestInit={}, { backgroundChannelAdd = false, localCheckRefresh = false } = {}):Promise<T>{
+// The query cache owns the response. Never keep another copy or associate a
+// validator with a replacement created by a local/optimistic update.
+const observationTags = new WeakMap<object, {path:string; tag:string}>();
+
+interface ControlOptions {
+  backgroundChannelAdd?: boolean;
+  localCheckRefresh?: boolean;
+  previous?: unknown;
+  // Batched optimization invalidates management once after all receipts.
+  deferManagementRefresh?: boolean;
+}
+export async function controlRequest<T>(path:string,init:RequestInit={}, {
+  backgroundChannelAdd = false, localCheckRefresh = false, previous, deferManagementRefresh = false,
+}: ControlOptions = {}):Promise<T>{
  const method=init.method?.toUpperCase() || "GET";
  const read=method==="GET";
  const channelWrite=isChannelWrite(path, method);
@@ -239,16 +252,19 @@ export async function controlRequest<T>(path:string,init:RequestInit={}, { backg
  // Leave time to download the complete preview over a slower connection.
  const deadline=optimizationPreview ? 90_000 : read ? 30_000 : 120_000;
  return withRequestDeadline(init.signal, deadline, !read, async (signal, requestId, responseReceived) => {
+ const cached = read && previous && typeof previous === "object" ? observationTags.get(previous) : undefined;
+ const validator = cached?.path === path ? cached.tag : undefined;
  const currentManagement=read && path.startsWith("/v1/channel-management/query?") && init.cache==="no-cache" && new Headers(init.headers).get("X-Console-Current-Validation")==="1";
  const started=currentManagement?performance.now():0;
  let headers:number|undefined,phase="response_headers",status:number|null=null;
  try {
- const send=()=>fetch(globalThis.location.origin+"/analytics"+path,{...init,headers:{Accept:"application/json","Content-Type":"application/json",...init.headers,"X-Console-Request-ID":requestId},credentials:"same-origin",cache:currentManagement?"no-cache":"no-store",...(channelWrite && {redirect:"error"}),signal});
+ const send=()=>fetch(globalThis.location.origin+"/analytics"+path,{...init,headers:{Accept:"application/json","Content-Type":"application/json",...init.headers,...(validator && {"If-None-Match":validator}),"X-Console-Request-ID":requestId},credentials:"same-origin",cache:currentManagement?"no-cache":"no-store",...(channelWrite && {redirect:"error"}),signal});
  const response=await (channelWrite ? sendChannelWrite(send, signal) : send());
  headers=currentManagement?performance.now():undefined;
  phase="response_status";
  status=response.status;
  responseReceived();
+ if(validator && status===304 && response.headers.get("ETag")===validator) return previous as T;
  if(!response.ok){
    if(channelWrite && upstreamUnreached(response)) {
      void response.body?.cancel().catch(() => {});
@@ -284,9 +300,11 @@ export async function controlRequest<T>(path:string,init:RequestInit={}, { backg
  if(impact !== "none" && typeof window !== "undefined") {
    controlWriteGeneration++;
    if (impact === "blocking") blockingControlWriteGeneration = controlWriteGeneration;
-   window.dispatchEvent(new Event("uni-console-control-write"));
+   if (!deferManagementRefresh) window.dispatchEvent(new Event("uni-console-control-write"));
  }
  let data=channelWrite ? channelReceipt : await response.json();
+ const tag=read && response.headers.get("ETag");
+ if(tag && data && typeof data==="object") observationTags.set(data,{path,tag});
  const decoded=currentManagement?performance.now():0;
  if(currentManagement) {
    phase="current_validation";

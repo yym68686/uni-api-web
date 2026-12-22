@@ -273,6 +273,10 @@ it("reads the official OpenRouter wallet without a linked site account and keeps
 it("scans different account sites concurrently and keeps accounts on the same site serial", async () => {
   const finish = new Map<string, () => void>();
   const fetch = vi.fn((input: string) => new Promise<Response>((resolve) => {
+    if (input.includes("/account-balances?")) {
+      resolve(Response.json({ data: {} })); // Cold batch, every site needs an upstream read.
+      return;
+    }
     const id = input.split("/accounts/")[1].split("/")[0];
     finish.set(id, () => resolve(new Response(JSON.stringify({ status: "ok", amount: 1, checked_at: 200 }))));
   }));
@@ -287,7 +291,8 @@ it("scans different account sites concurrently and keeps accounts on the same si
   await waitFor(() => expect(finish.has("a-other")).toBe(true));
   for (const done of finish.values()) done();
   await waitFor(() => expect([...result.current.values()].every((query) => !query.isPending)).toBe(true));
-  expect(fetch).toHaveBeenCalledTimes(6);
+  expect(fetch.mock.calls.filter(([url]) => url.includes("/account-balances?"))).toHaveLength(1);
+  expect(fetch.mock.calls.filter(([url]) => url.includes("/accounts/"))).toHaveLength(6);
 });
 it("shows persistent account associations without offering temporary-channel removal", () => {
   render(

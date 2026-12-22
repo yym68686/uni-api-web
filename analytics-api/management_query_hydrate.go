@@ -51,8 +51,14 @@ func (s *Service) hydrateManagementPageFrom(ctx context.Context, db controlQuery
 		}
 	}
 	compact, _ := ctx.Value(managementCompactOptimizationKey{}).(bool)
+	rulesOnly, _ := ctx.Value(managementRulesOnlyKey{}).(bool)
 	if compact {
-		bound := managementOptimizationBoundGroups(view.Input, page.Rows)
+		var bound map[string]bool
+		if rulesOnly {
+			_, bound = optimizationRuleScope(view.Input, page.Rows)
+		} else {
+			bound = managementOptimizationBoundGroups(view.Input, page.Rows)
+		}
 		for group := range groups {
 			if !bound[group] && !view.optimizationImportable[group] {
 				delete(groups, group)
@@ -185,7 +191,7 @@ func (s *Service) hydrateManagementPageFrom(ctx context.Context, db controlQuery
 		if err := s.subAttachQueuedChecksFrom(ctx, db, owner, subset); err != nil {
 			return err
 		}
-		if !managementListView(ctx) {
+		if !managementListView(ctx) && (!rulesOnly || filters.PriceStatus != "") {
 			stages.next("hydrate_receipts")
 			var probes map[string][]*subProbe
 			if compact && filters.Model == "" {

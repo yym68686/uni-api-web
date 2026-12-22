@@ -254,3 +254,48 @@ func renewSubBalanceSession(ctx context.Context, base, email, encryptedPassword 
 	}
 	return next, nil
 }
+
+// Batch only the fresh, owner-scoped snapshots. A slow login must not hold
+// unrelated wallets hostage. Missing/stale entries still use the individual
+// endpoint, with its site queue, auth lease and per-wallet error handling.
+func (s *Service) subCachedAccountBalances(w http.ResponseWriter, r *http.Request) {
+	owner, err := s.controlUser(r)
+	if err != nil || owner == "" {
+		http.Error(w, "请重新登录", 401)
+		return
+	}
+	ids := r.URL.Query()["id"]
+	if len(ids) == 0 || len(ids) > 64 {
+		http.Error(w, "请选择 1–64 个账号", 400)
+		return
+	}
+	data, err := s.cachedAccountBalances(r.Context(), owner, ids)
+	if err != nil {
+		http.Error(w, "余额暂不可用", 503)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, 200, map[string]any{"data": data})
+}
+
+func (s *Service) cachedAccountBalances(ctx context.Context, owner string, ids []string) (map[string]subAccountBalance, error) {
+	rows, err := s.control.db.QueryContext(ctx, `SELECT id,provider_kind,balance FROM console_sub_accounts WHERE owner=$1 AND id=ANY($2::text[]) AND balance IS NOT NULL`, owner, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	data := map[string]subAccountBalance{}
+	for rows.Next() {
+		var id, kind string
+		var raw []byte
+		if err = rows.Scan(&id, &kind, &raw); err != nil {
+			return nil, err
+		}
+		var balance subAccountBalance
+		if json.Unmarshal(raw, &balance) == nil && balance.fresh() {
+			balance.ProviderKind = kind
+			data[id] = balance
+		}
+	}
+	return data, rows.Err()
+}

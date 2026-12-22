@@ -1,3 +1,4 @@
+import { sessionExpired } from "./polling";
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { controlRequest } from "./api";
@@ -48,7 +49,7 @@ export function useVisibleFingerprints(owner: string, page?: ManagementPage) {
         ? { supported: true, readAt: Math.min(...response.map(part => part.read_at_ms!)), records: response.flatMap(part => part.data) }
         : { supported: false, readAt: 0, records: [] };
     },
-    refetchInterval: query => query.state.data?.supported === false ? false
+    refetchInterval: query => sessionExpired(query.state.error) || query.state.data?.supported === false ? false
       : query.state.data?.records.some(r => r.state === "queued" || r.state === "running") ? 3000 : 8000,
     refetchOnWindowFocus: false,
     retry: false,

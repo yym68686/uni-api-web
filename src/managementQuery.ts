@@ -332,6 +332,7 @@ export function prefetchManagementPage(
       return page;
     },
     staleTime: 60_000,
+    gcTime: 90_000,
   });
 }
 
@@ -379,13 +380,22 @@ export function useManagementPage(
     retry: false,
     staleTime: query => query.state.data &&
       managementPageGeneration.get(query.state.data) === currentControlWriteGeneration() ? 60_000 : 0,
-    gcTime: 300_000,
+    gcTime: 90_000,
     // Keep validation independent of focus, reconnect and polling.
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     structuralSharing: false,
     refetchInterval: false,
   });
+  useEffect(() => {
+    // Bound inactive pages during fast filter/page exploration. Never evict
+    // an observed, fetching or still-prefetching query.
+    const cache = client.getQueryCache();
+    const pages = cache.findAll({ queryKey: ["management-query", owner] })
+      .filter(item => !item.getObserversCount() && item.state.fetchStatus === "idle")
+      .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt);
+    for (const page of pages.slice(6)) cache.remove(page);
+  }, [client, owner, scope, query.dataUpdatedAt]);
   // A matching in-memory snapshot can paint immediately on remount. Keep the
   // last validated page mounted while a new filter or page is read.
   const displayed = useRef<{owner:string;scope:string;page:ManagementPage;model:string}|undefined>(undefined);
@@ -623,6 +633,7 @@ export async function readManagementOptimizationPreview(
   filters: SubFilters,
   signal: AbortSignal,
   includeFirstImports = false,
+  rulesOnly = false,
 ): Promise<OptimizationPreview> {
   let preview: OptimizationPreview;
   try {
@@ -630,6 +641,7 @@ export async function readManagementOptimizationPreview(
       path(filters).replace("/query?", "/optimization-preview?"),
       { signal, cache: "no-store", headers: {
         "X-Console-Optimization-View": "compact-v2",
+        ...(rulesOnly && !includeFirstImports && { "X-Console-Optimization-Rules": "only" }),
         ...(includeFirstImports && { "X-Console-Optimization-Imports": "include" }),
       } },
     );
