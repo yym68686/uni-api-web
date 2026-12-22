@@ -8,6 +8,7 @@ function fixture() {
     [metricsKey, { data: [{ model: "gpt-6-astra", stats: { success: 42 } }], total: { requests: 42 }, channel_spend: [] }],
     [["keys", "alice:all"], { data: [{key_id:"primary::key-one",prefix:"masked"}], can_inspect_all:true }],
     [["catalog", "alice:all", "primary::key-one", "all", "all"], { data: [{provider:"one",model:"gpt-6-astra"}] }],
+    [["live-metrics", "alice:all"], { data: [{stats:{inflight:325}}] }],
     [["balance", "alice:all", null, "one"], { status:"complete",keys:[{amount:20}] }],
     [["channel-checks","alice"], {data:[{text:"fixture",curl_token:"sealed-secret"}]}],
     [["channel-settings","primary"], {api_key:"secret-settings-key"}],
@@ -29,6 +30,22 @@ it("restores one complete exact-scope dashboard and revalidates without storing 
  expect(fresh.getQueryData([...metricsKey.slice(0,2),"primary::key-other",...metricsKey.slice(3)])).toBeUndefined();
  expect(fresh.getQueryData([...metricsKey.slice(0,-1),"gemini-3.1-pro"])).toBeUndefined();
  fresh.setQueryData(metricsKey,{live:true});expect(restoredDashboardAt(fresh,metricsKey)).toBeUndefined();done();fresh.clear();
+});
+it("neither saves live concurrency nor restores it from older snapshots", () => {
+  const {client,done}=fixture();
+  saveDashboardSnapshot(client,"alice",metricsKey);
+  const name=Object.keys(localStorage).find(k=>k.startsWith("uni-console-dashboard:"))!;
+  const raw=localStorage.getItem(name)!;
+  expect(raw).not.toContain("live-metrics");
+  const old=JSON.parse(raw);
+  const key=["live-metrics","alice:all"];
+  old.entries.push({key, data:client.getQueryData(key), at:old.at});
+  localStorage.setItem(name,JSON.stringify(old));
+  const fresh=new QueryClient();
+  restoreDashboardSnapshot(fresh,"alice");
+  expect(fresh.getQueryData(key)).toBeUndefined();
+  expect(fresh.getQueryData(metricsKey)).toEqual(client.getQueryData(metricsKey));
+  done(); fresh.clear();
 });
 it("ignores snapshots that combined attempt and request usage", () => {
  const {client,done}=fixture();

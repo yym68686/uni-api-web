@@ -18,6 +18,33 @@ func observationFixture() controlSource {
 	return controlSource{sourceView: sourceView{ID: "offline", Base: "https://offline.example"}, Key: "fixture"}
 }
 
+func TestLiveMetricsDoNotFollowPooledConnectionsToDrainingGateways(t *testing.T) {
+	// A service can switch its backend while existing connections still
+	// reach the old instance. Model each TCP connection as one instance.
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"instance_id": r.RemoteAddr})
+	}))
+	defer gateway.Close()
+	src := observationFixture()
+	src.Base = gateway.URL
+	read := func(path string) string {
+		body, _, err := fetchSource(t.Context(), src, path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body["instance_id"].(string)
+	}
+	catalog := read("/v1/model-channels")
+	first := read("/v1/channel-metrics")
+	second := read("/v1/channel-metrics")
+	if first == catalog || second == first || second == catalog {
+		t.Fatal("instance-local concurrency reused an existing connection")
+	}
+	if read("/v1/model-channels") != catalog {
+		t.Fatal("metrics disrupted the shared catalog pool")
+	}
+}
+
 func waitObservationProbe(t *testing.T, c *sourceObservationCircuit, id string) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
@@ -224,7 +251,7 @@ func TestObservationRoutesShareOfflineHealthAndPreserveExplicitOperations(t *tes
 		t.Fatal("test did not contact offline fixture")
 	}
 	for i := 0; i < 2; i++ {
-		for _, path := range []string{"/v1/sources/all/proxy/v1/api-keys", "/v1/sub2api/channels", "/v1/channel-sites", "/v1/channel-management"} {
+		for _, path := range []string{"/v1/sources/all/proxy/v1/api-keys", "/v1/sources/all/proxy/v1/channel-metrics", "/v1/sub2api/channels", "/v1/channel-sites", "/v1/channel-management"} {
 			w := call(path)
 			if w.Code != 200 || !strings.Contains(w.Body.String(), "unavailable_sources") || !strings.Contains(w.Body.String(), "offline") && !strings.Contains(w.Body.String(), "Offline fixture") {
 				t.Fatal("partial observation lost unavailable source", path, w.Code, w.Body.String())

@@ -47,6 +47,8 @@ export function restoreDashboardSnapshot(client: QueryClient, user: string) {
     if (!saved.entries.some(e => JSON.stringify(e.key) === JSON.stringify(saved.metricsKey))) return;
     const restoredKeys = new Map<string, number>();
     for (const entry of saved.entries) {
+      // Older snapshots include gauges from a previous page visit.
+      if (entry.key[0] === "live-metrics") continue;
       if ((client.getQueryState(entry.key)?.dataUpdatedAt || 0) >= entry.at) continue;
       client.setQueryData(entry.key, entry.data, { updatedAt: entry.at });
       // Force background validation even when reopening within staleTime.
@@ -73,7 +75,8 @@ export function saveDashboardSnapshot(client: QueryClient, user: string, metrics
   if (lastWrite.get(client)===signature) return;
   try {
     const budget = {left:maxBytes};
-    const entries: Entry[] = selected.map(q => ({ key: q.queryKey, data: projection(q.state.data,budget), at: q.state.dataUpdatedAt }));
+    const entries: Entry[] = selected.filter(q => q.queryKey[0] !== "live-metrics")
+      .map(q => ({ key: q.queryKey, data: projection(q.state.data,budget), at: q.state.dataUpdatedAt }));
     const snapshot: Snapshot = { version: 2, user, at: Date.now(), metricsKey, entries };
     const raw = JSON.stringify(snapshot);
     if (raw.length <= maxBytes) {

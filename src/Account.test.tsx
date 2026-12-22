@@ -662,6 +662,7 @@ it("shows zero attempts for an idle selected key while shared channels have traf
   expect(
     screen.getByRole("columnheader", { name: "渠道总并发" }),
   ).toBeVisible();
+  expect(metric("渠道总并发")).toHaveTextContent(/^9$/);
   expect(
     screen.getByRole("columnheader", { name: "渠道实际消费" }),
   ).toBeVisible();
@@ -749,6 +750,60 @@ it("starts independent observation reads before sources, keys or catalog resolve
  expect(screen.getByLabelText('加载渠道')).toBeVisible();
 });
 
+it("invalidates failed or missing live readings and refreshes when the model changes", async () => {
+  const rows = ["a", "b"].map(source => ({
+    source_id: source, source_name: source, provider: "shared", model: "model-x",
+    upstream_model: "x", endpoint: "all", stream: null, eligible: true, reason: "eligible",
+    stats: emptyStats(),
+  }));
+  const models: (string | null)[] = [];
+  let mode = "ok";
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const { pathname, searchParams } = new URL(input, location.origin);
+    if (pathname.endsWith("/auth/me")) return Response.json({enabled:true, authenticated:true, username:"live-admin"});
+    if (pathname.endsWith("/sources")) return Response.json({data:rows.map(r => ({
+      id:r.source_id, name:r.source_name, base:"https://fixture.test", has_storage:true,
+    }))});
+    if (pathname.endsWith("/channel-metrics")) {
+      models.push(searchParams.get("model"));
+      if (mode === "failed") return new Response("unavailable", {status:502});
+      const data = rows.map((row, i) => ({...row, stats:{...row.stats, inflight:i ? 3 : 0}}));
+      if (mode === "partial") return Response.json({data:data.slice(0,1), unavailable_sources:["b"]});
+      if (mode === "extra") return Response.json({data:[...data, {...data[1],provider:"removed"}]});
+      return Response.json({data});
+    }
+    if (/\/(model-channels|analytics)$/.test(pathname)) return Response.json({data:rows, total:{requests:0}, snapshot_revision:"r"});
+    return Response.json({data:[], labels:{}, unavailable_sources:[], can_inspect_all:true});
+  }));
+  saveView(location.origin, "channels");
+  const {client, container} = mount();
+  const readings = () => Array.from(container.querySelectorAll("td.observation-inflight"), td => td.textContent).sort();
+  const refetch = () => act(async () => { await client.refetchQueries({queryKey:["live-metrics"], type:"active"}); });
+  await waitFor(() => expect(readings()).toEqual(["0", "3"]));
+  mode = "failed";
+  await refetch();
+  await waitFor(() => expect(readings()).toEqual(["—", "—"]));
+  expect(screen.getByText(/实时并发读取失败/)).toBeInTheDocument();
+  mode = "partial";
+  await refetch();
+  await waitFor(() => expect(readings()).toEqual(["0", "—"]));
+  expect(screen.getByText(/部分来源的实时并发暂不可用/)).toBeInTheDocument();
+  mode = "ok";
+  await userEvent.setup().selectOptions(screen.getByLabelText("模型筛选"), "model-x");
+  await waitFor(() => expect(readings()).toEqual(["0", "3"]));
+  expect(models.at(-1)).toBe("model-x");
+  expect(screen.queryByText(/部分来源的实时并发暂不可用/)).not.toBeInTheDocument();
+  await userEvent.setup().click(screen.getByRole("button", {name:"总览"}));
+  const total = () => screen.getByText("渠道总并发").closest(".metric-card")!.querySelector(".metric-card-number");
+  await waitFor(() => expect(total()).toHaveTextContent(/^3$/));
+  mode = "extra";
+  await refetch();
+  await waitFor(() => expect(total()).toHaveTextContent(/^—$/));
+  mode = "failed";
+  await refetch();
+  await waitFor(() => expect(container.querySelector(".overview-channels")).not.toHaveTextContent("3"));
+});
+
 it("restores the complete observation table after authenticated reload while every live read is still pending", async()=>{
  const row={source_id:'one',source_name:'One',provider:'cached-channel',model:'gpt-6-astra',upstream_model:'gpt-6-astra',endpoint:'all',stream:null,eligible:true,reason:'eligible',stats:{...emptyStats(),success:7,started:7,success_rate:1,success_rate_denominator:7}};
  let delayed=false;
@@ -759,6 +814,7 @@ it("restores the complete observation table after authenticated reload while eve
   if(path.endsWith('/sources'))return Response.json({data:[{id:'one',name:'One',base:'https://one.test',has_storage:true}]});
   if(path.endsWith('/api-keys'))return Response.json({can_inspect_all:true,data:[],snapshot_revision:'r1'});
   if(path.endsWith('/key-request-stats'))return Response.json({data:[],total:{requests:7,success:7,failed:0,success_rate:1}});
+  if(path.endsWith('/channel-metrics'))return Response.json({data:[{...row,stats:{...row.stats,inflight:325}}]});
   if(/\/(model-channels|channel-metrics|analytics)$/.test(path))return Response.json({data:[row],snapshot_revision:'r1',total:{requests:7},channel_spend:[],from:1,to:2});
   if(path.endsWith('/channel-balances'))return Response.json({status:'complete',keys:[{kind:'wallet',status:'ok',amount:20,currency:'USD'}]});
   return Response.json({data:[],labels:{},unavailable_sources:[],unavailable_keys:[]});
@@ -766,11 +822,13 @@ it("restores the complete observation table after authenticated reload while eve
  vi.stubGlobal('fetch',fetcher);saveView(location.origin,'channels');
  const first=mount();
  await waitFor(()=>expect(first.container.querySelector('[data-channel-data-state="complete"]')).toBeInTheDocument());
+ expect(first.container.querySelector('td.observation-inflight')).toHaveTextContent(/^325$/);
  await waitFor(()=>expect(Object.keys(localStorage).some(k=>k.startsWith('uni-console-dashboard:'))).toBe(true));
  first.unmount();first.client.clear();delayed=true;fetcher.mockClear();
  const second=mount();
  await screen.findByText('cached-channel');
  expect(second.container.querySelector('[data-channel-data-state="complete"]')).toBeInTheDocument();
+ expect(second.container.querySelector('td.observation-inflight')).toHaveTextContent(/^—$/);
  expect(screen.queryByLabelText('加载渠道')).not.toBeInTheDocument();
  expect(screen.queryByLabelText('加载统计指标')).not.toBeInTheDocument();
  expect(screen.getByText(/上次完整数据/)).toHaveTextContent('正在后台更新');

@@ -40,8 +40,9 @@ func validateSourceURL(raw string) (string, error) {
 
 var proxyPaths = map[string]bool{"/v1/api-keys": true, "/v1/model-channels": true, "/v1/channel-metrics": true, "/v1/channel-balances": true}
 
-func newSourceHTTP() *http.Client {
+func newSourceHTTP(disableKeepAlives bool) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableKeepAlives = disableKeepAlives
 	transport.MaxIdleConns = 128
 	transport.MaxIdleConnsPerHost = 32
 	transport.IdleConnTimeout = 90 * time.Second
@@ -53,7 +54,11 @@ func newSourceHTTP() *http.Client {
 	}
 }
 
-var sourceHTTP = newSourceHTTP()
+var sourceHTTP = newSourceHTTP(false)
+
+// Live gauges belong to a single gateway process. A pooled connection may
+// still reach a draining pod long after the service switches to its replacement.
+var liveMetricsHTTP = newSourceHTTP(true)
 
 func fetchSource(ctx context.Context, src controlSource, path string, q url.Values) (map[string]any, int, error) {
 	if !proxyPaths[path] {
@@ -71,7 +76,11 @@ func fetchSource(ctx context.Context, src controlSource, path string, q url.Valu
 	}
 	req.Header.Set("Authorization", "Bearer "+src.Key)
 	req.Header.Set("Accept", "application/json")
-	resp, e := sourceHTTP.Do(req)
+	client := sourceHTTP
+	if path == "/v1/channel-metrics" {
+		client = liveMetricsHTTP
+	}
+	resp, e := client.Do(req)
 	if e != nil {
 		trace.headers(0)
 		failure := &sourceTransportError{message: "source unavailable", cause: e}

@@ -192,7 +192,7 @@ function Overview({
 }: {
   metrics?: Metrics;
   rows: Channel[];
-  live: Map<string, number | null | undefined>;
+  live: Map<string, number>;
   liveError: boolean;
   livePending: boolean;
   catalogReady: boolean;
@@ -210,13 +210,11 @@ function Overview({
   const models = (metrics?.models || []).filter((item): item is {
     model: string; estimated_cost_usd?: number; input_tokens?: number; output_tokens?: number;
   } => typeof item.model === "string" && !!item.model);
-  const knownLive = [...live.values()].filter(
-    (value): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0,
-  );
+  const listed = new Set(rows.map(rowId));
+  const knownLive = [...live].filter(([id]) => listed.has(id));
   const liveComplete = !liveError && !livePending && catalogReady &&
-    knownLive.length === live.size && (rows.length === 0 || knownLive.length > 0) &&
-    rows.every(row => typeof live.get(rowId(row)) === "number");
-  const currentConcurrency = liveComplete ? knownLive.reduce((sum, value) => sum + value, 0) : null;
+    knownLive.length === listed.size && live.size === listed.size;
+  const currentConcurrency = liveComplete ? knownLive.reduce((sum, [, value]) => sum + value, 0) : null;
   const number = (value: unknown) =>
     typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
   const countKnown = (value: unknown) => { const n = number(value); return n == null ? "—" : count(n); };
@@ -1019,12 +1017,12 @@ export default function Dashboard({
     keyId, to: metrics.data?.to,
   }, channelView && !keyRemoved && !invalidGroupScope && !noSources && visibleColumns.some(isCapabilityCheck));
   const liveMetrics = useQuery({
-    queryKey: ["live-metrics", connection.session, keyId, effectiveEndpoint, effectiveStream],
+    queryKey: ["live-metrics", connection.session, keyId, effectiveEndpoint, effectiveStream, statisticsModel],
     queryFn: ({ signal }) =>
       request<Metrics>(
         connection,
         "/v1/channel-metrics?" +
-          channelParams(keyId, "1m", "", effectiveEndpoint, effectiveStream),
+          channelParams(keyId, "1m", statisticsModel, effectiveEndpoint, effectiveStream),
         signal,
       ),
     enabled:
@@ -1034,6 +1032,7 @@ export default function Dashboard({
       (baseConnection.account || (keysLoaded && !!catalog.data)) &&
       (view === "overview" || channelView),
     staleTime: 2_000,
+    gcTime: 0,
     refetchInterval: auto ? 5_000 : false,
     refetchIntervalInBackground: false,
   });
@@ -1041,23 +1040,25 @@ export default function Dashboard({
     range: effectiveWindow, model, keyId, to: metrics.data?.to, refresh, auto,
     enabled: view === "balances" && balanceView === "channels" && balanceDetails && keysLoaded && !keyRemoved && !!metrics.data,
   });
+  // A failed background refresh retains the previous result in React Query.
+  const liveData = liveMetrics.isSuccess ? liveMetrics.data : undefined;
+  const livePartial = !!liveData?.unavailable_sources?.length;
   const staleSources = useMemo(
-    () => staleHistorySources(metrics.data, liveMetrics.data),
-    [metrics.data, liveMetrics.data],
+    () => staleHistorySources(metrics.data, liveData),
+    [metrics.data, liveData],
   );
   const staleSourceNames = sourceList
     .filter((source) => staleSources.has(source.id))
     .map((source) => source.name);
-  const liveMap = useMemo(
-    () =>
-      new Map(
-        (liveMetrics.data?.data || []).filter(row => view !== "overview" || !model || row.model === model).map((row) => [
-          rowId(row),
-          row.stats?.inflight,
-        ]),
-      ),
-    [liveMetrics.data, view, model],
-  );
+  const liveMap = useMemo(() => {
+    const values = new Map<string, number>();
+    for (const row of liveData?.data || []) {
+      if (model && row.model !== model) continue;
+      const value = row.stats?.inflight;
+      if (value != null && Number.isSafeInteger(value) && value >= 0) values.set(rowId(row), value);
+    }
+    return values;
+  }, [liveData, model]);
   const queryClient = useQueryClient();
   const remarksVisible = !!baseConnection.account && channelView && visibleColumns.includes("remark");
   const channelRemarks = useChannelRemarks(baseConnection.session, remarksVisible);
@@ -1283,7 +1284,7 @@ export default function Dashboard({
     if (balanceIsLow(query.data)) lowCount++;
   }
   const unknownBalances = Math.max(0,balanceCatalog.length - knownBalances);
-  const channelDataComplete = !groupScopePending && !!catalog.data && !!metrics.data && !!liveMetrics.data && !!keyRequestStats.data &&
+  const channelDataComplete = !groupScopePending && !!catalog.data && !!metrics.data && (!!liveData || !!cachedDashboardAt) && !!keyRequestStats.data &&
     (!baseConnection.account || (!!queryClient.getQueryData(["channel-checks", baseConnection.session]) && !!subQuality.data && !!imported.data && !!sourceQuery.data));
   const filtered = channelView && balanceFilter ? candidateRows.filter(row => {
     const result = balanceMap.get(providerId(row));
@@ -1557,7 +1558,7 @@ export default function Dashboard({
       ? sourceQuery.isFetching
       : view === "prices"
         ? prices.isFetching
-        : fetching || groupScopePending || (view === "overview" && (liveMetrics.isFetching || sourceQuery.isFetching));
+        : fetching || groupScopePending || ((channelView || view === "overview") && liveMetrics.isFetching) || (view === "overview" && sourceQuery.isFetching);
   const refreshButton = (
     <button
       className={`button small ${refreshBusy ? "refreshing" : ""}`}
@@ -1704,6 +1705,8 @@ export default function Dashboard({
   const shownProfit = currentProfit ?? lastProfit;
   const observationMessages = [
     ...historyMessages,
+    channelView && liveMetrics.isError && "实时并发读取失败，请刷新后重试。",
+    channelView && livePartial && "部分来源的实时并发暂不可用。",
     previewingSort && "排序预览 · 未应用到路由",
     !!error && rows.length > 0 && `刷新失败，保留当前数据。${error}`,
     baseConnection.account && imported.isError && (imported.data
@@ -1834,7 +1837,7 @@ export default function Dashboard({
     {(routeView || previewingSort) && <th className="rank">{previewingSort ? "原 → 新" : "#"}</th>}
     <th className="channel-identity">渠道</th>
     {checkingChannels && <th className={`observation-detection-actions${observedDetection.project === "availability" ? " observation-availability-column" : ""}`}>检测操作</th>}
-    <ChannelMetricHeaders keySelected={!!keyId} channels={filtered} columns={visibleColumns} renderDetection={id => id === "quality"
+    <ChannelMetricHeaders keySelected={!!keyId} liveReadAt={liveData ? liveMetrics.dataUpdatedAt : undefined} channels={filtered} columns={visibleColumns} renderDetection={id => id === "quality"
       ? <th className="column-quality"><Tip text="按来源和渠道显示最近结果。gpt-6.2-astra 和 gpt-6.3-astra 各自显示本型号结果，其他行沿用 gpt-6-astra 的渠道结果。检测与指标时间范围无关。">是否降智 <CircleHelp size={12} /></Tip></th>
       : id === "fingerprint" ? <th className="column-quality column-fingerprint"><FingerprintColumnHeader help={`显示此来源、此渠道、当前模型的最新指纹结果，与渠道管理和详情共享数据，与指标时间范围无关。${fingerprintNote}`}/></th>
       : <th className="column-quality">{serviceTierName[id]}</th>} />
@@ -2029,7 +2032,7 @@ export default function Dashboard({
               live={liveMap}
               liveError={liveMetrics.isError}
               livePending={liveMetrics.isPending}
-              catalogReady={!!catalog.data && !catalog.isError && !catalog.data.unavailable_sources?.length}
+              catalogReady={!!catalog.data && !catalog.isError && !catalog.data.unavailable_sources?.length && !livePartial}
               historyError={metrics.error?.message}
               profit={shownProfit?.profit ?? liveProfit}
               profitSnapshot={shownProfit}
