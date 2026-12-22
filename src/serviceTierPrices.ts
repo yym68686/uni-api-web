@@ -22,6 +22,7 @@ const references: Record<string, TierReference> = {
   "gpt-6-astra": { fast: [20, 100, 2, 25, 50], ultrafast: [60, 300, 6, 75, 150], source: openAI },
   "gpt-6.1-sol": { fast: [4, 20, .2, 5, 10], ultrafast: [12, 60, .6, 15, 30], source: openAI },
   "claude-fable-5-2": { fast: [16, 80, .4, 20, 32], source: claude },
+  "claude-opus-5-6": { fast: [8, 40, .4, 10, 16], source: claude, note: "此参考价适用于 Google Cloud 上由 Anthropic 托管的 Claude；Google 托管的价格由 Google Cloud 制定。Claude API 不提供该型号的 Fast。" },
   "claude-opus-5-5": { fast: [8, 40, .4, 10, 16], source: claude },
   "claude-opus-5": { fast: [10, 50, 1, 12.5, 20], source: claude, note: "研究预览" },
   "claude-opus-4-8": { fast: [10, 50, 1, 12.5, 20], source: claude, expires: Date.parse("2026-12-01T00:00:00Z"), note: "2026-11-30 停止支持 Fast，以官方公告为准" },

@@ -46,6 +46,26 @@ it("shows GPT 6.3 Astra Standard and Fast prices without an Ultrafast price", ()
   expect(screen.getByRole("checkbox", { name: model + " 超过272k加价" })).toBeChecked();
 });
 
+it("shows distinct Claude 5.6 Standard prices and scopes the Opus Fast reference", async () => {
+  render(<PriceSettings prices={[]} loading={false} connection={{ base: "", key: "", session: "test", account: true }} onSaved={vi.fn()} />);
+  const user = userEvent.setup();
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索模型价格" }), { target: { value: "5-6" } });
+  const opus = "claude-opus-5-6", sonnet = "claude-sonnet-5-6";
+  const row = (model: string) => within(screen.getByRole("button", { name: "编辑 " + model }).closest("tr")!);
+  const prices = (model: string) => row(model).getAllByRole("cell").map(cell => cell.textContent);
+  expect(prices(opus)).toEqual(["$4", "$20", "$0.2", "$8 / $40 / $0.4", "—"]);
+  expect(prices(sonnet)).toEqual(["$2", "$10", "$0.1", "—", "—"]);
+  openEditor(opus);
+  expect(screen.getByLabelText(opus + " 缓存写入 · 5 分钟价格")).toHaveValue(5);
+  expect(screen.getByLabelText(opus + " 缓存写入 · 1 小时价格")).toHaveValue(8);
+  await user.click(screen.getByRole("button", { name: "查看 " + opus + " 价格说明" }));
+  expect(screen.getByRole("dialog", { name: opus })).toHaveTextContent("Google Cloud 上由 Anthropic 托管");
+  openEditor(sonnet);
+  expect(screen.getByLabelText(sonnet + " 缓存读取价格")).toHaveValue(.1);
+  expect(screen.getByLabelText(sonnet + " 缓存写入 · 5 分钟价格")).toHaveValue(2.5);
+  expect(screen.getByLabelText(sonnet + " 缓存写入 · 1 小时价格")).toHaveValue(4);
+});
+
 it("shows official GPT 6.2 Standard prices and explains cache retention limits", async () => {
  render(<PriceSettings prices={[]} loading={false} connection={{base:'',key:'',session:'test',account:true}} onSaved={vi.fn()}/>);
  const user=userEvent.setup();

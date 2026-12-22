@@ -15,6 +15,16 @@ it("shows the GPT-6.3 Astra Fast rate with no Ultrafast reference", () => {
   expect(serviceTierPrice("gpt-6.3-astra", "ultrafast")).toBeUndefined();
 });
 
+it("shows the Opus 5.6 cloud-only Fast reference without inferring a Sonnet tier", () => {
+  expect(serviceTierPrice("claude-opus-5-6", "fast")).toMatchObject({
+    rate: [8, 40, .4, 10, 16],
+    note: expect.stringContaining("由 Anthropic 托管"),
+  });
+  expect(serviceTierPrice("claude-opus-5-6", "ultrafast")).toBeUndefined();
+  expect(serviceTierPrice("claude-sonnet-5-6", "fast")).toBeUndefined();
+  expect(serviceTierPrice("claude-sonnet-5-6", "ultrafast")).toBeUndefined();
+});
+
 it("transitions the GPT-6.2 Ultrafast promotion at Pacific midnight", () => {
   expect(serviceTierPrice("gpt-6.2-astra", "ultrafast", Date.parse("2027-03-01T07:59:59Z"))!.rate).toEqual([24,120,1.2,30,60]);
   expect(serviceTierPrice("gpt-6.2-astra", "ultrafast", Date.parse("2027-03-01T08:00:00Z"))!.rate).toEqual([48,240,2.4,60,120]);

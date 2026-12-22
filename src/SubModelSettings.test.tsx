@@ -48,6 +48,22 @@ it('selects Carbon independently with the native Gemini protocol',async()=>{
  expect(save).toHaveBeenCalledExactlyOnceWith(['gemini-4-carbon']);
 });
 
+it("selects both Claude 5.6 models with Messages without selecting 5.5", async () => {
+  const save = vi.fn(), user = userEvent.setup();
+  render(<SubModelSettings models={[]} onSave={save} />);
+  await user.click(screen.getByRole("button", { name: "检测模型设置" }));
+  const dialog = within(screen.getByRole("dialog"));
+  const models = ["claude-opus-5-6", "claude-sonnet-5-6"];
+  for (const model of models) {
+    const checkbox = dialog.getByRole("checkbox", { name: model });
+    expect(checkbox.closest("label")).toHaveTextContent("Messages");
+    await user.click(checkbox);
+    expect(dialog.getByRole("checkbox", { name: model.replace("-5-6", "-5-5") })).not.toBeChecked();
+  }
+  await user.click(dialog.getByRole("button", { name: "保存设置" }));
+  expect(save).toHaveBeenCalledExactlyOnceWith(models);
+});
+
 it("selects Fable 5.2 independently of Fable 5.1", async () => {
  const save=vi.fn(),user=userEvent.setup();
  render(<SubModelSettings models={['claude-fable-5-1']} onSave={save}/>);

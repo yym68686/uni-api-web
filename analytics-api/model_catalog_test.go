@@ -233,6 +233,40 @@ func TestFable52CatalogPreservesPricesAndManagementScope(t *testing.T) {
 	}
 }
 
+func TestClaude56CatalogPricesAndManagementScope(t *testing.T) {
+	for _, tc := range []struct {
+		model, previous                 string
+		input, output, read, write, ttl float64
+	}{
+		{"claude-opus-5-6", "claude-opus-5-5", 4, 20, .2, 5, 8},
+		{"claude-sonnet-5-6", "claude-sonnet-5-5", 2, 10, .1, 2.5, 4},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			name, p := lookupUsagePrice(officialPriceMap, tc.previous, tc.model+"-thinking")
+			if name != tc.model || !p.Verified || p.Input != tc.input || p.Output != tc.output ||
+				p.CacheRead != tc.read || p.CacheWrite != tc.write || p.CacheWrite1h != tc.ttl {
+				t.Fatalf("incorrect reference price for upstream model %q: %+v", name, p)
+			}
+			if !p.chargesCacheWrite() || p.promptPriceTier() != nil || p.salePercent() != 15 {
+				t.Fatalf("incorrect Claude billing defaults: %+v", p)
+			}
+			if n := canonicalPriceModel(tc.previous + "-thinking"); n != tc.previous {
+				t.Fatalf("prior version no longer independent: %s", n)
+			}
+			prices := withCatalogPrices([]Price{{Model: tc.model, Input: 9, Source: "manual"}})
+			i := slices.IndexFunc(prices, func(p Price) bool { return p.Model == tc.model })
+			if i < 0 || prices[i].Input != 9 || prices[i].Verified || prices[i].Source != "manual" {
+				t.Fatal("manual price was not preserved")
+			}
+			if !subModelAllowed(tc.model) || subModelProtocol(tc.model) != "messages" ||
+				!slices.Contains(managementPageModelCatalog(managementQueryInput{}, ""), tc.model) ||
+				!slices.Contains(managementPageDetectionModels(nil), tc.model) {
+				t.Fatal("missing from management/probe catalogs")
+			}
+		})
+	}
+}
+
 func TestCarbonCatalogPreservesPricesAndManagementScope(t *testing.T) {
 	const model = "gemini-4-carbon"
 	prices := withCatalogPrices([]Price{{Model: model, Source: "fact-discovered"}})
