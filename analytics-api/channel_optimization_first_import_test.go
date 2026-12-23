@@ -51,7 +51,7 @@ func testOptimizationFirstImport(t *testing.T, rateLimited bool) {
 		success := func(data any) { writeJSON(w, 200, map[string]any{"code": 0, "data": data}) }
 		switch r.URL.Path {
 		case "/api/v1/groups/available":
-			success([]subRemoteGroup{{ID: first, Name: "G1", Platform: "openai"}, {ID: second, Name: "G2", Platform: "openai"}})
+			success([]subRemoteGroup{{ID: first, Name: "G1", Platform: "openai", AllowMessagesDispatch: new(bool)}, {ID: second, Name: "G2", Platform: "openai"}})
 		case "/api/v1/keys":
 			if r.Method == http.MethodGet {
 				data := []subRemoteKey{}
@@ -227,6 +227,15 @@ func testOptimizationFirstImport(t *testing.T, rateLimited bool) {
 		t.Fatalf("first import failed: %d %s credentials=%d restores=%d channels=%d", w.Code, w.Body.String(), created, restores, len(live.Channels))
 	}
 	one, two := subProviderName("a", first, caller), subProviderName("a", second, caller)
+	for _, channel := range live.Channels {
+		var doc map[string]any
+		if err := json.Unmarshal(channel.Definition, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if (mustJSON(doc["exclude_endpoints"]) == `["/v1/messages"]`) != (channel.Provider != two) {
+			t.Fatalf("unexpected protocol filtering for %s", channel.Provider)
+		}
+	}
 	wantOrder := []string{"native", protocolProvider(one, "gemini"), two}
 	if !reflect.DeepEqual(live.Rules[0].Order, wantOrder) || !reflect.DeepEqual(live.Rules[0].Disabled, []string{"native"}) ||
 		!strings.Contains(string(live.Settings[one]), "service_tier_disabled") || strings.Contains(w.Body.String(), "business-secret") {

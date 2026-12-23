@@ -237,8 +237,12 @@ type subRemoteGroup struct {
 
 // Only OpenAI groups have an unconditional Messages dispatch switch. A
 // missing field means unknown, and composite groups may route to other platforms.
+func (g subRemoteGroup) messagesDisabled() bool {
+	return g.Platform == "openai" && g.AllowMessagesDispatch != nil && !*g.AllowMessagesDispatch
+}
+
 func (g subRemoteGroup) skipsModelProbe(model string) bool {
-	return g.Platform == "openai" && g.AllowMessagesDispatch != nil && !*g.AllowMessagesDispatch && subModelProtocol(model) == "messages"
+	return g.messagesDisabled() && subModelProtocol(model) == "messages"
 }
 
 type subRemoteKey struct {

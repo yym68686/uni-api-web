@@ -345,6 +345,18 @@ func protocolChannel(old retainedChannel, document map[string]any, provider stri
 		return retainedChannel{}, err
 	}
 	base, _ := copyDocument["base_url"].(string)
+	// A split or edit reuses the imported document without provisioning a new
+	// key. Keep its exclusions when adding a protocol. An existing Messages
+	// upstream with a manual downstream exclusion may still be edited.
+	if part.Protocol == "messages" && !strings.HasSuffix(strings.TrimRight(base, "/"), part.Endpoint) {
+		exclusions, _ := copyDocument["exclude_endpoints"].([]any)
+		for _, item := range exclusions {
+			endpoint, _ := item.(string)
+			if strings.EqualFold(strings.TrimRight(endpoint, "/"), part.Endpoint) {
+				return retainedChannel{}, errors.New("该渠道已排除 Messages，无法新增使用该协议的模型")
+			}
+		}
+	}
 	base = subBindingSite(base)
 	if base == "" {
 		return retainedChannel{}, errors.New("渠道上游地址无效")

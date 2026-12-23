@@ -410,7 +410,7 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	upstreamKey, credentialStatus, err := s.prepareSiteRoutingKey(ctx, src, account, in.GroupID, group)
+	upstreamKey, credentialStatus, err := s.prepareSiteRoutingKey(ctx, src, account, in.GroupID, group, protocols)
 	if err != nil {
 		var remote *subRemoteError
 		var pending *newAPIRouteKeyPending
@@ -453,21 +453,45 @@ func (s *Service) subImportChannel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"provider": provider, "models": publicModels, "position": in.Position, "message": fmt.Sprintf("已临时添加至第 %d 位", in.Position)})
 }
 
-func (s *Service) prepareSiteRoutingKey(ctx context.Context, src controlSource, a siteRoutingAccount, group int64, g siteRoutingGroup) (string, int, error) {
+var errMessagesDispatchDisabled = errors.New("站点分组已禁用 Messages，请移除该协议的模型或重新检测后再接入")
+
+// Carry the current site policy with the credential across all import paths.
+// A Responses channel can also receive downstream Messages unless excluded.
+type siteRoutingKey struct {
+	secret           string
+	messagesDisabled bool
+}
+
+func (k siteRoutingKey) document(base string) map[string]any {
+	doc := map[string]any{"base_url": base, "api": []string{k.secret}}
+	if k.messagesDisabled {
+		doc["exclude_endpoints"] = []string{"/v1/messages"}
+	}
+	return doc
+}
+
+func (s *Service) prepareSiteRoutingKey(ctx context.Context, src controlSource, a siteRoutingAccount, group int64, g siteRoutingGroup, protocols map[string]string) (siteRoutingKey, int, error) {
 	account, job, base, providerKind := a.id, a.job, a.base, a.providerKind
 	call, groups, err := s.subPanel(context.WithValue(ctx, newAPIImportSourceContext{}, src.ID), account, base, job, a.auth)
 	if err != nil {
-		return "", 400, err
+		return siteRoutingKey{}, 400, err
 	}
 	access, err := readSubGroupAccess(groups, group, g.testKey, func(path string, out any) error { return call("GET", path, nil, out, "") })
 	if err != nil {
-		return "", 502, err
+		return siteRoutingKey{}, 502, err
 	}
 	if !access.Available {
 		if err := s.saveSubGroupAccess(ctx, account, group, job, a.synced, access); err != nil {
-			return "", 503, errors.New("无法保存最新分组状态，请稍后重新检查")
+			return siteRoutingKey{}, 503, errors.New("无法保存最新分组状态，请稍后重新检查")
 		}
-		return "", 409, errors.New(access.Message)
+		return siteRoutingKey{}, 409, errors.New(access.Message)
+	}
+	if access.messagesDisabled {
+		for _, protocol := range protocols {
+			if protocol == "messages" {
+				return siteRoutingKey{}, http.StatusConflict, errMessagesDispatchDisabled
+			}
+		}
 	}
 	routeName := subRouteKeyName(account, group)
 	var routeKey subRemoteKey
@@ -508,7 +532,7 @@ func (s *Service) prepareSiteRoutingKey(ctx context.Context, src controlSource, 
 		}
 	}
 	if err != nil {
-		return "", 400, err
+		return siteRoutingKey{}, 400, err
 	}
 	shared := providerKind == "newapi"
 	verified := false
@@ -516,12 +540,12 @@ func (s *Service) prepareSiteRoutingKey(ctx context.Context, src controlSource, 
 		err = s.control.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM console_upstream_history
         WHERE account_id=$1 AND group_id=$2 AND site=$3 AND remote_key_id=$4 AND key_hash=$5)`, account, group, base, routeKey.ID, tokenHash(routeKey.Key)).Scan(&verified)
 		if err != nil {
-			return "", 503, errors.New("无法核对当前业务 Key 的版本")
+			return siteRoutingKey{}, 503, errors.New("无法核对当前业务 Key 的版本")
 		}
 	}
 	if routeKey.Key == "" || routeKey.GroupID != group ||
 		(!verified && routeKey.Name != routeName && !(shared && routeKey.Name == subKeyName(account, group))) || subTestKeyStateError(routeKey) != nil {
-		return "", 400, errors.New("分组 Key 无法使用，请核对站点状态后重试")
+		return siteRoutingKey{}, 400, errors.New("分组 Key 无法使用，请核对站点状态后重试")
 	}
 	previous := g.storedKey
 	if shared && g.storedTestKey != "" {
@@ -529,7 +553,7 @@ func (s *Service) prepareSiteRoutingKey(ctx context.Context, src controlSource, 
 	}
 	encrypted, err := s.control.reuseSiteCredential(previous, routeKey.Key)
 	if err != nil {
-		return "", 503, errors.New("业务 key 保存失败")
+		return siteRoutingKey{}, 503, errors.New("业务 key 保存失败")
 	}
 	result, err := s.control.db.ExecContext(ctx, `UPDATE console_sub_targets SET encrypted_routing_key=$3,routing_key_id=$4,
  encrypted_key=CASE WHEN $6 THEN $3 ELSE encrypted_key END,remote_key_id=CASE WHEN $6 THEN $4 ELSE remote_key_id END,
@@ -538,13 +562,13 @@ func (s *Service) prepareSiteRoutingKey(ctx context.Context, src controlSource, 
  message=CASE WHEN $6 AND state='error' AND sync_key_state='error' THEN '' ELSE message END
  WHERE account_id=$1 AND group_id=$2 AND EXISTS(SELECT 1 FROM console_sub_accounts WHERE id=$1 AND job_id=$5)`, account, group, encrypted, routeKey.ID, job, shared)
 	if err != nil {
-		return "", 503, errors.New("业务 key 保存失败")
+		return siteRoutingKey{}, 503, errors.New("业务 key 保存失败")
 	}
 	n, _ := result.RowsAffected()
 	if n == 0 {
-		return "", 409, errors.New("操作已停止，请刷新核对")
+		return siteRoutingKey{}, 409, errors.New("操作已停止，请刷新核对")
 	}
-	return routeKey.Key, http.StatusOK, nil
+	return siteRoutingKey{secret: routeKey.Key, messagesDisabled: access.messagesDisabled}, http.StatusOK, nil
 }
 
 func (c *controlStore) reuseSiteCredential(previous, key string) (string, error) {
@@ -562,11 +586,12 @@ func int64Param(v string) int64 { n, _ := strconv.ParseInt(v, 10, 64); return n 
 // policy and priority together. The caller holds the source lock; both
 // export and final apply must match the same revision.
 func (s *Service) subImportCompactionChannel(ctx context.Context, src controlSource, state map[string]any, in subImportInput, key, provider, base, upstreamKey string) (map[string]any, int, error) {
-	applied, _, status, err := s.subImportCompactionChannelSnapshot(ctx, src, state, in, key, provider, base, upstreamKey)
+	applied, _, status, err := s.subImportCompactionChannelSnapshot(ctx, src, state, in, key, provider, base, siteRoutingKey{secret: upstreamKey})
 	return applied, status, err
 }
 
-func (s *Service) subImportCompactionChannelSnapshot(ctx context.Context, src controlSource, state map[string]any, in subImportInput, key, provider, base, upstreamKey string) (map[string]any, retainedSnapshot, int, error) {
+func (s *Service) subImportCompactionChannelSnapshot(ctx context.Context, src controlSource, state map[string]any, in subImportInput, key, provider, base string, routingKey siteRoutingKey) (map[string]any, retainedSnapshot, int, error) {
+	upstreamKey := routingKey.secret
 	if state["automatic_engine"] != true {
 		return nil, retainedSnapshot{}, 400, errors.New("来源尚不支持按地址自动识别引擎，请更新 uni-api")
 	}
@@ -598,7 +623,8 @@ func (s *Service) subImportCompactionChannelSnapshot(ctx context.Context, src co
 	if err != nil {
 		return nil, retainedSnapshot{}, 400, err
 	}
-	document := map[string]any{"provider": provider, "base_url": base, "api": []string{upstreamKey}, "exclude_request_types": excluded}
+	document := routingKey.document(base)
+	document["provider"], document["exclude_request_types"] = provider, excluded
 	preferences := map[string]any{}
 	if in.CompactionUltrafastOnly {
 		preferences[compactionUltrafastOnly] = true

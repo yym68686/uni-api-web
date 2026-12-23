@@ -331,14 +331,16 @@ func (s *Service) siteRouteGroupMutation(w http.ResponseWriter, r *http.Request,
 		disabled := append([]string{}, group.Disabled...)
 		in.Action, in.Name, in.Channels, in.Disabled = "save_group", group.Name, &channels, &disabled
 	} else {
-		key, status, err := s.prepareSiteRoutingKey(ctx, source, account, in.SiteGroup, site)
+		key, status, err := s.prepareSiteRoutingKey(ctx, source, account, in.SiteGroup, site, protocols)
+		if errors.Is(err, errMessagesDispatchDisabled) {
+			return fail(status, err.Error())
+		}
 		if err != nil {
 			return fail(status, "站点业务 Key 尚未确认，请核对站点登录及密钥状态。")
 		}
-		definition, err := protocolChannel(retainedChannel{}, map[string]any{
-			"base_url": account.base, "api": []string{key},
-			"preferences": map[string]any{"service_tier_disabled": map[string]bool{"fast": true, "ultrafast": true}},
-		}, provider, parts[0])
+		document := key.document(account.base)
+		document["preferences"] = map[string]any{"service_tier_disabled": map[string]bool{"fast": true, "ultrafast": true}}
+		definition, err := protocolChannel(retainedChannel{}, document, provider, parts[0])
 		if err != nil {
 			return fail(400, "站点渠道定义无效。")
 		}

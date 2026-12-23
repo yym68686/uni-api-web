@@ -12,9 +12,10 @@ const subGroupDisabledMessage = "站点已停用该分组，无法新增接入�
 const subGroupUnavailableMessage = "站点当前未开放该分组，无法新增接入；请在站点确认分组状态或账号权限后重新检查。"
 
 type subGroupAccess struct {
-	Available bool   `json:"available"`
-	Status    string `json:"status"`
-	Message   string `json:"message,omitempty"`
+	messagesDisabled bool
+	Available        bool   `json:"available"`
+	Status           string `json:"status"`
+	Message          string `json:"message,omitempty"`
 }
 
 // The current group directory is authoritative, not an old successful probe.
@@ -28,7 +29,7 @@ func readSubGroupAccess(groups []subRemoteGroup, group, key int64, read func(str
 			if g.Status != "" && g.Status != "active" {
 				return subGroupAccess{Status: "disabled", Message: subGroupDisabledMessage}, nil
 			}
-			return subGroupAccess{Available: true, Status: "available"}, nil
+			return subGroupAccess{Available: true, Status: "available", messagesDisabled: g.messagesDisabled()}, nil
 		}
 	}
 	if key > 0 {

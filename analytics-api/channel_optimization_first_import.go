@@ -105,7 +105,7 @@ func (s *Service) prepareOptimizationFirstImports(ctx context.Context, src contr
 				if err != nil || !g.active {
 					return fmt.Errorf("%s · 分组 %d 已不可用，请重新预览", account.name, item.Group)
 				}
-				key, _, err := s.prepareSiteRoutingKey(child, src, account, item.Group, g)
+				key, _, err := s.prepareSiteRoutingKey(child, src, account, item.Group, g, item.Models)
 				// A typed site 429 is local to credential preparation. The site
 				// client still owns cooldowns; never retry this group in the batch.
 				if subPlanRateLimit(err) {
@@ -309,7 +309,7 @@ func firstImportModelHealthy(target *subTarget, model, protocol string, prices [
 	return false
 }
 
-func firstImportChannels(item optimizationFirstImport, key, base, secret string) ([]retainedChannel, error) {
+func firstImportChannels(item optimizationFirstImport, key, base string, routingKey siteRoutingKey) ([]retainedChannel, error) {
 	models := make(map[string]string, len(item.Models))
 	for model := range item.Models {
 		models[model] = model
@@ -319,14 +319,15 @@ func firstImportChannels(item optimizationFirstImport, key, base, secret string)
 		return nil, err
 	}
 	root := subProviderName(item.Account, item.Group, key)
-	document := map[string]any{"base_url": base, "api": []string{secret}, "exclude_request_types": []string{}}
+	document := routingKey.document(base)
+	document["exclude_request_types"] = []string{}
 	channels := make([]retainedChannel, 0, len(parts))
 	for i, part := range parts {
 		name := root
 		if i > 0 {
 			name = protocolProvider(root, part.Protocol)
 		}
-		channel, err := protocolChannel(retainedChannel{KeyID: key, Key: secret}, document, name, part)
+		channel, err := protocolChannel(retainedChannel{KeyID: key, Key: routingKey.secret}, document, name, part)
 		if err != nil {
 			return nil, err
 		}

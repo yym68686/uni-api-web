@@ -188,3 +188,26 @@ func TestProtocolSplitRejectsConflictingSiblingOrSuffix(t *testing.T) {
 		t.Fatal("protocol suffix changed meaning")
 	}
 }
+
+func TestImportedMessagesExclusionSurvivesProtocolChanges(t *testing.T) {
+	for _, group := range []subRemoteGroup{
+		{ID: 1, Platform: "openai", AllowMessagesDispatch: new(bool)},
+		{ID: 2, Platform: "openai"},
+		{ID: 3, Platform: "composite", AllowMessagesDispatch: new(bool)},
+	} {
+		access, err := readSubGroupAccess([]subRemoteGroup{group}, group.ID, 0, nil)
+		if err != nil || !access.Available {
+			t.Fatal(err, access)
+		}
+		doc := siteRoutingKey{secret: "fixture", messagesDisabled: access.messagesDisabled}.document("https://site.example/v1/responses")
+		spec, _ := protocolSpec("messages")
+		part := protocolPartition{spec, map[string]string{"alias": "model"}}
+		if _, err := protocolChannel(retainedChannel{}, doc, "site--messages", part); (err != nil) != (group.ID == 1) {
+			t.Fatal("unexpected Messages split decision", group.ID, err)
+		}
+		doc["base_url"] = "https://site.example/v1/messages"
+		if _, err := protocolChannel(retainedChannel{}, doc, "existing", part); err != nil {
+			t.Fatal("existing Messages route could not be edited", err)
+		}
+	}
+}

@@ -145,7 +145,7 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 		var data any
 		switch r.URL.Path {
 		case "/api/v1/groups/available":
-			data = []subRemoteGroup{{ID: 131, Name: "gemini", Platform: "openai"}}
+			data = []subRemoteGroup{{ID: 131, Name: "gemini", Platform: "openai", AllowMessagesDispatch: new(bool)}}
 		case "/api/v1/keys":
 			if r.Method == http.MethodGet {
 				data = map[string]any{"items": []any{}, "pages": 1}
@@ -280,6 +280,20 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 	if attached["persistence_pending"] == true || !strings.Contains(mustJSON(attached["groups"]), "site-route-") {
 		t.Fatal("site channel was not durably added to the selected group")
 	}
+	checkExclusions := func() {
+		t.Helper()
+		exported, _, err := s.settingsGateway(ctx, src, "GET", "/v1/channel-settings/export", nil)
+		var definitions map[string]map[string]any
+		if err != nil || decodeMap(exported["temporary_definitions"], &definitions) != nil || len(definitions) != 2 {
+			t.Fatal("expected both the imported and group route definitions", err, len(definitions))
+		}
+		for provider, definition := range definitions {
+			if mustJSON(definition["exclude_endpoints"]) != `["/v1/messages"]` {
+				t.Fatal("missing endpoint exclusion", provider)
+			}
+		}
+	}
+	checkExclusions()
 	attach["revision"] = attached["revision"]
 	attach["operation_id"] = "duplicate-attach"
 	callPath("/site-channel", attach, 409)
@@ -344,6 +358,7 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 	checkModels(append(slices.Clone(otherModels), "m")...)
 	checkInternal(100)
 	restarted := verifyOrder()
+	checkExclusions()
 	if _, count := importedModelGroup(restarted); count != 101 {
 		t.Fatalf("public model assignments not restored: %d", count)
 	}

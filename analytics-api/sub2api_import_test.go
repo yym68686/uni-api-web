@@ -104,7 +104,7 @@ func TestSubImportUsesBusinessKeyAndFencesModelsOwnerAndRevision(t *testing.T) {
 				success([]subRemoteGroup{})
 				return
 			}
-			success([]subRemoteGroup{{ID: 7, Name: "group", Platform: "openai"}})
+			success([]subRemoteGroup{{ID: 7, Name: "group", Platform: "openai", AllowMessagesDispatch: new(bool)}})
 		case "/api/v1/keys":
 			if r.Method == "GET" {
 				success(map[string]any{"items": []any{}, "pages": 1})
@@ -356,6 +356,18 @@ func TestSubImportUsesBusinessKeyAndFencesModelsOwnerAndRevision(t *testing.T) {
 	if _, err := store.db.Exec(`UPDATE console_sub_accounts SET state='idle',job_kind='',job_id='',lease_until=NULL WHERE id=$1`, account); err != nil {
 		t.Fatal(err)
 	}
+	// A previously successful Messages probe is stale if the current group
+	// explicitly forbids dispatch. This must fail before provisioning a key.
+	if _, err := store.db.Exec(`UPDATE console_sub_models SET result=jsonb_set(result,'{availability,protocol}','"messages"') WHERE account_id=$1 AND group_id=7`, account); err != nil {
+		t.Fatal(err)
+	}
+	w = request([]string{checkModel}, "boot:1", session)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "Messages") || created != 0 || imports != 0 {
+		t.Fatal("unsupported Messages import was not fenced", w.Code, created, imports)
+	}
+	if _, err := store.db.Exec(`UPDATE console_sub_models SET result=$2 WHERE account_id=$1 AND group_id=7`, account, string(raw)); err != nil {
+		t.Fatal(err)
+	}
 	importPath = acceleratedOnlyImportPath
 	w = runContendedControlOperation(t, store, sourceID, "添加", func(ctx context.Context) *httptest.ResponseRecorder {
 		return requestContext(ctx, []string{checkModel}, "boot:1", session)
@@ -379,6 +391,9 @@ func TestSubImportUsesBusinessKeyAndFencesModelsOwnerAndRevision(t *testing.T) {
 	}
 	if imports != 1 || created != 1 || saved.Channels[0].Key != "business-secret" || definition["engine"] != nil || saved.Channels[0].Base != "https://site.example/v1/responses" {
 		t.Fatal("wrong business route", imports, created)
+	}
+	if mustJSON(definition["exclude_endpoints"]) != `["/v1/messages"]` {
+		t.Fatal("missing Messages exclusion on Responses channel")
 	}
 	if stored, _ := definition["preferences"].(map[string]any); stored[ultrafastOnly] != true {
 		t.Fatal("missing accelerated-only routing rule")
