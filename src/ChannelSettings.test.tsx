@@ -20,6 +20,8 @@ let effective: typeof base,
   writes: Record<string, unknown>[],
   reads: number;
 let catalog: Partial<Channel>[];
+let audioEnabled: boolean | undefined;
+let audioResponse: string;
 let upstreamRotation = false;
 let bodyOverrides: unknown;
 let tierRouting: Record<string,string>;
@@ -36,6 +38,8 @@ beforeEach(() => {
   effective.preferences.cooldown_period = 90;
   revision = "v1";
   writes = [];
+  audioEnabled = undefined;
+  audioResponse = "unsupported";
   upstreamRotation = false;
   reads = 0;
   catalog = [{ provider: "one", engine: "codex", engine_mode: "auto" }];
@@ -51,6 +55,15 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/channel-settings/audio-probe")) {
+        writes.push(JSON.parse(String(init?.body)));
+        if (audioResponse === "failure") return new Response("配置已变化，请刷新后检测", {status:409});
+        if (audioResponse === "unsupported") {
+          audioEnabled = false;
+          revision = "v2";
+        }
+        return Response.json({status:audioResponse === "uncertain" ? "unsupported" : audioResponse,disabled:audioResponse === "uncertain" || audioEnabled === false});
+      }
       if (url.includes("/service-tier-routing?"))
         return tierReadError ? Response.json({message:tierReadError}, {status:503}) :
           Response.json({scope:tierScope,routing:tierRouting,group_results:groupResults,
@@ -113,6 +126,7 @@ beforeEach(() => {
             ...effective,
             preferences: {
               ...effective.preferences,
+              ...(audioEnabled === undefined ? {} : {allow_audio: audioEnabled}),
               ...(ultrafastOnly === undefined ? {} : { ultrafast_only: ultrafastOnly }),
               post_body_parameter_overrides: bodyOverrides,
             },
@@ -130,6 +144,7 @@ beforeEach(() => {
               { path: "/engine", type: "engine", group: "基本与模型" },
               { path: "/model", type: "models", group: "基本与模型" },
               { path: "/api", type: "keys", group: "密钥" },
+              { path: "/preferences/allow_audio", type: "boolean", group: "请求规则" },
               { path: "/preferences/allow_tool_use", type: "boolean", group: "请求规则" },
               { path: "/preferences/allow_persistent", type: "boolean", group: "请求规则" },
               { path: "/only_request_types", type: "json", group: "请求规则" },
@@ -756,4 +771,42 @@ it("keeps the rotation entry hidden without administrator capability", async () 
   await user.click(screen.getByRole("button", { name: "密钥" }));
   expect(screen.getByLabelText("上游密钥 1")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /轮换影响/ })).toBeNull();
+});
+
+
+it("defaults audio on, previews an isolated edit and blocks probing uncommitted settings", async () => {
+  const user = await mount();
+  await user.click(screen.getByRole("button", {name: "请求规则"}));
+  const rules = within(screen.getByRole("region", {name: "服务档位与远程压缩"}));
+  const audio = rules.getByRole("switch", {name: "支持音频"});
+  expect(audio).toBeChecked();
+  await user.click(audio);
+  expect(rules.getByRole("button", {name: "检测音频"})).toBeDisabled();
+  await user.click(screen.getByRole("button",{name:"校验与预览"}));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect((writes[0].changes as {set:object}[])[0].set).toEqual({"/preferences/allow_audio":false});
+});
+
+it("confirms a persisted negative probe by reading back the switch and never auto-enables it", async () => {
+  const user = await mount();
+  await user.click(screen.getByRole("button", {name: "请求规则"}));
+  const button = screen.getByRole("button", {name: "检测音频"});
+  await user.click(button);
+  expect(await screen.findByText("不支持，已关闭")).toBeInTheDocument();
+  expect(writes).toEqual([{model:"model-a",provider:"one",revision:"v1"}]);
+  expect(screen.getByRole("switch", {name:"支持音频"})).not.toBeChecked();
+  audioResponse = "supported";
+  await user.click(button);
+  expect(await screen.findByText("支持，保持关闭")).toBeInTheDocument();
+  expect(screen.getByRole("switch", {name:"支持音频"})).not.toBeChecked();
+});
+
+it.each(["inconclusive","failure","uncertain"])("retains audio on %s and does not claim a successful save",async outcome => {
+  audioResponse = outcome;
+  const user = await mount();
+  await user.click(screen.getByRole("button", {name: "请求规则"}));
+  await user.click(screen.getByRole("button", {name: "检测音频"}));
+  expect(await screen.findByText(outcome==="inconclusive" ? "未确认，未修改" : "结果待确认")).toBeInTheDocument();
+  expect(screen.getByRole("switch", {name:"支持音频"})).toBeChecked();
+  expect(writes).toHaveLength(1);
 });

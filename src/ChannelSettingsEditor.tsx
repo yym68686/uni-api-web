@@ -188,9 +188,11 @@ const ultrafastOnlyPath = "/preferences/ultrafast_only";
 const ultrafastCompactionPath = "/preferences/compaction_ultrafast_only";
 const onlyRequestTypesPath = "/only_request_types";
 const excludeRequestTypesPath = "/exclude_request_types";
+const audioPath = "/preferences/allow_audio";
 const requestCapabilityControls = [
   {path: "/preferences/allow_tool_use", label: "允许 Tool use 请求"},
   {path: "/preferences/allow_persistent", label: "允许持续模式请求"},
+  {path: audioPath, label: "支持音频"},
 ];
 const compactionControls = [
   { path: onlyRequestTypesPath, label: "仅允许压缩请求", description: "此渠道不接收普通请求。" },
@@ -658,6 +660,10 @@ export function Editor({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [audioModel, setAudioModel] = useState("");
+  const [audioStatus, setAudioStatus] = useState("");
+  const [probingAudio, setProbingAudio] = useState(false);
+  const [audioError, setAudioError] = useState("");
   const [preview, setPreview] = useState<Result>();
   const [operation, setOperation] = useState("");
   const [format, setFormat] = useState<"json" | "yaml">("json");
@@ -722,6 +728,8 @@ export function Editor({
   }, [view, draft]);
   const edit = (next: Document) => {
     setDraft(next);
+    setAudioStatus("");
+    setAudioError("");
     setPreview(undefined);
     setOperation("");
     setError("");
@@ -729,7 +737,7 @@ export function Editor({
   };
   async function refreshed() {
     const result = await query.refetch();
-    if (result.data) {
+    if (result.isSuccess && result.data) {
       setEditingView(result.data);
       setDraft(structuredClone(result.data.effective));
       setRaw(
@@ -764,6 +772,37 @@ export function Editor({
     ]) {
       void client.invalidateQueries({ queryKey: [name], refetchType: "active" });
       void client.invalidateQueries({ queryKey: [name], type: "inactive", refetchType: "none" });
+    }
+    return result.isSuccess ? result.data : undefined;
+  }
+  async function probeAudio(model: string) {
+    if (!view || busy || !model) return;
+    setBusy(true);
+    setAudioError("");
+    setProbingAudio(true);
+    try {
+      const result = await controlRequest<{status: string; disabled?: boolean}>(path + "/audio-probe", {
+        method: "POST", redirect: "error",
+        body: JSON.stringify({provider: row.provider, model, revision: view.revision}),
+      });
+      if (result.status === "unsupported") {
+        const current = await refreshed();
+        if (!result.disabled || !current || get(current.effective, audioPath) !== false)
+          throw new Error("未确认音频路由是否已关闭，请重新打开渠道设置核对。");
+        setAudioStatus("不支持，已关闭");
+      } else if (result.status === "supported") {
+        setAudioStatus(result.disabled ? "支持，保持关闭" : "已验证支持");
+      } else if (result.status === "not_applicable") {
+        setAudioStatus("该接入无法检测");
+      } else {
+        setAudioStatus("未确认，未修改");
+      }
+    } catch (e) {
+      setAudioError(e instanceof Error ? e.message : "检测结果待确认，请核对渠道设置。");
+      setAudioStatus("结果待确认");
+    } finally {
+      setProbingAudio(false);
+      setBusy(false);
     }
   }
   function readDraft() {
@@ -969,6 +1008,10 @@ export function Editor({
         (format === "json"
           ? JSON.stringify(draft, null, 2)
           : stringify(draft)));
+  const audioModels = [...new Set((Array.isArray(view.effective.model) ? view.effective.model : [])
+    .flatMap((entry: unknown) => typeof entry === "string" ? [entry] :
+      entry && typeof entry === "object" ? Object.values(entry).filter((v): v is string => typeof v === "string") : []))];
+  const selectedAudioModel = [audioModel, row.model, "gpt-6.3-astra"].find(model => model && audioModels.includes(model)) ?? audioModels[0] ?? row.model;
   const modelTab = tab === "模型与接入";
   return (
     <>
@@ -1025,7 +1068,7 @@ export function Editor({
         <div className="settings-main">
           {modelVisited && row.source_id && <div className="settings-model-panel" hidden={!modelTab}>
             <ChannelModelCatalog key={row.provider} source={row.source_id} provider={row.provider} revision={view.revision}
-              member={member} prices={prices} ownerKey={view.api_key_id} close={onClose} onSettingsChanged={refreshed} submitAdd={submitAdd} />
+              member={member} prices={prices} ownerKey={view.api_key_id} close={onClose} onSettingsChanged={async () => { await refreshed(); }} submitAdd={submitAdd} />
           </div>}
           {!modelTab && <>
         <div className="settings-body" ref={bodyRef}>
@@ -1111,11 +1154,29 @@ export function Editor({
               const savedValue = get(view.effective, path);
               return <RequestRuleSwitch key={path} label={label}
                 active={active} busy={busy || !supported}
-                description={supported ? "关闭后，此类请求自动跳过该渠道。" : "此来源的网关版本暂不支持此规则。"}
+                description={!supported ? "此来源的网关版本暂不支持此规则。" : path === audioPath
+                  ? "关闭后，含音频的请求跳过此渠道。检测确认不支持时自动关闭整个渠道的音频路由。"
+                  : "关闭后，此类请求自动跳过该渠道。"}
                 canReset={supported && !equal(get(draft, path), baseValue)}
                 onReset={() => edit(setRequestRule(draft, path, baseValue, view.effective))}
                 onToggle={() => edit(setRequestRule(draft, path, active ? false : savedValue === undefined ? undefined : true, view.effective))} />;
             })}
+            {visibleFields.some(field => field.path === audioPath) && <div className="settings-audio-probe">
+              <select aria-label="音频检测模型" disabled={busy || !audioModels.length}
+                value={selectedAudioModel} title={selectedAudioModel}
+                onChange={event => { setAudioModel(event.target.value); setAudioStatus(""); setAudioError(""); }}>
+                {(audioModels.length ? audioModels : [row.model]).map(model => <option key={model} value={model}>{model}</option>)}
+              </select>
+              <button type="button" className="button small" disabled={busy || dirty || !selectedAudioModel || !!view.conflict}
+                title={dirty ? "请先保存或撤销修改" : "用 1 秒合成音频检测，最多发送 3 次请求，可能计费"}
+                onClick={() => void probeAudio(selectedAudioModel)}>检测音频</button>
+              <div className="settings-audio-result">
+                <span aria-live="polite" className={audioError ? "negative" : "muted"}>
+                  {probingAudio ? "检测中…" : dirty ? "请先保存或撤销修改" : audioStatus || "合成音频 · 最多 3 次请求，可能计费"}
+                </span>
+                <WorkbenchNotice urgent label="音频检测详情" messages={[audioError]} />
+              </div>
+            </div>}
             <CompactionControls view={view} draft={draft} fields={inlineCompactionFields} busy={busy} onChange={edit} />
           </section>}
 
@@ -1688,7 +1749,7 @@ export function Editor({
             disabled={busy || invalidRetryCount || !preview || preview.status !== "validated"}
             onClick={() => void run(true)}
           >
-            {busy ? <Spinner small /> : <CircleCheck size={16} />}保存并应用
+            {busy && !probingAudio ? <Spinner small /> : <CircleCheck size={16} />}保存并应用
           </button>
         </div>
       </footer>

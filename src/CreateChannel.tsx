@@ -514,6 +514,7 @@ export function CreateChannel({
                         ultrafast: "Ultrafast",
                         tool: "Tool use",
                         persistent: "持续模式",
+                        audio: "音频",
                         compaction: "远程压缩",
                       }).map(([key, name]) => {
                         if (rules[key] === undefined) return null;

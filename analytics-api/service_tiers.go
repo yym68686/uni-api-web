@@ -106,7 +106,11 @@ func serviceTierGateway(ctx context.Context, src controlSource, provider, model,
 	default:
 		return serviceTierResult{}, errors.New("来源返回了无效的档位检测结果")
 	}
-	if tier == persistentCheck {
+	if tier == "audio" {
+		if !validAudioReceipt(out) {
+			return serviceTierResult{}, errors.New("来源未确认音频检测结果")
+		}
+	} else if tier == persistentCheck {
 		switch out.Observed {
 		case "", "disabled", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent":
 		default:

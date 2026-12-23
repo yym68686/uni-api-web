@@ -2622,6 +2622,10 @@ nav > button.active > svg {
 .settings-tier-row .channel-detection-switch[aria-checked=true] span {transform:translateX(16px);}
 .settings-tier-warning {color:var(--warning);}
 .settings-tier-row > .positive {color:var(--green);}
+.settings-audio-probe {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 12px;padding:2px 0 8px;min-width:0;}
+.settings-audio-probe select {min-width:0;width:100%;height:32px;border:1px solid var(--line);border-radius:6px;padding:0 8px;background:var(--surface);color:var(--ink);font-size:13px;text-overflow:ellipsis;}
+.settings-audio-result {grid-column:1/-1;display:flex;align-items:center;gap:6px;min-width:0;height:22px;font-size:12px;}
+.settings-audio-result > span:first-child {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .settings-compaction-controls {margin-top:4px;padding-top:6px;border-top:1px solid var(--line);}
 .settings-compaction-row {padding-block:6px;}
 .settings-compaction-copy {display:grid;gap:3px;min-width:0;overflow-wrap:anywhere;}

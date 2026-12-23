@@ -568,7 +568,10 @@ func (s *Service) controlRecoveryLoop(ctx context.Context) {
 					if err != nil {
 						return
 					}
-					_, err = s.reconcileControls(task, src)
+					live, err := s.reconcileControls(task, src)
+					if err == nil {
+						s.persistAudioDenials(task, src, live)
+					}
 					if err != nil {
 						_, _ = s.control.db.ExecContext(task, `UPDATE console_control_snapshots SET status='error',message=$2,checked_at=now() WHERE source_id=$1`, src.ID, err.Error())
 					}

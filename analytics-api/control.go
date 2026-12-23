@@ -438,6 +438,7 @@ func (s *Service) controlHandler() http.Handler {
 	mux.HandleFunc("GET /v1/sources/{id}/channel-settings", s.channelSettings)
 	mux.HandleFunc("GET /v1/sources/{id}/channel-settings/schema", s.channelSettingsSchema)
 	mux.HandleFunc("GET /v1/sources/{id}/channel-settings/secrets", s.channelSettingsSecrets)
+	mux.HandleFunc("POST /v1/sources/{id}/channel-settings/audio-probe", s.channelAudioProbe)
 	mux.HandleFunc("POST /v1/sources/{id}/channel-settings/validate", s.channelSettingsValidate)
 	mux.HandleFunc("POST /v1/sources/{id}/channel-settings/discover", s.channelSettingsDiscover)
 	mux.HandleFunc("POST /v1/sources/{id}/channel-settings/discover-draft", s.channelDraftModels)

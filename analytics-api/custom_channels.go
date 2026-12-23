@@ -489,7 +489,7 @@ func directIdentityChanged(old, next map[string]any) bool {
 				prefs, _ := v.(map[string]any)
 				for field, value := range prefs {
 					switch field {
-					case "allow_tool_use", "allow_persistent", "service_tier_disabled", "compaction_ultrafast_only":
+					case "allow_audio", "allow_tool_use", "allow_persistent", "service_tier_disabled", "compaction_ultrafast_only":
 						continue
 					}
 					data["preferences."+field] = value

@@ -9,7 +9,7 @@ import (
 func directRules(doc map[string]any) map[string]bool {
 	prefs, _ := doc["preferences"].(map[string]any)
 	tiers, _ := prefs["service_tier_disabled"].(map[string]any)
-	rules := map[string]bool{"tool": prefs["allow_tool_use"] != false, "persistent": prefs["allow_persistent"] != false, "fast": tiers["fast"] != true, "ultrafast": tiers["ultrafast"] != true}
+	rules := map[string]bool{"audio": prefs["allow_audio"] != false, "tool": prefs["allow_tool_use"] != false, "persistent": prefs["allow_persistent"] != false, "fast": tiers["fast"] != true, "ultrafast": tiers["ultrafast"] != true}
 	only, _ := doc["only_request_types"].([]any)
 	excluded, ok := doc["exclude_request_types"].([]any)
 	if len(only) == 0 && (doc["only_request_types"] == nil || mustJSON(doc["only_request_types"]) == "[]") && (ok || doc["exclude_request_types"] == nil) {
@@ -43,6 +43,8 @@ func setDirectRules(doc map[string]any, rules map[string]any, disableOnly bool) 
 			continue
 		}
 		switch k {
+		case "audio":
+			prefs["allow_audio"] = enabled
 		case "tool":
 			prefs["allow_tool_use"] = enabled
 		case "persistent":
