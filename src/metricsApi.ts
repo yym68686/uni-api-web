@@ -7,6 +7,7 @@ export async function readMetrics(
   endpoint: string,
   stream: string,
   includeSpend = false,
+  retry?: number,
 ) {
   const source = new URLSearchParams(path.split("?")[1] || "");
   const range = source.get("window") || "15m";
@@ -36,7 +37,7 @@ export async function readMetrics(
   const result = await analyticsRequest<Metrics>(
     connection,
     "/analytics/v1/analytics?" + source.toString(),
-    signal,
+    signal, {}, retry,
   );
   if (!result || !result.total || !Array.isArray(result.data))
     throw new Error("分析服务返回了无效统计数据。");

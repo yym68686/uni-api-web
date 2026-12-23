@@ -426,10 +426,13 @@
 .workspace .observation-table .observation-multiplier .observation-rate-value {display:flex;align-items:baseline;justify-content:flex-end;gap:.25em}
 .observation-rate-value > span {min-width:0;overflow:hidden;text-overflow:ellipsis}
 .observation-rate-value > small {color:var(--muted);flex:none;font-size:.8em}
-.workspace .observation-table[data-columns="run"][data-compact] {min-width:max(100%,440px)}
-.workspace .observation-table[data-columns="run"][data-compact][data-editing] {min-width:max(100%,512px)}
-.workspace .observation-table[data-columns="run"][data-compact]:has(.column-remark) {min-width:max(100%,568px)}
-.workspace .observation-table[data-columns="run"][data-compact][data-editing]:has(.column-remark) {min-width:max(100%,640px)}
+.workspace .observation-table[data-columns="run"][data-compact] {min-width:max(100%,556px)}
+.workspace .observation-table[data-columns="run"][data-compact][data-editing] {min-width:max(100%,628px)}
+.workspace .observation-table[data-columns="run"][data-compact]:has(.column-remark) {min-width:max(100%,684px)}
+.workspace .observation-table[data-columns="run"][data-compact][data-editing]:has(.column-remark) {min-width:max(100%,756px)}
+/* Reserve the same space for a pending balance, an amount and a failed read. */
+.workspace .observation-table[data-compact] :is(th,td).column-balance {width:110px;white-space:nowrap}
+.workspace .observation-table[data-compact] .column-success {width:76px}
 .workspace .observation-table[data-compact] .observation-status {width:72px}
 .workspace .observation-table[data-compact] .observation-multiplier {width:84px;font-size:11px}
 .workspace .observation-table[data-compact] :is(th,td):not(.channel-identity) {white-space:normal}
@@ -549,3 +552,7 @@
 .workspace .sub-table .normalized-cost {inline-size:7rem;max-inline-size:100%;justify-content:flex-end;gap:3px}
 .workspace .sub-table .normalized-cost > :is(small,svg) {flex:none}
 .normalized-cost > span {overflow:hidden;text-overflow:ellipsis;min-width:0}
+
+.channel-browser .table-error p { max-width:100%; overflow-wrap:anywhere; max-height:10em; overflow:auto; }
+.channel-browser .table-footer .observation-count { min-width:0; }
+.channel-browser .snapshot-time { color:var(--warning, var(--ink)); font-variant-numeric:tabular-nums; white-space:nowrap; }

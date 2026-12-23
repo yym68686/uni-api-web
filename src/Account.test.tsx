@@ -148,10 +148,16 @@ it("shows the same verified site wallet on linked channels and never queries gat
   }
 }, 15_000);
 
-it("shows the shared model fingerprint immediately after quality in observation without starting a probe", async () => {
+it.each([true,false])("shows the shared model fingerprint without starting a probe (summary=%s)", async (summary) => {
   const row = {source_id:"one",source_name:"One",provider:"native",model:"gemini-4-argon",upstream_model:"gemini-4-argon",engine:"gemini",endpoint:"all",stream:null,eligible:true,reason:"eligible",stats:emptyStats()};
   const fetchMock = vi.fn(async (input: string, _init?: RequestInit) => {
-    const {pathname} = new URL(input, location.origin);
+    const {pathname,searchParams} = new URL(input, location.origin);
+    if (summary && pathname.endsWith("/model-fingerprints")) {
+      const job = {account_id:"site",group_id:1,model:row.model,state:"done",revision:"site-key",updated_at_ms:500};
+      return Response.json(searchParams.has("scopes")
+        ? {scoped:true,read_at_ms:600,data:[{...job,result:{status:"mismatch",probability:.1,used_outputs:3,checked_at:1,prediction_name:"Other model"}}]}
+        : {summary:true,supported_models:[row.model],data:[job,{...job,group_id:2}]});
+    }
     const body = pathname.endsWith("/auth/me") ? {enabled:true,authenticated:true,username:"fingerprint-admin"}
       : pathname.endsWith("/sources") ? {data:[{id:"one",name:"One",base:"https://one.test",has_storage:true}]}
       : pathname.endsWith("/channel-management") ? {data:[{source_id:"one",source_name:"One",provider:"native",models:[row.model],probe_fingerprint:"current",kind:"configured",binding_status:"matched",bound_keys:[{account_id:"site",group_id:1}]}],unavailable_sources:[]}
@@ -172,7 +178,10 @@ it("shows the shared model fingerprint immediately after quality in observation 
   expect(headers[quality + 1]).toHaveTextContent("指纹");
   const status = await within(table).findByText("不匹配");
   expect(status.closest("td")).toHaveTextContent("10.0%");
-  expect(fetchMock.mock.calls.filter(([url]) => url.includes("/model-fingerprints"))).toHaveLength(1);
+  const reads = fetchMock.mock.calls.filter(([url]) => url.includes("/model-fingerprints")).map(([url]) => new URL(url, location.origin).searchParams);
+  expect(reads).toHaveLength(summary ? 2 : 1);
+  expect(reads[0].get("view")).toBe("observation");
+  if (summary) expect(JSON.parse(reads[1].get("scopes")!)).toEqual([{account_id:"site",group_id:1,model:row.model}]);
   expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
   app.unmount();
 });
@@ -804,13 +813,16 @@ it("invalidates failed or missing live readings and refreshes when the model cha
   await waitFor(() => expect(container.querySelector(".overview-channels")).not.toHaveTextContent("3"));
 });
 
-it("restores the complete observation table after authenticated reload while every live read is still pending", async()=>{
+it("restores only verified channel history after authentication and directory validation", async()=>{
  const row={source_id:'one',source_name:'One',provider:'cached-channel',model:'gpt-6-astra',upstream_model:'gpt-6-astra',endpoint:'all',stream:null,eligible:true,reason:'eligible',stats:{...emptyStats(),success:7,started:7,success_rate:1,success_rate_denominator:7}};
  let delayed=false;
+ let authorize!: (value:Response)=>void;
+ const pendingDirectory=new Promise<Response>(resolve=>{authorize=resolve});
  const fetcher=vi.fn(async(input:string)=>{
   const path=new URL(input,location.origin).pathname;
   if(path.endsWith('/auth/me'))return Response.json({enabled:true,authenticated:true,username:'snapshot-admin'});
-  if(delayed)return new Promise<Response>(()=>{});
+  if(delayed && path.endsWith('/api-keys'))return pendingDirectory;
+  if(delayed && !path.endsWith('/sources'))return new Promise<Response>(()=>{});
   if(path.endsWith('/sources'))return Response.json({data:[{id:'one',name:'One',base:'https://one.test',has_storage:true}]});
   if(path.endsWith('/api-keys'))return Response.json({can_inspect_all:true,data:[],snapshot_revision:'r1'});
   if(path.endsWith('/key-request-stats'))return Response.json({data:[],total:{requests:7,success:7,failed:0,success_rate:1}});
@@ -826,11 +838,16 @@ it("restores the complete observation table after authenticated reload while eve
  await waitFor(()=>expect(Object.keys(localStorage).some(k=>k.startsWith('uni-console-dashboard:'))).toBe(true));
  first.unmount();first.client.clear();delayed=true;fetcher.mockClear();
  const second=mount();
+ await waitFor(()=>expect(fetcher.mock.calls.some(([url])=>url.includes('/api-keys'))).toBe(true));
+ expect(screen.queryByText('cached-channel')).not.toBeInTheDocument();
+ authorize(Response.json({can_inspect_all:true,data:[],snapshot_revision:'r1'}));
  await screen.findByText('cached-channel');
- expect(second.container.querySelector('[data-channel-data-state="complete"]')).toBeInTheDocument();
+ expect(second.container.querySelector('[data-channel-data-state="complete"]')).not.toBeInTheDocument();
+ expect(second.client.getQueriesData({queryKey:["metrics"]}).every(([,entry])=>!entry)).toBe(true);
+ expect(fetcher.mock.calls.some(([url])=>/channel-spend|model-fingerprints|channel-checks|quality-summary/.test(url))).toBe(false);
  expect(second.container.querySelector('td.observation-inflight')).toHaveTextContent(/^—$/);
  expect(screen.queryByLabelText('加载渠道')).not.toBeInTheDocument();
  expect(screen.queryByLabelText('加载统计指标')).not.toBeInTheDocument();
- expect(screen.getByText(/上次完整数据/)).toHaveTextContent('正在后台更新');
+ expect(screen.getByText(/上次读取于/)).toHaveTextContent('正在更新');
  expect(fetcher.mock.calls.some(([url])=>url.includes('/v1/analytics?'))).toBe(true);
 });

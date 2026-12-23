@@ -20,8 +20,9 @@ func consoleAlwaysObservedRead(method, path string) string {
 	if method != http.MethodGet {
 		return ""
 	}
-	if path == "/v1/analytics" {
-		return "GET /v1/analytics"
+	switch path {
+	case "/v1/analytics", "/v1/channel-spend", "/v1/model-fingerprints", "/v1/sub2api/quality-summary":
+		return "GET " + path
 	}
 	if path == "/v1/sources" {
 		return "GET /v1/sources"
@@ -48,6 +49,10 @@ func consoleAlwaysObservedRead(method, path string) string {
 		return "GET /v1/sub2api/accounts/{id}/groups/{group}/details"
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) == 6 && parts[0] == "v1" && parts[1] == "sources" && parts[2] != "" &&
+		parts[3] == "proxy" && parts[4] == "v1" && (parts[5] == "model-channels" || parts[5] == "channel-metrics") {
+		return "GET /v1/sources/{id}/proxy/v1/" + parts[5]
+	}
 	if len(parts) == 4 && parts[0] == "v1" && parts[1] == "sources" && parts[2] != "" {
 		switch parts[3] {
 		case "channel-checks":

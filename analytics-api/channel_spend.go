@@ -167,12 +167,16 @@ func (s *Service) channelSpend(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.attributedChannelSpend(ctx, owner, f, from, to)
 	if errors.Is(err, errAnalyticsPriority) {
 		w.Header().Set("Retry-After", "5")
-		log.Printf("event=channel_spend_deferred reason=interactive_analytics")
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "billing_deferred", "error": "账单核对已暂缓，优先加载渠道统计；稍后自动重试。"})
+		log.Printf("event=channel_spend_deferred reason=interactive_analytics request_id=%s", consoleRequestID(ctx))
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": "billing_deferred", "message": "账单暂缓，稍后自动重试。", "error": "账单核对已暂缓，优先加载渠道统计；稍后自动重试。"})
 		return
 	}
 	if err != nil {
-		log.Printf("event=channel_spend_query_failed error=%q", err)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+			log.Printf("event=channel_spend_timeout request_id=%s", consoleRequestID(ctx))
+		} else {
+			log.Printf("event=channel_spend_query_failed class=%s request_id=%s", databaseErrorClass(err), consoleRequestID(ctx))
+		}
 		http.Error(w, "逐请求账单关联暂不可用，请稍后刷新", 503)
 		return
 	}
@@ -332,6 +336,10 @@ func (s *Service) readAttributedChannelSpend(ctx context.Context, owner string, 
 	if _, err = snapshot.ExecContext(ctx, "CREATE INDEX ON console_spend_facts(event_id)"); err != nil {
 		return nil, err
 	}
+	// Autovacuum cannot collect statistics for private temporary tables.
+	if _, err = snapshot.ExecContext(ctx, "ANALYZE console_spend_facts"); err != nil {
+		return nil, err
+	}
 	if capture != nil && capture.persist {
 		// Include legacy-only attempts as well as billing rows so a companion
 		// outside the warm slice can invalidate this slice later.
@@ -380,6 +388,14 @@ func (s *Service) readAttributedChannelSpend(ctx context.Context, owner string, 
 	claimQuery = strings.ReplaceAll(claimQuery, "FROM facts", "FROM "+billingTable)
 	if _, err = snapshot.ExecContext(ctx, claimQuery); err != nil {
 		return nil, fmt.Errorf("billing receipt claims: %w", err)
+	}
+	if !narrow {
+		if _, err = snapshot.ExecContext(ctx, "CREATE INDEX ON console_spend_claims(rid)"); err != nil {
+			return nil, err
+		}
+		if _, err = snapshot.ExecContext(ctx, "ANALYZE console_spend_claims"); err != nil {
+			return nil, err
+		}
 	}
 	operation.stage("legacy_completions")
 	totals := map[string]*attributedSpend{}
@@ -461,6 +477,7 @@ func (s *Service) readAttributedChannelSpend(ctx context.Context, owner string, 
 		if len(facts) == 0 {
 			break
 		}
+		pageStart := cursor
 		cursor = facts[len(facts)-1].Event
 		pages++
 		operation.stage("error_evidence")
@@ -534,21 +551,15 @@ func (s *Service) readAttributedChannelSpend(ctx context.Context, owner string, 
 		// currently selected row. A duplicated ID must never charge two different keys.
 		ownership := map[string]int{}
 		if len(ids) > 0 {
-			// Candidate facts are already aligned and filtered. Reuse those exact
-			// identities instead of grouping completion history a second time.
-			targets := []map[string]string{}
-			for _, b := range facts {
-				for _, id := range b.IDs {
-					targets = append(targets, map[string]string{"base": b.Base, "hash": b.Hash, "id": id})
-				}
-			}
-			targetJSON, e := json.Marshal(targets)
-			if e != nil {
-				return nil, e
-			}
+			// Seek the same immutable page in the analytical snapshot. Avoid
+			// serializing every receipt to JSON and reparsing it in PostgreSQL.
+			// Competitors still come from the global, unfiltered claim set.
 			operation.stage("receipt_claim_lookup")
-			claimsSQL := `WITH target AS (SELECT DISTINCT value->>'base' AS upstream_base,value->>'hash' AS upstream_key_hash,value->>'id' AS rid FROM json_array_elements(?::json) AS entries(value)) SELECT t.upstream_base,t.upstream_key_hash,t.rid,c.n FROM target t JOIN console_spend_claims c USING(upstream_base,upstream_key_hash,rid)`
-			rows, err = snapshot.QueryContext(ctx, claimsSQL, string(targetJSON))
+			claimsSQL := `WITH target AS (
+ SELECT DISTINCT ` + billingSiteSQL + ` AS upstream_base,coalesce(upstream_key_hash,'') AS upstream_key_hash,unnest(billing_request_ids) AS rid
+ FROM console_spend_facts WHERE event_id>? AND event_id<=?)
+ SELECT t.upstream_base,t.upstream_key_hash,t.rid,c.n FROM target t JOIN console_spend_claims c USING(upstream_base,upstream_key_hash,rid)`
+			rows, err = snapshot.QueryContext(ctx, claimsSQL, pageStart, cursor)
 			if err != nil {
 				return nil, err
 			}
@@ -584,14 +595,6 @@ func (s *Service) readAttributedChannelSpend(ctx context.Context, owner string, 
 		defer ledger.Rollback()
 		logs := map[string][]bill{}
 		if len(ids) > 0 {
-			// PostgreSQL estimates jsonb_to_recordset as a small relation and can
-			// choose a hash join, scanning the whole ledger instead of probing the
-			// existing (account_id,key_id,request_id) index. This transaction is
-			// read-only and scoped to this lookup, so force indexed nested probes
-			// without changing the database-wide planner or any serving writes.
-			if _, err = ledger.ExecContext(ctx, `SET LOCAL enable_hashjoin=off; SET LOCAL enable_mergejoin=off`); err != nil {
-				return nil, err
-			}
 			// Receipt identity includes the remote key. Independent account/request
 			// arrays form a cross-product and skip the middle column of the
 			// (account_id,key_id,request_id) index, rescanning unrelated keys on
@@ -616,8 +619,27 @@ func (s *Service) readAttributedChannelSpend(ctx context.Context, owner string, 
 				}
 			}
 
+			// Before the first ANALYZE, PostgreSQL may pick the time index
+			// for every request and rescan the same account/key thousands of
+			// times. Use a single hash join in that case. On an established
+			// ledger keep the indexed probes, avoiding a full scan per page.
+			// Planner settings are confined to this read-only transaction.
 			operation.stage("receipt_lookup")
 			lookupStarted := time.Now()
+			var analyzed bool
+			if err = ledger.QueryRowContext(ctx, `SELECT EXISTS (
+ SELECT 1 FROM pg_stats WHERE tablename='console_sub_spend_logs' AND attname='request_id'
+ AND schemaname=(SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE c.oid='console_sub_spend_logs'::regclass) AND n_distinct<>0)`).Scan(&analyzed); err != nil {
+				return nil, err
+			}
+			plan := "SET LOCAL enable_hashjoin=off; SET LOCAL enable_mergejoin=off"
+			if !analyzed {
+				plan = "SET LOCAL enable_nestloop=off; SET LOCAL enable_mergejoin=off"
+			}
+			if _, err = ledger.ExecContext(ctx, plan); err != nil {
+				return nil, err
+			}
 			rows, err = ledger.QueryContext(ctx, `SELECT l.account_id,l.key_id,l.log_id,l.request_id,l.actual_cost::text
  FROM unnest($1::text[],$2::bigint[],$3::text[]) AS wanted(account_id,key_id,request_id)
  JOIN console_sub_spend_logs l USING(account_id,key_id,request_id)`, accounts, keys, requests)

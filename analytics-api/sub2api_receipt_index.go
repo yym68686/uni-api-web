@@ -14,6 +14,10 @@ func (s *controlStore) prepareDetectionReceiptIndexLoop(ctx context.Context) {
 
 type receiptIndex struct{ name, definition string }
 
+// Most usage rows are pending. Keep management reads off the pending queue
+// even when the owner has many targets. The partial index stays small and
+// does not index the receipt payload or arbitrary model strings.
+var matchedRateIndex = receiptIndex{"console_sub_usage_matched_rate", "(account_id,group_id,key_id) WHERE status='matched'"}
 var detectionReceiptIndex = receiptIndex{"console_sub_usage_receipt_lookup", "(account_id,key_id,started_at)"}
 var receiptQueueDayIndex = receiptIndex{"console_sub_usage_queue_day", "(account_id,(started_at/86400),next_attempt,id) WHERE status='pending'"}
 

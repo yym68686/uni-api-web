@@ -1,4 +1,4 @@
-import { sessionExpired } from "./polling";
+import { observationPoll } from "./polling";
 import type { ReactNode } from "react";
 import { useId, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -127,15 +127,16 @@ export function observedFingerprints(row: Channel, index: Map<string, Fingerprin
       (record?.state === "done" && fingerprintKey(record) === fingerprintKey(target) && record.revision !== member.probe_fingerprint)) record = undefined;
   return [{ target, record }];
 }
-export function useModelFingerprints(enabled = true) {
+export function useModelFingerprints(enabled = true, observationOwner?: string) {
+  const path = "/v1/model-fingerprints" + (observationOwner ? "?view=observation" : "");
   const management = useChannelManagement(enabled);
   const imports = useSubImports(enabled);
   const query = useQuery({
-    queryKey: ["model-fingerprints"],
+    queryKey: observationOwner ? ["model-fingerprints", "observation", observationOwner] : ["model-fingerprints"],
     structuralSharing: false,
-    queryFn: ({ signal, client, queryKey }) => controlRequest<{data: FingerprintRecord[]; supported_models?: string[]}>("/v1/model-fingerprints", { signal }, { previous: client.getQueryData(queryKey) }),
+    queryFn: ({ signal, client, queryKey }) => controlRequest<{data: FingerprintRecord[]; supported_models?: string[]; summary?: boolean}>(path, { signal }, { previous: client.getQueryData(queryKey) }),
     enabled,
-    staleTime: 5000, refetchInterval: q => !enabled || sessionExpired(q.state.error) ? false : q.state.data?.data?.some(fingerprintBusy) ? 5000 : 15000, retry: false,
+    staleTime: 5000, refetchInterval: q => enabled && observationPoll(q.state.error, q.state.data?.data?.some(fingerprintBusy) ? 5000 : 15000), retry: false,
   });
   const members = useMemo(() => new Map(
     (!management.isError ? management.data?.data || [] : []).flatMap(channelMembers)
@@ -155,7 +156,7 @@ export function useModelFingerprints(enabled = true) {
     observedGroupRejections(!query.isError && Array.isArray(query.data?.data) ? query.data.data : [], members),
     [members, query.data, query.isError],
   );
-  return { error: query.error, isError: query.isError, isPending: query.isPending, refetch: query.refetch, index, members, supportedModels, groupRejections };
+  return { error: query.error, isError: query.isError, isPending: query.isPending, refetch: query.refetch, index, members, supportedModels, groupRejections, summaryOwner: query.data?.summary ? observationOwner : undefined };
 }
 function fingerprintPresentation(record?: FingerprintRecord, unsupported = false) {
   const status = fingerprintStatus(record);

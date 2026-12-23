@@ -1,4 +1,4 @@
-import { sessionExpired } from "./polling";
+import { observationPoll } from "./polling";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, X, CircleHelp, Play, TriangleAlert } from "./icons";
@@ -47,7 +47,7 @@ export function useChannelChecks(session: string, enabled: boolean) {
       ),
     enabled,
     staleTime: 30_000,
-    refetchInterval: q => enabled && !sessionExpired(q.state.error) ? 15000 : false,
+    refetchInterval: q => enabled && observationPoll(q.state.error),
     retry: false,
   });
   const [pending, setPending] = useState<Set<string>>(new Set());
@@ -193,7 +193,7 @@ export function qualityForRow(row: Channel, checks: Checks) {
 // counted once per channel view, alongside checks sent through this gateway.
 interface SubQuality { account_id: string; group_id: number; check: ChannelCheck; history: QualitySummary }
 export function useSubQualitySummary(enabled: boolean) {
-  return useQuery({ queryKey: ["sub-quality-summary"], structuralSharing: false, queryFn: ({ signal, client, queryKey }) => controlRequest<{ data: SubQuality[] }>("/v1/sub2api/quality-summary", { signal }, { previous: client.getQueryData(queryKey) }), enabled, retry: false, refetchInterval: q => enabled && !sessionExpired(q.state.error) ? 15000 : false });
+  return useQuery({ queryKey: ["sub-quality-summary"], structuralSharing: false, queryFn: ({ signal, client, queryKey }) => controlRequest<{ data: SubQuality[] }>("/v1/sub2api/quality-summary", { signal }, { previous: client.getQueryData(queryKey) }), enabled, retry: false, refetchInterval: q => enabled && observationPoll(q.state.error) });
 }
 export function withSubQuality(checks: Checks, installed: InstalledChannel[], summaries: SubQuality[]): Checks {
   const results = new Map(checks.results);

@@ -154,12 +154,36 @@ func enqueueFingerprintForOwner(ctx context.Context, db fingerprintDB, t fingerp
 		t.scope(), t.Model, t.Source, t.Provider, t.Account, t.Group, owner, slices.Contains(defaultAutomaticFingerprintModels, t.Model))
 	return err
 }
+
+// Observation needs job identity, revision and local rejection evidence for
+// filtering and sharing across pages. Rankings, messages and previous verdicts
+// are fetched separately for the visible records using the scoped endpoint.
+func summarizeFingerprint(record *fingerprintRecord) {
+	record.Message = ""
+	record.PreviousResult = nil
+	var result struct {
+		CheckedAt int64 `json:"checked_at"`
+		Samples   []struct {
+			State  string `json:"state"`
+			Status int    `json:"http_status,omitempty"`
+			Code   string `json:"error_code,omitempty"`
+		} `json:"samples,omitempty"`
+	}
+	raw := record.Result
+	record.Result = nil
+	if record.State == "done" && json.Unmarshal(raw, &result) == nil {
+		record.Result, _ = json.Marshal(result)
+	}
+}
+
 func (s *Service) modelFingerprints(w http.ResponseWriter, r *http.Request) {
 	owner, _ := s.controlUser(r)
 	account, group := r.URL.Query().Get("account_id"), r.URL.Query().Get("group_id")
 	scoped := r.URL.Query().Has("scopes")
 	var target fingerprintTarget
 	var scopes []string
+	observation := r.URL.Query().Get("view") == "observation"
+	wanted := make(map[fingerprintTarget]bool)
 	if scoped {
 		var channels []fingerprintTarget
 		raw := r.URL.Query().Get("scopes")
@@ -168,11 +192,12 @@ func (s *Service) modelFingerprints(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, channel := range channels {
-			if !channel.validChannel() {
+			if !channel.validChannel() || (observation && !channel.validScope()) {
 				http.Error(w, "指纹检测范围无效", 400)
 				return
 			}
 			scopes = append(scopes, channel.scope())
+			wanted[channel] = true
 		}
 	}
 	if account != "" || group != "" {
@@ -197,6 +222,15 @@ func (s *Service) modelFingerprints(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "模型指纹记录读取失败", 503)
 		return
 	}
+	if scoped && observation {
+		visible := data[:0]
+		for _, record := range data {
+			if wanted[record.fingerprintTarget] {
+				visible = append(visible, record)
+			}
+		}
+		data = visible
+	}
 	legacy := s.annotateLegacyFingerprintRejections(r.Context(), data)
 	if !legacy && tag != "" {
 		for _, f := range data {
@@ -212,7 +246,14 @@ func (s *Service) modelFingerprints(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	catalog := currentFingerprintCatalog()
-	writeJSON(w, 200, map[string]any{"data": data, "supported_models": catalog.names, "reference_commit": catalog.commit})
+	response := map[string]any{"data": data, "supported_models": catalog.names, "reference_commit": catalog.commit}
+	if account == "" && observation {
+		for i := range data {
+			summarizeFingerprint(&data[i])
+		}
+		response["summary"] = true
+	}
+	writeJSON(w, 200, response)
 }
 func (s *Service) queueModelFingerprints(w http.ResponseWriter, r *http.Request) {
 	var in struct {

@@ -130,9 +130,9 @@ it.each(["sources", "route-groups", "transient", "network"] as const)("recovers 
         if (attempts.get(route) === 1) {
           if (route === "/api-keys") throw new TypeError("network");
           if (route === "/model-channels") {
-            const interrupted = Response.json({});
-            vi.spyOn(interrupted, "json").mockRejectedValue(new DOMException("timeout","TimeoutError"));
-            return interrupted;
+            return new Response(new ReadableStream({start(controller) {
+              controller.error(new DOMException("timeout","TimeoutError"));
+            }}));
           }
           return new Response("temporary", {status:502});
         }
@@ -179,9 +179,9 @@ it.each(["sources", "route-groups", "transient", "network"] as const)("recovers 
   expect(screen.queryByRole("button",{name:/查看 unrelated/})).toBeNull();
   expect(directoryReads).toBe(failure === "route-groups" || failure === "transient" ? 2 : 1);
   if (failure === "network") {
-    expect(Object.fromEntries(attempts)).toEqual({
+    await waitFor(() => expect(Object.fromEntries(attempts)).toEqual({
       "/sources":2, "/sub2api/channels":2, "/api-keys":2, "/model-channels":2, "/analytics":2,
-    });
+    }), {timeout:2500});
     expect(screen.queryByText(/渠道关联读取失败/)).toBeNull();
   }
   expect(scopes.length).toBeGreaterThan(0);
@@ -533,4 +533,46 @@ it("retains a scope's profit and rankings across reload and failed checks, then 
     history.replaceState(null, "", "/");
     vi.unstubAllGlobals();
   }
+});
+
+it("loads the Astra table before optional reads on first paint and manual refresh", async () => {
+  const model = "gpt-6.3-astra";
+  const row = {source_id:"east",provider:"one",model,upstream_model:model,eligible:true,reason:"eligible",endpoint:"all",stream:null,stats:emptyStats()};
+  const reads:string[] = [];
+  const histories:((value:Response)=>void)[] = [];
+  const result = () => Response.json({data:[row],total:emptyStats(),from:100,to:200,coverage:"full"});
+  vi.stubGlobal("fetch",vi.fn(async(input:string) => {
+    const url = new URL(input,location.origin);
+    const route = url.pathname.split("/").pop()!;
+    reads.push(route);
+    if (route === "me") return Response.json({enabled:true,authenticated:true,username:"priority"});
+    if (route === "sources") return Response.json({data:[{id:"east",name:"east"}]});
+    if (route === "api-keys") return Response.json({can_inspect_all:true,data:[]});
+    if (route === "analytics") return new Promise<Response>(resolve => histories.push(resolve));
+    if (route === "model-channels" || route === "channel-metrics") return result();
+    if (route === "model-fingerprints") return Response.json({summary:true,data:[],supported_models:[model]});
+    if (route === "route-groups") return Response.json({keys:[],groups:[],providers:{}});
+    return Response.json({data:[],unavailable_sources:[]});
+  }));
+  history.replaceState(null,"",workspaceHash("channels",{...defaultFilters,sourceId:"east",model}));
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const app = render(<QueryClientProvider client={client}><MotionConfig reducedMotion="always"><LazyMotion features={domAnimation}><Tooltip.Provider><App /></Tooltip.Provider></LazyMotion></MotionConfig></QueryClientProvider>);
+  const details = ["channel-checks","quality-summary","model-fingerprints",model,"channel-management","channels"];
+  for (const round of [0,1]) {
+    if (round) {
+      reads.length = 0;
+      await userEvent.setup().click(screen.getByRole("button",{name:"刷新数据"}));
+      expect(screen.getByRole("table")).toBeVisible();
+    }
+    await waitFor(()=>expect(histories).toHaveLength(1),{timeout:5000});
+    expect(reads).toContain("model-channels");
+    expect(reads.filter(name => details.includes(name))).toEqual([]);
+    await act(async()=>histories.shift()!(result()));
+    await waitFor(()=>expect(reads).toContain("model-fingerprints"));
+    expect(reads).toContain(model);
+    expect(reads).not.toContain("channel-checks");
+    expect(reads).not.toContain("quality-summary");
+    expect(screen.getByRole("table")).toBeVisible();
+  }
+  app.unmount(); client.clear();
 });

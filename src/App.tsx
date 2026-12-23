@@ -7,7 +7,7 @@ import { readKeys, type Keys } from "./requestFilters";
 import { Spinner } from "./ui";
 import { ConsoleBrand } from "./ConsoleChrome";
 import { readAccountSession, type AccountSession } from "./accountSession";
-import { clearDashboardSnapshots, restoreDashboardSnapshot } from "./dashboardSnapshot";
+import { clearDashboardSnapshots } from "./dashboardSnapshot";
 import { StartupScreen } from "./StartupScreen";
 import { clearSummaryCache } from "./summaryCache";
 import { loadConnection, saveConnection, clearConnection } from "./session";
@@ -305,8 +305,7 @@ export default function App() {
     queryKey: ["account"],
     queryFn: async () => {
       const session = await readAccountSession();
-      if (session.enabled && session.authenticated) restoreDashboardSnapshot(client, session.username);
-      else clearDashboardSnapshots(client);
+      if (!session.enabled || !session.authenticated) clearDashboardSnapshots();
       return session;
     },
     retry: false,
@@ -334,7 +333,7 @@ export default function App() {
       await client.cancelQueries();
       history.replaceState(null, "", location.pathname + location.search);
       await clearSummaryCache();
-      clearDashboardSnapshots(client);
+      clearDashboardSnapshots();
       client.removeQueries({
         predicate: (query) => query.queryKey[0] !== "account",
       });

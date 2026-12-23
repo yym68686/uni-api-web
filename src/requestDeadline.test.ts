@@ -103,3 +103,37 @@ it.each([502, 504, 200])("does not replay a channel save with an unconfirmed HTT
   );
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+it("correlates interrupted catalog and analytics bodies without exposing request or response content", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const connection: Connection = {account:true,base:"",key:"",session:"test"};
+  const partial = new TextEncoder().encode("私有响应");
+  const ids: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    ids.push(new Headers(init?.headers).get("X-Console-Request-ID")!);
+    let sent = false;
+    return new Response(new ReadableStream({
+      pull(controller) {
+        if (sent) return controller.error(new DOMException("private details","TimeoutError"));
+        controller.enqueue(partial);
+        sent = true;
+      },
+    }), { headers: {"X-Fugue-Edge-Request-ID":ids.length === 1 ? "edge_1234567890abcdef_abc" : "arbitrary-secret"} });
+  });
+  await expect(request(connection,"/v1/model-channels?key=secret",undefined,1)).rejects.toBeInstanceOf(RequestTimeoutError);
+  await expect(analyticsRequest(connection,"/analytics/v1/analytics?key=secret",undefined,{},0)).rejects.toBeInstanceOf(RequestTimeoutError);
+  expect(new Set(ids).size).toBe(2);
+  expect(warn).toHaveBeenCalledTimes(2);
+  for (const [i,[event,detail]] of warn.mock.calls.entries()) {
+    expect(event).toBe("console_request_timeout");
+    expect(detail).toMatchObject({request_id:ids[i],route:i ? "analytics":"catalog",retry:i ? 0:1,
+      phase:"response_body",decoded_bytes:partial.byteLength,status:200,edge_request_id:i ? null:"edge_1234567890abcdef_abc"});
+  }
+  expect(JSON.stringify(warn.mock.calls)).not.toMatch(/secret|private|私有响应|\/v1\//);
+});
+
+it("keeps direct cross-origin gateway reads free of console-specific headers", async () => {
+  const fetch = vi.spyOn(globalThis,"fetch").mockResolvedValueOnce(Response.json({data:[]}));
+  await request({base:"https://gateway.test",key:"test",session:"test"},"/v1/model-channels");
+  expect(new Headers(fetch.mock.calls[0][1]?.headers).has("X-Console-Request-ID")).toBe(false);
+});

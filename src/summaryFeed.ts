@@ -61,7 +61,7 @@ export async function readSummary<T, Legacy>(
       },
       signal: combined,
     });
-    responseReceived();
+    responseReceived(response);
     const accountScope =
       response.headers.get("X-Console-Account-Scope") === "v2";
     if (response.status === 304 && previous)

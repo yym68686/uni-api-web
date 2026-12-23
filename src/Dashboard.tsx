@@ -1,7 +1,7 @@
 import { sessionExpired } from "./polling";
 import { channelLatency } from "./channelLatency";
 import type { ManagementPagePosition } from "./managementQuery";
-import { restoredDashboardAt, saveDashboardSnapshot, dashboardSnapshotKey } from "./dashboardSnapshot";
+import { useDashboardSnapshot } from "./dashboardSnapshot";
 import { PageLoading, TableLoading, DetailLoading } from "./PageLoading";
 import { LoadingIndicator } from "./LoadingIndicator";
 import { CompactDialogHeader } from "./CompactDialog";
@@ -96,6 +96,7 @@ import { ChannelSettings } from "./ChannelSettings";
 import { TrendDataTable, TrendViewSwitch, type TrendMode } from "./TrendView";
 import { ChannelDetailTrends } from "./ChannelDetailTrends";
 import { ChannelDetailChecks } from "./ChannelDetailChecks";
+import { useObservationFingerprints } from "./visibleFingerprints";
 import { FingerprintCell, FingerprintColumnHeader, fingerprintNote, observedFingerprints, useModelFingerprints } from "./ModelFingerprints";
 import type { GroupRejection } from "./fingerprintRejections";
 import type { ChannelTimeseriesProps } from "./channelTimeseries";
@@ -767,19 +768,6 @@ export default function Dashboard({
   }, [baseConnection.account, view, sourceQuery.refetch]);
   const sourceList = sourceQuery.data?.data || [];
   const noSources = !!baseConnection.account && sourceQuery.isSuccess && sourceList.length === 0;
-  const imported = useSubImports(!!baseConnection.account && needsChannelData, observingAccountChannels);
-  const fingerprints = useModelFingerprints(!!baseConnection.account && channelView);
-  const rawChecks = useChannelChecks(
-    baseConnection.session,
-    !!baseConnection.account && needsChannelData,
-  );
-  const subQuality = useSubQualitySummary(!!baseConnection.account && needsChannelData);
-  const qualityResults = useMemo(() =>
-    withSubQuality(rawChecks, imported.data?.data || [], subQuality.data?.data || []).results,
-    [rawChecks.results, imported.data, subQuality.data],
-  );
-  const legacyChecks = { ...rawChecks, results: qualityResults };
-  const { siteFor } = useChannelSites(baseConnection, imported.data?.data || [], needsChannelData);
   const selectedSourceId = filters.sourceId;
   const observationGroup = observingAccountChannels ? filters.routeGroup : "";
   const groupSources = observingAccountChannels
@@ -806,7 +794,7 @@ export default function Dashboard({
   const selectedGroup = observationGroup ? visibleGroupChoices.flatMap(({options}) => options).find(item => item.id === observationGroup) : undefined;
   const groupFilterEnabled = !!observationGroup || groupedSources.length > 0;
   const groupScopePending = !!observationGroup && !selectedGroup && (sourceQuery.isPending || !!scopeDirectory?.isPending);
-  const groupReadFailed = !!observationGroup && !selectedGroup && ((sourceQuery.isError && !sourceQuery.data) || !!scopeDirectory?.isError);
+  const groupReadFailed = !!observationGroup && ((sourceQuery.isError && !sourceQuery.data) || !!scopeDirectory?.isError);
   const groupWritable = !!selectedGroup?.directory.writable && !!scopeDirectory?.isSuccess;
   const groupOrder = useRouteGroupOrder(selectedGroup, groupWritable);
   const selectedConnectionSource = selectedGroup?.source.id || selectedSourceId;
@@ -960,6 +948,12 @@ export default function Dashboard({
       : !!keys.data && !keys.data.data.some((item) => item.key_id === keyId));
   const keysLoaded = !!keys.data;
   const invalidGroupScope = !!observationGroup && !selectedGroup;
+  const sourceRemoved = !!selectedSourceId && !!sourceQuery.data && !sourceList.some(source => source.id === selectedSourceId);
+  const verifiedScope = sourceQuery.isSuccess && !noSources && !sourceRemoved && keys.isSuccess &&
+    (!keyId || keyAvailable(keyId)) && (!observationGroup || (!!selectedGroup && !!scopeDirectory?.isSuccess));
+  // A live all-source read is authorized independently by the server. Never
+  // widen a selected scope or use an unverified directory to restore storage.
+  const scopeReady = !observingAccountChannels || (!selectedSourceId && !observationGroup && !keyId) || !!verifiedScope;
   const effectiveWindow = window;
   const effectiveEndpoint = view === "balances" ? "all" : endpoint;
   const effectiveStream = view === "balances" ? "all" : stream;
@@ -973,13 +967,13 @@ export default function Dashboard({
     effectiveEndpoint,
     effectiveStream,
   );
-  const catalog = useQuery({
+  const catalogQuery = useQuery({
     queryKey: ["catalog", connection.session, keyId, effectiveEndpoint, effectiveStream],
     ...observationReads,
-    queryFn: ({ signal }) =>
-      request<Catalog>(connection, "/v1/model-channels?" + params, signal),
+    queryFn: ({ signal, client, queryKey }) =>
+      request<Catalog>(connection, "/v1/model-channels?" + params, signal, client.getQueryState(queryKey)?.fetchFailureCount),
     enabled:
-      needsChannelData &&
+      needsChannelData && scopeReady &&
       (baseConnection.account || keysLoaded) &&
       !keyRemoved &&
       !invalidGroupScope &&
@@ -1001,26 +995,42 @@ export default function Dashboard({
   const statisticsModel = channelView || view === "overview" ? model : "";
   const metricsParams = channelParams(keyId, effectiveWindow, statisticsModel, effectiveEndpoint, effectiveStream);
   const metricsKey = ["metrics", connection.session, keyId, effectiveWindow, effectiveEndpoint, effectiveStream, "statistics-v3", statisticsModel];
-  const metrics = useQuery({
+  const metricsQuery = useQuery({
     queryKey: metricsKey,
     ...observationReads,
-    queryFn: ({ signal }) =>
+    queryFn: ({ signal, client, queryKey }) =>
       readMetrics(
         connection,
         "/v1/channel-metrics?" + metricsParams,
         signal,
         effectiveEndpoint,
         effectiveStream,
+        false,
+        client.getQueryState(queryKey)?.fetchFailureCount,
       ),
     staleTime: view === "overview" ? 60_000 : 30_000,
-    enabled: needsChannelData && !noSources && !keyRemoved && !invalidGroupScope && (baseConnection.account || (keysLoaded && !!catalog.data)),
+    enabled: needsChannelData && scopeReady && !noSources && !keyRemoved && !invalidGroupScope && (baseConnection.account || (keysLoaded && !!catalogQuery.data)),
     refetchInterval: (query) => sessionExpired(query.state.error) ? false : initializationRetryInterval(query) || (auto ? 30_000 : false),
     refetchIntervalInBackground: false,
   });
+  const denied = [catalogQuery.error, metricsQuery.error].some(e => e instanceof ApiError && [401,403,404].includes(e.status));
+  const snapshotScope = observingAccountChannels && verifiedScope && !denied ? JSON.stringify([
+      metricsKey, selectedSourceId, sourceList.map(source => source.id).sort(), observationGroup,
+      selectedGroup?.group.channels, selectedGroup?.group.disabled, provider, search, statusFilter, passiveFilter, failureReason, balanceFilter,
+    ]) : "";
+  const saved = useDashboardSnapshot(baseConnection.session, snapshotScope, catalogQuery, metricsQuery);
+  const catalog = saved ? { ...catalogQuery, data: saved.catalog, isPending: false } : catalogQuery;
+  const metrics = saved ? { ...metricsQuery, data: saved.metrics, isPending: false } : metricsQuery;
+  const cachedDashboardAt = saved?.at;
+  const retainedAt = cachedDashboardAt || (observingAccountChannels && catalog.data && metrics.data &&
+    (catalog.isError || metrics.isError) ? Math.min(catalog.dataUpdatedAt, metrics.dataUpdatedAt) : undefined);
+  const detailsAllowed = !observingAccountChannels || (verifiedScope && catalogQuery.isSuccess && metricsQuery.isSuccess);
+  const imported = useSubImports(!!baseConnection.account && needsChannelData && detailsAllowed, observingAccountChannels);
+  const { siteFor } = useChannelSites(baseConnection, imported.data?.data || [], needsChannelData && detailsAllowed);
   const tierThroughput = useChannelTierTPS(connection, {
     range: effectiveWindow, model: statisticsModel, endpoint: effectiveEndpoint, stream: effectiveStream,
     keyId, to: metrics.data?.to,
-  }, channelView && !keyRemoved && !invalidGroupScope && !noSources && visibleColumns.some(isCapabilityCheck));
+  }, channelView && detailsAllowed && !keyRemoved && !invalidGroupScope && !noSources && visibleColumns.some(isCapabilityCheck));
   const liveMetrics = useQuery({
     queryKey: ["live-metrics", connection.session, keyId, effectiveEndpoint, effectiveStream, statisticsModel],
     queryFn: ({ signal }) =>
@@ -1031,10 +1041,10 @@ export default function Dashboard({
         signal,
       ),
     enabled:
-      !keyRemoved &&
+      scopeReady && !keyRemoved &&
       !invalidGroupScope &&
       !noSources &&
-      (baseConnection.account || (keysLoaded && !!catalog.data)) &&
+      (baseConnection.account || (keysLoaded && !!catalogQuery.data)) &&
       (view === "overview" || channelView),
     staleTime: 2_000,
     gcTime: 0,
@@ -1066,30 +1076,7 @@ export default function Dashboard({
   }, [liveData, model]);
   const queryClient = useQueryClient();
   const remarksVisible = !!baseConnection.account && channelView && visibleColumns.includes("remark");
-  const channelRemarks = useChannelRemarks(baseConnection.session, remarksVisible);
-  const cachedDashboardAt = restoredDashboardAt(queryClient, metricsKey);
-  const snapshotScope = JSON.stringify(metricsKey);
-  useEffect(() => {
-    if (!baseConnection.account || !channelView) return;
-    const scope = JSON.parse(snapshotScope);
-    let timer: ReturnType<typeof setTimeout>;
-    let idle: number | undefined;
-    const save = () => {
-      clearTimeout(timer);
-      if (idle != null) globalThis.cancelIdleCallback?.(idle);
-      timer = setTimeout(() => {
-        const write = () => saveDashboardSnapshot(queryClient, baseConnection.session, scope);
-        if (typeof globalThis.requestIdleCallback === "function") idle = globalThis.requestIdleCallback(write, {timeout:600});
-        else write();
-      }, 150);
-    };
-    const unsubscribe = queryClient.getQueryCache().subscribe(event => {
-      if (event.type === "updated" && event.action.type === "success" &&
-          event.query.isActive() && dashboardSnapshotKey(event.query.queryKey)) save();
-    });
-    save();
-    return () => { clearTimeout(timer); if (idle!=null) globalThis.cancelIdleCallback?.(idle); unsubscribe(); };
-  }, [queryClient, baseConnection.account, baseConnection.session, channelView, snapshotScope]);
+  const channelRemarks = useChannelRemarks(baseConnection.session, remarksVisible && detailsAllowed);
   const models = useMemo(
     () => [...new Set(catalog.data?.data.map((row) => row.model) || [])].sort(),
     [catalog.data],
@@ -1102,10 +1089,6 @@ export default function Dashboard({
     ]),
   ].sort();
   const modelRemoved = !observationGroup && !!model && !!catalog.data && !models.includes(model);
-  const sourceRemoved =
-    !!selectedSourceId &&
-    !!sourceQuery.data &&
-    !sourceList.some((source) => source.id === selectedSourceId);
   const historyInitializing = metrics.error instanceof AnalyticsInitializingError;
   const error =
     (observationGroup && sourceQuery.isError && !sourceQuery.data ? "来源列表读取失败，已保留原筛选，请重新读取。" : sourceQuery.error?.message) ||
@@ -1130,7 +1113,17 @@ export default function Dashboard({
           .map(row => channelBilling(row, imported.data)),
     [catalog.data, metrics.data, model, error, imported.data, keyRemoved, modelRemoved, sourceRemoved, observationGroup, selectedGroup],
   );
-  const canReadQuality = !!baseConnection.account && channelView;
+  const canReadQuality = !!baseConnection.account && channelView && detailsAllowed;
+  const fingerprints = useModelFingerprints(canReadQuality, observingAccountChannels ? baseConnection.session : undefined);
+  const needsLegacyQuality = !observingAccountChannels || rows.some(row => !isAstraQualityRow(row));
+  const readLegacy = !!baseConnection.account && needsChannelData && detailsAllowed && needsLegacyQuality;
+  const rawChecks = useChannelChecks(baseConnection.session, readLegacy);
+  const subQuality = useSubQualitySummary(readLegacy);
+  const qualityResults = useMemo(() =>
+    withSubQuality(rawChecks, imported.data?.data || [], subQuality.data?.data || []).results,
+    [rawChecks.results, imported.data, subQuality.data],
+  );
+  const legacyChecks = { ...rawChecks, results: qualityResults };
   const hasAstra62 = rows.some(row => row.model === astraQualityModel);
   const hasAstra63 = rows.some(row => row.model === astraQualityModel63);
   const astra62 = useAstraQuality(baseConnection.session, canReadQuality && hasAstra62, astraQualityModel);
@@ -1289,8 +1282,9 @@ export default function Dashboard({
     if (balanceIsLow(query.data)) lowCount++;
   }
   const unknownBalances = Math.max(0,balanceCatalog.length - knownBalances);
-  const channelDataComplete = !groupScopePending && !!catalog.data && !!metrics.data && (!!liveData || !!cachedDashboardAt) && !!keyRequestStats.data &&
-    (!baseConnection.account || (!!queryClient.getQueryData(["channel-checks", baseConnection.session]) && !!subQuality.data && !!imported.data && !!sourceQuery.data));
+  const legacyReady = !needsLegacyQuality || (!!queryClient.getQueryData(["channel-checks", baseConnection.session]) && !!subQuality.data);
+  const channelDataComplete = !groupScopePending && catalogQuery.isSuccess && metricsQuery.isSuccess && !!liveData && !!keyRequestStats.data &&
+    (!baseConnection.account || (legacyReady && !!imported.data && !!sourceQuery.data));
   const filtered = channelView && balanceFilter ? candidateRows.filter(row => {
     const result = balanceMap.get(providerId(row));
     return balanceIsLow(result?.data);
@@ -1326,8 +1320,8 @@ export default function Dashboard({
       ...row, source_name: row.source_name || names.get(row.source_id || ""),
     }, imported.data));
   }, [view, metrics.data, imported.data, sourceRemoved, keyRemoved, sourceQuery.data]);
-  const billing = useScopedChannelSpendResult({ rows: view === "overview" ? overviewRows : filtered, session: connection.session, sourceId: selectedConnectionSource, keyId, model, endpoint: effectiveEndpoint, stream: effectiveStream, from: metrics.data?.from, to: metrics.data?.to, snapshot: metrics.data, snapshotError: metrics.isError, snapshotUpdatedAt: metrics.dataUpdatedAt, refresh, auto, paused: metrics.isFetching, overview: view === "overview", enabled: (view === "overview" || view === "balances" && balanceView === "channels" && balanceDetails || channelView && showSpendColumn) && !!baseConnection.account });
-  const channelSpend = billing.byRow;
+  const billing = useScopedChannelSpendResult({ rows: view === "overview" ? overviewRows : filtered, session: connection.session, sourceId: selectedConnectionSource, keyId, model, endpoint: effectiveEndpoint, stream: effectiveStream, from: metricsQuery.data?.from, to: metricsQuery.data?.to, snapshot: metricsQuery.data, snapshotError: metrics.isError, snapshotUpdatedAt: metrics.dataUpdatedAt, refresh, auto, paused: metrics.isFetching || !!saved, overview: view === "overview", enabled: (view === "overview" || view === "balances" && balanceView === "channels" && balanceDetails || channelView && showSpendColumn) && !!baseConnection.account });
+  const channelSpend = saved ? new Map<string, never>() : billing.byRow;
   const withScopedRate = (row: Channel) => scopedChannelRate(row, baseConnection.account ? channelSpend.get(rowId(row)) : undefined);
   const balanceFinance = useMemo(() => {
     const result = new Map<
@@ -1423,7 +1417,7 @@ export default function Dashboard({
     }
     return result;
   }, [historicalCostMap, balanceRanks, baseConnection.account, channelSpend, filtered, balanceDetails]);
-  const observedDetection = useObservedDetection(baseConnection.session, channelView && !!baseConnection.account, filtered, checks, fingerprints, visibleColumns.some(isCapabilityCheck));
+  const observedDetection = useObservedDetection(baseConnection.session, canReadQuality, filtered, checks, fingerprints, visibleColumns.some(isCapabilityCheck));
   const checkingChannels = observedDetection.expanded;
   const total = channelView ? filtered.length : balanceProviders.length;
   const pageCount = Math.max(1, Math.ceil(total / 25)),
@@ -1433,9 +1427,11 @@ export default function Dashboard({
       currentPage * 25,
       (currentPage + 1) * 25,
     );
+  const visibleFingerprints = useObservationFingerprints(fingerprints, pageRows,
+    observingAccountChannels && detailsAllowed && visibleColumns.includes("fingerprint"));
   const detail = focusedBalance || null;
   // A background poll for the same filter does not remove its usable data.
-  const loadingScope = groupScopePending || !metrics.data || !catalog.data || (!baseConnection.account && !keys.data);
+  const loadingScope = !!saved || groupScopePending || !metrics.data || !catalog.data || (!baseConnection.account && !keys.data);
   const fetching = metrics.isFetching || catalog.isFetching || keys.isFetching;
   const routePage = new Map(adjustingChannels && !previewingSort && !groupOrder.locked ? pageRows.map(row => [rowId(row), row]) : []);
   const moveRouteRelative = (from:Channel, to:Channel, after:boolean) => groupOrder.active
@@ -1477,6 +1473,14 @@ export default function Dashboard({
     const keepGroup = !value || observationOptionsForKey(value).some(({options}) => options.some(option => option.id === observationGroup));
     setPageFilters(current => ({...current,channels:{...current.channels,keyId:value,routeGroup:keepGroup ? current.channels.routeGroup : ""}}));
   }
+  // Manual refetch bypasses enabled. Only revalidate the active detail
+  // queries after both reads succeed, and never revive a previous view.
+  const refreshScope = JSON.stringify([view, metricsKey, observationGroup, selectedSourceId]);
+  const activeScope = useRef("");
+  useLayoutEffect(() => {
+    activeScope.current = refreshScope;
+    return () => { activeScope.current = ""; };
+  }, [refreshScope]);
   function reload() {
     // A failed source read leaves no group queries to invalidate. Recover
     // the missing directory first, without fetching a broader scope.
@@ -1527,6 +1531,22 @@ export default function Dashboard({
     if (observingAccountChannels) {
       if (sourceQuery.isError || sourceRemoved || (invalidGroupScope && !scopeDirectory)) void sourceQuery.refetch({cancelRefetch:false});
       void queryClient.invalidateQueries({queryKey:["route-groups"]});
+      void keys.refetch({cancelRefetch:false});
+      if (!scopeReady) return;
+      void liveMetrics.refetch({cancelRefetch:false});
+      void Promise.all([catalogQuery.refetch({cancelRefetch:false}), metricsQuery.refetch({cancelRefetch:false})])
+        .then(([directory, history]) => {
+          if (activeScope.current !== refreshScope || !directory.isSuccess || !history.isSuccess) return;
+          setRefresh(x => x + 1);
+          void keyRequestStats.refetch();
+          observedDetection.refreshAvailability();
+          if (remarksVisible) void channelRemarks.refetch();
+          if (balanceEnabled && detailsAllowed) void imported.refetch({cancelRefetch:false});
+          for (const name of ["channel-checks", "sub-quality-summary", "model-quality-checks", "model-fingerprints"]) {
+            void queryClient.refetchQueries({queryKey:[name], type:"active"}, {cancelRefetch:false});
+          }
+        });
+      return;
     }
     if (baseConnection.account && channelView) {
       void checks.refetch();
@@ -1719,14 +1739,14 @@ export default function Dashboard({
       : "渠道关联读取失败，部分名称和站点余额暂不可用。"),
     imported.data?.billing_rates_unavailable && "部分账单倍率暂不可用。",
     view === "balances" && !balanceThresholdValid && "余额阈值需为非负金额；已保留上次条件。",
-    channelView && !!cachedDashboardAt && (metrics.isFetching ? "上次完整数据 · 正在后台更新" : "当前显示上次完整数据"),
-    channelView && (qualityColumns || checkingChannels) && checks.error && `最近检测结果读取失败：${checks.error.message}`,
+    channelView && !!cachedDashboardAt && `上次读取于 ${dateTime(cachedDashboardAt / 1000)} · ${fetching ? "正在更新" : "更新未完成"}，账单暂不可用。`,
+    channelView && needsLegacyQuality && (qualityColumns || checkingChannels) && checks.error && `最近检测结果读取失败：${checks.error.message}`,
     channelView && balanceFilter && unknownBalances > 0 && `仅显示已核验且不足的渠道 · ${unknownBalances} 个未核验`,
     view === "balances" && thresholdUnknown > 0 && `${thresholdUnknown} 个渠道未能判定阈值；仅显示已确认结果。`,
     channelView && checkingChannels && (observedDetection.notice?.text || observedDetection.batchIssue),
   ];
   const routeButton = <button className="button small route-edit-trigger" type="button"
-    aria-pressed={adjustingChannels} disabled={routingSort.busy || groupOrder.busy || !!groupOrder.feedback ||
+    aria-pressed={adjustingChannels} disabled={!!saved || routingSort.busy || groupOrder.busy || !!groupOrder.feedback ||
       (!!observationGroup && (!groupWritable || previewingSort || controls.pending || controls.drafts.size > 0))}
     onClick={event => {
       if (!canEditRoutes && !selectedGroup) return;
@@ -2513,6 +2533,7 @@ export default function Dashboard({
                               ? <ChannelCheckAction row={row} checks={checks} />
                               : <ObservedDetectionRow row={row} detection={observedDetection} />)}
                             <ChannelMetricCells
+                              compact={compactObservation}
                               row={row}
                               upstreamGroup={upstreamGroup}
                               inflight={liveMap.get(rowId(row))}
@@ -2530,8 +2551,8 @@ export default function Dashboard({
                                 label={routeLabel} remark={channelRemarks.data?.get(providerId(row))?.remark} unavailable={channelRemarks.isError}
                                 edit={setRemarkEditor} />}
                               renderDetection={id => id === "quality" ? <LatestChannelCheck row={row} checks={checks} /> : id === "fingerprint" ? <td className="column-quality column-fingerprint"><FingerprintCell
-                                entries={observedFingerprints(row, fingerprints.index, fingerprints.members.get(providerId(row)), fingerprints.supportedModels)}
-                                error={fingerprints.error} loading={fingerprints.isPending}
+                                entries={observedFingerprints(row, visibleFingerprints.index, fingerprints.members.get(providerId(row)), fingerprints.supportedModels)}
+                                error={visibleFingerprints.error} loading={visibleFingerprints.isPending}
                                 supportedModels={fingerprints.supportedModels}
                               /></td> : <td className="column-quality column-service-tier"><div className="channel-tier-verdict"><ServiceTierCell tier={id}
                                 targets={[observedDetection.tierTargetFor(row, id)].filter(target => target !== undefined)}
@@ -2667,11 +2688,13 @@ export default function Dashboard({
                 {pendingBalances > 0 && <span><Spinner small /> 余额查询 {balanceQueries.length - pendingBalances}/{balanceQueries.length}</span>}
               </div>
               {!(view === "balances" && balanceView === "wallets") && <div className="table-footer">
-                <span>
-                  {error
+                <span className="observation-count">
+                  {retainedAt
+                    ? <span className="snapshot-time" role="status" title={dateTime(retainedAt / 1000)}>上次数据 {new Date(retainedAt).toTimeString().slice(0,8)}</span>
+                    : error && !rows.length
                     ? "数据不可用"
                     : `${count(total)} ${channelView && !model ? "条渠道 / 模型" : "个渠道"}`}
-                  {!error && balanceCatalog.length > 0 && <span className="balance-coverage">余额已核验 {knownBalances}/{balanceCatalog.length}{knownBalances > 0 ? ` · 不足 ${lowCount}` : ""}</span>}
+                  {!cachedDashboardAt && !error && balanceCatalog.length > 0 && <span className="balance-coverage">余额已核验 {knownBalances}/{balanceCatalog.length}{knownBalances > 0 ? ` · 不足 ${lowCount}` : ""}</span>}
                 </span>
                 <div className="pagination">
                   <button type="button" className="icon-button" aria-label="刷新数据" title="刷新数据" disabled={refreshBusy} onClick={reload}>

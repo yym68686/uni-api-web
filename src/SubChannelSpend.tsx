@@ -3,7 +3,7 @@ import { useEffect, useMemo } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { channelIdentity } from "./analytics";
-import { controlRequest, makeLimiter } from "./api";
+import { ApiError, controlRequest, makeLimiter } from "./api";
 import type { Channel, Metrics } from "./types";
 import type { InstalledChannel } from "./sub2apiImports";
 import { providerId, rowId } from "./format";
@@ -91,12 +91,13 @@ function spendPollInterval(query: { state: PollState }, overview: boolean, auto:
   if (previous?.updates === updates) return previous.interval;
   const rows = state.data?.data || [];
   // Missing old observations must not mask receipts that are still syncing.
-  const base = state.error || rows.some(receiptError) ? 15_000 : rows.some(receiptPending) ? 5_000 :
+  const deferred = state.error instanceof ApiError && state.error.code === "billing_deferred";
+  const base = deferred ? 5_000 : state.error || rows.some(receiptError) ? 15_000 : rows.some(receiptPending) ? 5_000 :
     rows.some(row => (row.absent_receipt_attempts || 0) > 0) ? 60_000 : false;
   if (!base) { spendPolls.delete(query); return !overview && auto ? 30_000 : false; }
   // Ignore transport text, check timestamps and response ordering. Reset the
   // delay only for a real change in receipt coverage, status or cost.
-  const progress = state.error ? "transport-error" : JSON.stringify(rows.map(row => JSON.stringify([
+  const progress = deferred ? "billing-deferred" : state.error ? "transport-error" : JSON.stringify(rows.map(row => JSON.stringify([
     channelIdentity(row), row.status, !!row.sync_error, !!row.refreshing, row.total_attempts, row.matched_attempts,
     row.pending_attempts, row.absent_receipt_attempts, row.confirmed_unbilled_attempts,
     row.missing_identifiers, row.ambiguous_attempts, row.actual_cost_usd, row.observed_cost_usd, row.matched_cost_usd,

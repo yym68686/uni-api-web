@@ -482,6 +482,11 @@ func TestAttributedSpendBatchesMoreThanFiftyThousandFactsWithoutDroppingOrDouble
 	s, account, owner := attributionFixture(t)
 	ctx := context.Background()
 	now := time.Now().Truncate(time.Second)
+	// Keep this isolated ledger cold through the first read. A background
+	// auto-analyze used to make this regression intermittent.
+	if _, err := s.control.db.Exec("ALTER TABLE console_sub_spend_logs SET (autovacuum_enabled=false)"); err != nil {
+		t.Fatal(err)
+	}
 	const count = 50002
 	facts := make([]Fact, 0, count+3)
 	for i := 0; i < count; i++ {
@@ -536,6 +541,9 @@ func TestAttributedSpendBatchesMoreThanFiftyThousandFactsWithoutDroppingOrDouble
 		t.Fatal("model groups lost", rows)
 	}
 	t.Logf("facts=%d batches=%d duration=%s", count, (count+billingFactBatchSize-1)/billingFactBatchSize, time.Since(start))
+	if _, err := s.control.db.Exec("ANALYZE console_sub_spend_logs"); err != nil {
+		t.Fatal(err)
+	}
 	// The temp relation must be rolled back and reusable, and model scope isolated.
 	filter.Model = "second-model"
 	rows, err = s.attributedChannelSpend(ctx, owner, filter, from, to)

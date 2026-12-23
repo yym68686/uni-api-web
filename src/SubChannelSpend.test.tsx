@@ -688,3 +688,32 @@ it.each([undefined, Number.NaN, Infinity, -1])("rejects unavailable provisional 
   expect(screen.getByText("历史不完整")).toBeVisible();
   expect(screen.queryByText(/暂计/)).toBeNull();
 });
+
+it("backs off deferred billing independently of transport failures", async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn()
+    .mockImplementationOnce(async () => Response.json({code:"billing_deferred",message:"deferred"},{status:503}))
+    .mockImplementationOnce(async () => new Response("unavailable",{status:503}))
+    .mockImplementation(async () => Response.json({data:[]}));
+  vi.stubGlobal("fetch",fetch);
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  function Deferred() {
+    useScopedChannelSpend({rows:[{source_id:"s",provider:"p",model:"m",upstream_model:"m"} as import("./types").Channel],
+      session:"deferral",sourceId:"s",keyId:"",model:"m",endpoint:"all",stream:"all",from:100,to:200,refresh:0,auto:false,enabled:true});
+    return null;
+  }
+  const app = render(<QueryClientProvider client={client}><Deferred /></QueryClientProvider>);
+  const tick = (ms:number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  try {
+    await tick(4999);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await tick(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await tick(14999);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await tick(1);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  } finally {
+    app.unmount(); client.clear(); vi.unstubAllGlobals(); vi.useRealTimers();
+  }
+});

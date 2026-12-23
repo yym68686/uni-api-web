@@ -48,54 +48,51 @@ export async function request<T>(
   connection: Connection,
   path: string,
   signal?: AbortSignal,
+  retry = 0,
 ): Promise<T> {
-  const timeout = AbortSignal.timeout(20_000);
-  // Preserve the cause for read-only recovery, including a timeout after
-  // response headers have arrived. Never turn caller cancellation into retry.
-  function readFailure(error: unknown, message: string) {
-    if (signal?.aborted) return error;
-    if (timeout.aborted || isTimeoutError(error))
-      return new Error("连接超时，请稍后重试。", { cause: timeout.reason ?? error });
-    return new Error(message, { cause: error });
-  }
-  let response: Response;
-  const target = connection.account
-    ? `/analytics/v1/sources/${encodeURIComponent(connection.sourceId || "all")}/proxy${path}`
-    : connection.base + path;
-  try {
-    response = await fetch(target, {
-      headers: {
-        ...(connection.account?{}:{Authorization: `Bearer ${connection.key}`}),
-        Accept: "application/json",
-      },
-      cache: "no-store",
-      credentials: connection.account ? "include" : "omit",
-      redirect: "error",
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    });
-  } catch (error) {
-    throw readFailure(error, "无法连接服务，请检查网络、服务地址和跨域配置。");
-  }
-  if (response.status === 401 || response.status === 403)
-    throw new ApiError(
-      connection.account ? "登录已过期，请重新登录。" : "密钥没有平台查看权限，请使用配置中的第一个密钥或管理员密钥。",
-      response.status,
-    );
-  if (response.status === 404)
-    throw new ApiError(
-      "接口或所选 API key 不存在，请检查后端版本或重新选择。",
-      404,
-    );
-  if (!response.ok)
-    throw new ApiError(
-      `服务暂时无法响应（HTTP ${response.status}），请稍后重试。`,
-      response.status,
-    );
-  try {
-    return (await response.json()) as T;
-  } catch (error) {
-    throw readFailure(error, "服务返回了无效数据，请检查地址和后端状态。");
-  }
+  return withRequestDeadline(signal, 20_000, false, async (combined, requestId, responseReceived, readJSON) => {
+    let response: Response;
+    const target = connection.account
+      ? `/analytics/v1/sources/${encodeURIComponent(connection.sourceId || "all")}/proxy${path}`
+      : connection.base + path;
+    try {
+      response = await fetch(target, {
+        headers: {
+          ...(connection.account?{"X-Console-Request-ID": requestId}:{Authorization: `Bearer ${connection.key}`}),
+          Accept: "application/json",
+        },
+        cache: "no-store",
+        credentials: connection.account ? "include" : "omit",
+        redirect: "error",
+        signal: combined,
+      });
+    } catch (error) {
+      if (combined.aborted || isTimeoutError(error)) throw error;
+      throw new Error("无法连接服务，请检查网络、服务地址和跨域配置。", {cause:error});
+    }
+    responseReceived(response);
+    if (response.status === 401 || response.status === 403)
+      throw new ApiError(
+        connection.account ? "登录已过期，请重新登录。" : "密钥没有平台查看权限，请使用配置中的第一个密钥或管理员密钥。",
+        response.status,
+      );
+    if (response.status === 404)
+      throw new ApiError(
+        "接口或所选 API key 不存在，请检查后端版本或重新选择。",
+        404,
+      );
+    if (!response.ok)
+      throw new ApiError(
+        `服务暂时无法响应（HTTP ${response.status}），请稍后重试。`,
+        response.status,
+      );
+    try {
+      return (await readJSON(response)) as T;
+    } catch (error) {
+      if (combined.aborted || isTimeoutError(error)) throw error;
+      throw new Error("服务返回了无效数据，请检查地址和后端状态。", {cause:error});
+    }
+  }, connection.account ? {route: path.startsWith("/v1/model-channels") ? "catalog" : "proxy", retry} : undefined);
 }
 export function channelParams(
   keyId: string,
@@ -153,11 +150,11 @@ export function makeLimiter(limit: number) {
   };
 }
 
-export async function analyticsRequest<T>(connection: Connection,path: string,signal?: AbortSignal, init: RequestInit = {}): Promise<T> {
+export async function analyticsRequest<T>(connection: Connection,path: string,signal?: AbortSignal, init: RequestInit = {}, retry?: number): Promise<T> {
   if (typeof window === "undefined") throw new Error("analytics API requires a browser session");
-  return withRequestDeadline(signal, 20_000, false, async (combined, requestId, responseReceived) => {
+  return withRequestDeadline(signal, 20_000, false, async (combined, requestId, responseReceived, readJSON) => {
   const response=await fetch(window.location.origin+path,{...init,headers:{...(connection.key?{Authorization:`Bearer ${connection.key}`}:{ }),Accept:"application/json",...(init.headers||{}),"X-Console-Request-ID": requestId},cache:"no-store",credentials:"include",redirect:"error",signal:combined});
-  responseReceived();
+  responseReceived(response);
   if(response.status===401||response.status===403) throw new ApiError("分析服务未接受平台密钥，请检查控制台后端配置。",response.status);
   if (!response.ok) {
     if (response.status === 503) {
@@ -166,8 +163,8 @@ export async function analyticsRequest<T>(connection: Connection,path: string,si
     }
     throw new ApiError(`分析服务暂时无法响应（HTTP ${response.status}）。`, response.status);
   }
-  return await response.json() as T;
-  });
+  return await readJSON(response) as T;
+  }, retry == null ? undefined : {route:"analytics", retry});
 }
 
 let controlWriteGeneration = 0;
@@ -263,7 +260,7 @@ export async function controlRequest<T>(path:string,init:RequestInit={}, {
  headers=currentManagement?performance.now():undefined;
  phase="response_status";
  status=response.status;
- responseReceived();
+ responseReceived(response);
  if(validator && status===304 && response.headers.get("ETag")===validator) return previous as T;
  if(!response.ok){
    if(channelWrite && upstreamUnreached(response)) {
