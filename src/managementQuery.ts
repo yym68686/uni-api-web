@@ -377,7 +377,10 @@ export function useManagementPage(
       return page;
     },
     enabled: !!owner,
-    retry: false,
+    // Retry a conflicting first-page read once. Cursors are tied to the old
+    // revision, and submitting an action always needs explicit confirmation.
+    retry: (attempt, error) => !cursor && attempt === 0 && error instanceof ApiError && error.status === 409,
+    retryDelay: 350,
     staleTime: query => query.state.data &&
       managementPageGeneration.get(query.state.data) === currentControlWriteGeneration() ? 60_000 : 0,
     gcTime: 90_000,

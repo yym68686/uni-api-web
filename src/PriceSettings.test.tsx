@@ -539,3 +539,22 @@ it("preserves a draft across searches and renders confirmed prices read-only on 
   expect(within(restored.closest("form")!).getByRole("button", { name: "保存价格" })).toBeDisabled();
 });
 import * as Tooltip from "@radix-ui/react-tooltip";
+
+it("opens a namespaced upstream price without claiming an official rate",async()=>{
+ const save=vi.fn(),user=userEvent.setup();
+ vi.stubGlobal("fetch",vi.fn(async(input:string,init:RequestInit)=>{
+  expect(input).toMatch(/\/analytics\/v1\/prices$/);
+  return Response.json({price:JSON.parse(String(init.body))});
+ }));
+ render(<PriceSettings prices={[]} loading={false} connection={{base:"",key:"",session:"test",account:true}} onSaved={save}/>);
+ await user.click(screen.getByText("筛选",{selector:"summary"}));
+ await user.type(screen.getByLabelText("搜索模型价格"),"vendor/extra");
+ await user.click(screen.getByText("为此 ID 添加价格"));
+ const editor=within(await screen.findByRole("dialog",{name:"vendor/extra"}));
+ const confirm=editor.getByLabelText("vendor/extra 确认价格并用于估算");
+ expect(confirm).not.toBeChecked();
+ await user.type(editor.getByLabelText("vendor/extra 输入价格"),"2");
+ await user.click(confirm);
+ await user.click(editor.getByText("保存价格"));
+ await waitFor(()=>expect(save).toHaveBeenCalledWith(expect.objectContaining({model:"vendor/extra",source:"manual",verified:true,input:2})));
+});

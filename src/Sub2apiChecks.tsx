@@ -66,7 +66,7 @@ import type { CompactionResult } from "./SubCompaction";
 import { ToolUseStatus, toolUseLabels, toolUseDescription } from "./SubToolUse";
 import type { ToolUseResult } from "./SubToolUse";
 import {modelToolUse} from "./toolUse";
-import { SUB_MODELS, initializeSubModels, loadSubModels, saveSubModels, subModelSelectionNeedsReview } from "./sub2apiModels";
+import { SUB_MODELS, initializeSubModels, loadSubModels, saveSubModels, savedSubModels, subModelSelectionNeedsReview } from "./sub2apiModels";
 import { SubModelSettings } from "./SubModelSettings";
 import {
   modelChecks,
@@ -1228,7 +1228,9 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
   const rows=configuredResults.displayRows(displayedPage).map(row=>liveSiteRow(row,displayedPage)), rates=metadata?.rates || [], platforms=metadata?.platforms || [];
   const total=displayedPage?.total || 0, eligibleCount=displayedPage?.eligible_count || 0;
   const effectiveMaxRate=maxRate;
-  const availableModels=metadata?.detectionModels || SUB_MODELS;
+  // The management table's detection_models are scoped to its filters.
+  // Keep the full model index and explicit saved choices independently.
+  const availableModels=[...new Set([...SUB_MODELS,...(usablePage?.models || []),...(usablePage?.detection_models || []),...savedSubModels(user)])];
   const extraModels=availableModels.filter(m=>!SUB_MODELS.includes(m));
   const modelSelectionKey = JSON.stringify(availableModels);
   const detectionModels = useMemo(() => loadSubModels(user, JSON.parse(modelSelectionKey)), [user, modelSelectionKey, modelSelectionRevision]);
@@ -1891,7 +1893,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
             <details className="data-disclosure"><summary>渠道与模型</summary><ul className="dialog-preview-list">
               {batchPreview.items.map(item=><li key={item.id}><strong>{item.label}</strong><small>{item.models.join("、")}</small></li>)}
             </ul></details>
-            {batchPreview.kind === "check" && <p className="dialog-inline-note">{modelCheckScope}</p>}
+            {batchPreview.kind === "check" && <p className="dialog-inline-note">预计 {batchPreview.items.reduce((count,item)=>count+item.models.length,0)} 次基础请求，附加检测可能另计。{modelCheckScope}</p>}
             {batchPreview.scope!==batchScope && <p className="dialog-inline-note" role="alert">筛选或检测数据已变化，请重新预览。</p>}
           </div>
           <div className="compact-dialog-footer">
@@ -2287,7 +2289,11 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
                 {batchBusy ? <Spinner small /> : <ScanLine size={15} />}
                 {model ? "检测所选模型" : allModelsSelected ? "检测全部模型" : "检测已选模型"}
               </button>
-              <SubModelSettings models={detectionModels} extraModels={extraModels} onSave={(models) => {
+              <SubModelSettings key={user} directory={{account:filters.accountId, search:filters.search, unavailable:!usablePage || pageQuery.isError, onQueued:()=>{
+                markProgress([]);
+                void client.invalidateQueries({queryKey:["management-query",user]});
+                void client.invalidateQueries({queryKey:["sub2api"]});
+              }}} models={detectionModels} extraModels={extraModels} onSave={(models) => {
                 saveSubModels(user, models, availableModels);
                 setModelSelectionRevision(v => v + 1);
               }} />

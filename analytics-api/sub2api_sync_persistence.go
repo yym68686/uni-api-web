@@ -136,6 +136,17 @@ func (s *Service) subWriteSyncPlan(ctx context.Context, id, job, groupRows strin
 		return "queue_models", err
 	}
 	if newAPI && len(groups) > 0 {
+		var updates []siteDirectoryUpdate
+		for _, g := range groups {
+			names, ok := catalogNames(models[g.ID])
+			if !ok {
+				names = nil
+			}
+			updates = append(updates, siteDirectoryUpdate{Group: g.ID, Names: names, Source: "newapi", Failed: !ok})
+		}
+		if err = storeDirectory(ctx, tx, id, time.Now(), updates); err != nil {
+			return "queue_models", err
+		}
 		if err = recordNewAPIGroupObservations(ctx, tx, id); err != nil {
 			return "record_observations", err
 		}

@@ -19,6 +19,7 @@ import { WorkbenchDisclosure, WorkbenchNotice } from "./Workbench";
 import { TableColumns, useTableColumns } from "./TableColumns";
 import { serviceTierPrice, tierPriceText } from "./serviceTierPrices";
 import {
+  canonicalPriceModel,
   chargesCacheWrite,
   salePercent,
   displayedModelPrices,
@@ -26,6 +27,7 @@ import {
   promptPriceTier,
   priceForPrompt,
 } from "./modelPrices";
+import { validModelID } from "./siteModelDirectory";
 import "./priceSettings.css";
 
 type PriceEdit = { draft: ModelPrice; baseline: ModelPrice };
@@ -51,11 +53,17 @@ const priceColumns = [
 const priceColumnLabels = new Map(priceColumns.map(({ id, label }) => [id, label]));
 const defaultPriceColumns = ["input", "output", "cache_read", "fast", "ultrafast"] as const;
 const references = new Map(MODEL_PRICE_CATALOG.map(entry => [entry.model, entry] as const));
+function priceReference(model:string) {
+  return references.get(model) ?? {
+    verified:false, source:"", cache_write_kind:"ttl",
+    note:"额外模型没有内置标价。请核对实际使用的上游模型 ID 和各项单价，手动确认后可用于估算。手动价格不作为官方标价。",
+  };
+}
 const MAX_PRICE = 1_000_000_000;
 const MAX_SALE = 1_000_000;
 
 function priceColumnValue(price: ModelPrice, column: (typeof priceColumns)[number]["id"]) {
-  const reference = references.get(price.model)!;
+  const reference = priceReference(price.model);
   if (column === "fast" || column === "ultrafast") {
     const entry = serviceTierPrice(price.model, column);
     return entry ? <a className="price-tier-reference" href={entry.source} target="_blank" rel="noreferrer"
@@ -71,7 +79,7 @@ function priceColumnValue(price: ModelPrice, column: (typeof priceColumns)[numbe
 }
 
 function PriceDetails({ model }: { model: string }) {
-  const reference = references.get(model)!;
+  const reference = priceReference(model);
   return <section className="price-reference-panel" aria-label={`${model} 价格说明`}>
     <p className="price-details-note">{reference.note}</p>
     <p>
@@ -126,7 +134,7 @@ function PriceEditor({
   setDetails: (value: boolean) => void;
   detailsTrigger: React.RefObject<HTMLButtonElement | null>;
 }) {
-  const reference = references.get(price.model)!;
+  const reference = priceReference(price.model);
   const [receipt, setReceipt] = useState<{ value: ModelPrice; against: ModelPrice }>();
   const current = receipt?.against === price ? receipt.value : price;
   const draft = edit?.draft || current;
@@ -177,7 +185,7 @@ function PriceEditor({
         next.cache_write_1h = next.cache_write;
       const result = await analyticsRequest<{ price: ModelPrice }>(
         connection,
-        `/analytics/v1/prices/${encodeURIComponent(price.model)}`,
+        references.has(price.model) ? `/analytics/v1/prices/${encodeURIComponent(price.model)}` : "/analytics/v1/prices",
         undefined,
         {
           method: "PUT",
@@ -419,7 +427,25 @@ export function PriceSettings({
   const [localPending, setLocalPending] = useState(() => new Set<string>());
   const pendingModels = externalPending ?? localPending;
   const setPendingModels = onPendingChange ?? setLocalPending;
-  const all = useMemo(() => displayedModelPrices(prices), [prices]);
+  const [newNames,setNewNames]=useState<string[]>([]);
+  const all = useMemo(() => {
+    const list=displayedModelPrices(prices);
+    const known=new Set(list.map(p=>p.model));
+    for(const price of prices) {
+      if(!known.has(price.model) && canonicalPriceModel(price.model)===price.model &&
+          validModelID(price.model) && ["manual","fact-discovered"].includes(price.source||"")) {
+        list.push(price);
+        known.add(price.model);
+      }
+    }
+    for(const model of new Set([...newNames,...drafts.keys()])) {
+      if(!known.has(model)) list.push({model,input:0,output:0,cache_read:0,cache_write:0,cache_write_1h:0,verified:false,source:"fact-discovered"});
+    }
+    return list;
+  }, [prices,newNames,drafts]);
+  const requested=filter.trim();
+  const priceModel=canonicalPriceModel(requested);
+  const existing=all.some(p=>p.model===priceModel);
   const visible = all.filter((price) =>
     price.model.toLowerCase().includes(filter.trim().toLowerCase()),
   );
@@ -451,6 +477,14 @@ export function PriceSettings({
               onChange={(event) => setFilter(event.target.value)}
             />
           </label>
+          <button type="button" className="button small" disabled={!!error||loading||!validModelID(requested)}
+            title="输入完整的上游模型 ID。版本后缀沿用对应基础模型价格。"
+            onClick={event=>{
+              editorOpener.current=event.currentTarget;
+              setDetails(false);
+              if(!existing)setNewNames(names=>[...names,priceModel]);
+              setEditing(priceModel);
+            }}>{!existing?"为此 ID 添加价格":priceModel===requested?"编辑此模型价格":"编辑基础模型价格"}</button>
           <TableColumns choices={priceColumns} value={visibleColumns} onChange={setCustomColumns}
             onReset={() => setCustomColumns(null)} />
           </WorkbenchDisclosure>

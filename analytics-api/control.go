@@ -452,6 +452,9 @@ func (s *Service) controlHandler() http.Handler {
 	mux.HandleFunc("POST /v1/channel-setting-templates", s.channelSettingsTemplates)
 
 	mux.HandleFunc("GET /v1/sub2api/quality-summary", s.subQualitySummary)
+	mux.HandleFunc("GET /v1/sub2api/model-catalog", s.siteCatalog)
+	mux.HandleFunc("POST /v1/sub2api/accounts/{id}/model-catalog", s.refreshSiteCatalog)
+	mux.HandleFunc("POST /v1/sub2api/model-preferences", s.saveSiteModels)
 	mux.HandleFunc("GET /v1/sub2api/accounts", s.subAccounts)
 	mux.HandleFunc("GET /v1/sub2api/accounts/progress", s.subAccountsProgress)
 	mux.HandleFunc("GET /v1/sub2api/accounts/{id}/credentials", s.subAccountCredentials)

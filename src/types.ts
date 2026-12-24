@@ -99,7 +99,7 @@ export interface Channel {
   billing_quote?: import("./costRates").RateQuote;
   billing_raw?: number | null;
   billing_default_multiplier?: number;
-  billing_status?: "provisional" | "lower_bound" | "checking" | "unavailable";
+  billing_status?: "unpriced" | "provisional" | "lower_bound" | "checking" | "unavailable";
   billing_multiplier?: number | null;
   billing_multiplier_source?: ChannelBillingSource | "default";
   billing_multiplier_observed_at?: number;

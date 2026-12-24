@@ -120,3 +120,72 @@ it("selects and clears built-in and extra models independently", async () => {
  await user.click(dialog.getByRole("button",{name:"保存设置"}));
  expect(save).toHaveBeenCalledExactlyOnceWith(["extra-a","extra-b"]);
 });
+
+const group = { account_id:"site", account:"want2024", group_id:16,name:"国模", can_check:true, models:["vendor/a","example-tts"],added:["vendor/a"],source:"key plaza",refreshed_at:100, failed:false };
+function openDirectory(groupData=[group],fail=false){
+ const writes:{path:string; body:any}[]=[];
+ vi.stubGlobal("fetch",vi.fn(async (url:string,init?:RequestInit)=>{
+  if(init?.method==="POST"){
+   writes.push({path:url,body:JSON.parse(String(init.body))});
+   if(fail)return new Response("目录已变化",{status:409});
+   return Response.json({updated:1,failed:0});
+  }
+  return Response.json({groups:groupData,custom:{}});
+ }));
+ const user=userEvent.setup(),save=vi.fn(),onQueued=vi.fn();
+ render(<SubModelSettings models={[SUB_MODELS[0],"old-selection"]} extraModels={["other-site-id"]} directory={{account:"",search:"want2024",unavailable:true,onQueued}} onSave={save}/>);
+ return {user,writes,save,onQueued};
+}
+it("refreshes group metadata independently and never expands the selection or probes",async()=>{
+ const {user,writes,save}=openDirectory();
+ await user.click(screen.getByLabelText("检测模型设置"));
+ expect(await screen.findByLabelText("vendor/a")).not.toBeChecked();
+ expect(screen.getByLabelText("example-tts")).toBeDisabled();
+ await user.selectOptions(screen.getByLabelText("目录分组"),"16");
+ await user.click(screen.getByText("刷新目录"));
+ expect(await screen.findByText(/更新 1 个分组/)).toBeVisible();
+ expect(writes).toEqual([{path:expect.stringMatching(/accounts\/site\/model-catalog$/),body:{group_id:16}}]);
+ await user.click(screen.getByLabelText("vendor/a"));
+ await user.selectOptions(screen.getByLabelText("模型来源"),"all");
+ await user.type(screen.getByLabelText("搜索模型"),"other-site");
+ expect(screen.getByLabelText("other-site-id")).not.toBeChecked();
+ await user.click(screen.getByText("保存设置"));
+ expect(save).toHaveBeenCalledWith([SUB_MODELS[0],"vendor/a","old-selection"]);
+});
+it("previews exactly the per-group additions, omits stale, disabled and nontext entries and requires confirmation",async()=>{
+ const {user,writes,onQueued}=openDirectory([group,{...group,group_id:17,failed:true},{...group,group_id:18,can_check:false},{...group,group_id:19,models:["b","c"],added:["b","example-tts"]}]);
+ await user.click(screen.getByLabelText("检测模型设置"));
+ await screen.findByLabelText("vendor/a");
+ await user.selectOptions(screen.getByLabelText("分组检测范围"),"added");
+ await user.click(screen.getByText("预览分组检测"));
+ expect(screen.getByText(/2 个分组 · 2 个模型 · 预计 2 次基础请求/)).toBeVisible();
+ expect(writes).toEqual([]);
+ await user.click(screen.getByText("确认提交分组检测"));
+ expect(await screen.findByText(/已提交，请在渠道管理/)).toBeVisible();
+ expect(onQueued).toHaveBeenCalledOnce();
+ expect(writes[0].body).toEqual({directory_mode:"added",targets:[{account_id:"site",group_id:16,models:["vendor/a"]},{account_id:"site",group_id:19,models:["b"]}]});
+});
+it("does not resubmit when a group changed after preview",async()=>{
+ const {user,writes,onQueued}=openDirectory([group],true);
+ await user.click(screen.getByLabelText("检测模型设置"));
+ await screen.findByLabelText("vendor/a");
+ await user.selectOptions(screen.getByLabelText("分组检测范围"),"upstream");
+ await user.click(screen.getByText("预览分组检测"));
+ await user.click(screen.getByText("确认提交分组检测"));
+ expect(await screen.findByRole("alert")).toHaveTextContent("核对任务状态");
+ expect(writes).toHaveLength(1);
+ expect(onQueued).not.toHaveBeenCalled();
+});
+it("saves manual protocol choices only on explicit save and without selecting the model",async()=>{
+ const {user,writes,save}=openDirectory();
+ await user.click(screen.getByLabelText("检测模型设置"));
+ await screen.findByLabelText("vendor/a");
+ await user.type(screen.getByLabelText("手动模型 ID"),"vendor/new");
+ await user.selectOptions(screen.getByLabelText("检测协议"),"chat");
+ await user.click(screen.getByText("添加或更新"));
+ expect(screen.getByLabelText("vendor/new")).not.toBeChecked();
+ expect(writes).toHaveLength(0);
+ await user.click(screen.getByText("保存设置"));
+ expect(writes[0].body).toEqual({models:{"vendor/new":"chat"}});
+ expect(save).toHaveBeenCalledWith([SUB_MODELS[0],"old-selection"]);
+});

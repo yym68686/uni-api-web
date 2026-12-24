@@ -89,6 +89,11 @@ export function loadSubModels(user: string, available: string[] = SUB_MODELS): S
   return available.filter(model => known.has(model) && selected.has(model)) as SubModel[];
 }
 
+export function savedSubModels(user:string) {
+  const saved=storedSelection(user);
+  return saved ? loadSubModels(user, saved.selected) : [];
+}
+
 export function initializeSubModels(user: string, available: string[] = SUB_MODELS) {
   // Freeze the initial default scope so later catalog growth cannot enlarge it.
   loadSubModels(user, available);

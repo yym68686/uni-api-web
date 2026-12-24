@@ -77,6 +77,11 @@ func testSubConcurrentAccounts(t *testing.T, interrupt, observeFingerprint bool)
 			ok([]subRemoteGroup{{ID: 1, Name: "Fixture", Platform: "openai", Rate: 1}})
 		case "/api/v1/groups/rates":
 			ok(map[string]float64{"1": 1})
+		case "/api/v1/model-plaza", "/v1/models":
+			if r.Method != http.MethodGet {
+				t.Error("unexpected model directory mutation")
+			}
+			http.NotFound(w, r)
 		case "/api/v1/channels/available":
 			ok([]any{})
 		case "/api/v1/keys":

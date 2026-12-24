@@ -181,6 +181,8 @@ function managementWriteImpact(path: string, method: string, backgroundChannelAd
      endpoint === "/v1/channel-remarks" ||
      endpoint === "/v1/channel-management/custom/discover" ||
      endpoint === "/v1/sub2api/channel-tier-options" ||
+     endpoint === "/v1/sub2api/model-preferences" ||
+     /^\/v1\/sub2api\/accounts\/[^/]+\/model-catalog$/.test(endpoint) ||
      /^\/v1\/sub2api\/accounts(?:\/[^/]+)?\/(?:sync|sync-selected|sync-only)$/.test(endpoint) ||
      /^\/v1\/(?:sub2api\/check-curl|channel-management\/detection-settings|channel-setting-templates)$/.test(endpoint) ||
      /^\/v1\/automations(?:\/[^/]+)?$/.test(endpoint) ||

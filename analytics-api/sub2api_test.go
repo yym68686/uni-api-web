@@ -224,6 +224,13 @@ func TestSubAccountLifecycleIsolationAndIdempotency(t *testing.T) {
 			success(map[string]any{"access_token": "renewed-secret", "refresh_token": "rotated-secret", "expires_in": 600})
 			return
 		}
+		if r.URL.Path == "/v1/models" || r.URL.Path == "/api/v1/model-plaza" {
+			if r.Method != http.MethodGet {
+				t.Error("unexpected directory mutation")
+			}
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path == "/v1/sub2api/billing" {
 			writeJSON(w, 200, map[string]any{"object": "sub2api.key_billing", "billing_scope": "token", "effective_rate_multiplier": 0.01})
 			return

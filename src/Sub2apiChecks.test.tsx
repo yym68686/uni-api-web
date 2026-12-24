@@ -341,7 +341,7 @@ it("manages initial channels with account/unassigned filters and shows every cal
   expect(managementDrawer.getByText("模型检测结果")).toBeVisible();
   expect(managementDrawer.getAllByText("gpt-6-astra")[0]).toBeVisible();
   await user.click(managementDrawer.getByRole("button", {name:"关闭渠道详情"}));
-  await user.click(screen.getByRole("button",{name:"检测全部模型 · 1 个渠道"}));
+  await user.click(screen.getByRole("button",{name:`检测已选 ${SUB_MODELS.length} 个模型 · 1 个渠道`}));
   await user.click(await screen.findByRole("button", { name: "确认提交检测" }));
   expect(writes[0].targets).toHaveLength(1);
   await user.click(within(boundRow).getByRole("button",{name:"已添加 · 2 个 key"}));
@@ -2792,7 +2792,7 @@ it("detects unassigned configured channels without site keys and isolates busy s
   expect(dialog.getByText("test")).toBeVisible();
 });
 
-it("shows scoped extra models and submits exactly the checked models to native and site channels", async () => {
+it("keeps known models visible across scopes and submits exactly the checked models to native and site channels", async () => {
  const accounts=fixtures().slice(0,1),writes:any[]=[];
  const base={kind:"configured",source_id:"fugue",source_name:"Fugue",api_key_id:"",key_position:0,key_prefix:"",positions:{},revision:"",manageable:false,account_id:"",group_id:0,account_ids:[],engine:"gpt",probe_fingerprint:"same"};
  const channels=[{...base,provider:"native",name:"native",models:["custom-model"]},{...base,source_id:"do",source_name:"DigitalOcean",provider:"native",name:"native",models:["second-model"]}];
@@ -2832,7 +2832,8 @@ it("shows scoped extra models and submits exactly the checked models to native a
  await user.selectOptions(screen.getByLabelText('检测模型筛选'),'');
  await user.selectOptions(screen.getByLabelText('sub2api 账号筛选'),'one');
  await user.click(screen.getByRole('button',{name:'检测模型设置'}));d=within(screen.getByRole('dialog'));
- expect(d.queryByRole('checkbox',{name:'custom-model'})).not.toBeInTheDocument();
+ expect(d.getByRole('checkbox',{name:'custom-model'})).not.toBeChecked();
+ expect(d.getByRole('checkbox',{name:'second-model'})).toBeChecked();
 });
 
 it("shows model-scoped Tool use and leaves failed models unchecked when importing", async () => {

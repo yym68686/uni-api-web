@@ -56,6 +56,10 @@ export function scopedChannelRate(row: Channel, result?: SubChannelSpendResult):
   const official = row.stats?.official_cost_usd;
   const requests = row.stats?.requests ?? 0;
   const usage = row.stats?.usage_samples ?? 0;
+  if (requests > 0 && usage > 0 && row.stats?.priced_samples === 0 && official == null) {
+    return {...row, billing_multiplier:null, billing_multiplier_source:undefined, billing_status:"unpriced",
+      billing_details:"当前用量没有可用标价，无法计算倍率或利润。请在模型价格中核对上游模型 ID 和单价。"};
+  }
   const quote = row.billing_quote;
   const details: string[] = [];
   const validBasis = requests > 0 && usage > 0 && usage <= requests && validRate(official) && official > 0;

@@ -223,7 +223,7 @@ func probeConfiguredSystemOne(ctx context.Context, client *http.Client, src cont
 func probeConfiguredChat(ctx context.Context, client *http.Client, src controlSource, model string) (out subProbe) {
 	start := time.Now()
 	id := "subcheck-" + randomID()
-	out = subProbe{ID: id, StartedAt: start.Unix(), Protocol: "chat", RequestedModel: model, Status: "error", Message: "Chat Completions 未返回完整的文本回复"}
+	out = subProbe{ID: id, RequestIDs: []string{id, "local:" + id}, StartedAt: start.Unix(), Protocol: "chat", RequestedModel: model, Status: "error", Message: "Chat Completions 未返回完整的文本回复"}
 	defer func() { out.Duration = time.Since(start).Milliseconds() }()
 	req, err := newProbeRequest(ctx, src.Base, src.Key, model, "chat", "Reply with test.", id)
 	if err != nil {
@@ -232,9 +232,20 @@ func probeConfiguredChat(ctx context.Context, client *http.Client, src controlSo
 	out.CurlToken = captureProbeCurl(ctx, client, req)
 	resp, err := client.Do(req)
 	if err != nil {
+		applySiteProbeRejection(&out, err)
 		return out
 	}
 	defer resp.Body.Close()
+	if ids := resp.Header.Values("X-Oneapi-Request-Id"); len(ids) == 1 {
+		if rid := subSafeRequestID(ids[0], src.Key); rid != "" {
+			out.addRequestIDs("newapi:" + rid)
+		}
+	}
+	for _, header := range []string{"X-Client-Request-ID", "X-Request-ID", "Request-ID"} {
+		if rid := subSafeRequestID(resp.Header.Get(header), src.Key); rid != "" {
+			out.addRequestIDs(rid, "client:"+rid, "local:"+rid)
+		}
+	}
 	out.HTTPStatus = resp.StatusCode
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 		return out
@@ -242,6 +253,7 @@ func probeConfiguredChat(ctx context.Context, client *http.Client, src controlSo
 	scanner := bufio.NewScanner(io.LimitReader(resp.Body, 1<<20))
 	var text strings.Builder
 	var stopped bool
+	out.ModelMatch = "unavailable"
 	for scanner.Scan() {
 		data, ok := strings.CutPrefix(scanner.Text(), "data:")
 		if !ok {
@@ -256,6 +268,7 @@ func probeConfiguredChat(ctx context.Context, client *http.Client, src controlSo
 			return out
 		}
 		var chunk struct {
+			Model   string          `json:"model"`
 			Error   json.RawMessage `json:"error"`
 			Choices []struct {
 				Index  int    `json:"index"`
@@ -267,6 +280,9 @@ func probeConfiguredChat(ctx context.Context, client *http.Client, src controlSo
 		}
 		if json.Unmarshal([]byte(data), &chunk) != nil || (len(chunk.Error) != 0 && string(chunk.Error) != "null") {
 			return out
+		}
+		if chunk.Model != "" {
+			out.ResponseModel, out.ModelMatch = subCompareModel(model, json.RawMessage(mustJSON(strings.ReplaceAll(chunk.Model, src.Key, "[redacted]"))))
 		}
 		for _, choice := range chunk.Choices {
 			if choice.Index == 0 {

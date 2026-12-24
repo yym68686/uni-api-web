@@ -126,6 +126,8 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/request-logs", s.requestLogs)
 	mux.HandleFunc("GET /v1/prices", s.prices)
 	mux.HandleFunc("PUT /v1/prices/{model}", s.savePrice)
+	// Namespaced IDs may contain slashes decoded by a reverse proxy.
+	mux.HandleFunc("PUT /v1/prices", s.savePrice)
 	mux.HandleFunc("GET /v1/status", s.status)
 	return observeConsoleRequests(s.authenticate(mux))
 }
@@ -249,7 +251,12 @@ func (s *Service) savePrice(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid price", 400)
 		return
 	}
-	p.Model = r.PathValue("model")
+	if name := r.PathValue("model"); name != "" {
+		p.Model = name
+	} else if r.URL.Path != "/v1/prices" || !catalogModelValid(p.Model) {
+		http.Error(w, "invalid price model", 400)
+		return
+	}
 	// Tier metadata is authoritative catalog policy, never a client override.
 	p.PromptPriceTier = catalogPromptPriceTier(p.Model)
 	if err := validatePrice(p); err != nil {

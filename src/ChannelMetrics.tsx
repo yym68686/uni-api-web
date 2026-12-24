@@ -296,9 +296,9 @@ export function ChannelMetricCells({
         const hasRate = validRate(rate);
         const value = hasRate ? rate : channelDefaultRate(row);
         const source = hasRate ? row.billing_multiplier_source : "default";
-        const hint = hasRate ? channelBillingHint(row) : channelDefaultRateHint(row);
+        const hint = hasRate || row.billing_details ? channelBillingHint(row) : channelDefaultRateHint(row);
         const marker = hasRate && row.billing_status === "provisional" ? "暂" : source && channelBillingMarker[source];
-        const placeholder = row.billing_status === "checking" ? "核对中" : row.billing_status === "unavailable" ? "未取得" : null;
+        const placeholder = row.billing_status === "unpriced" ? "未定价" : row.billing_status === "checking" ? "核对中" : row.billing_status === "unavailable" ? "未取得" : null;
         const prefix = hasRate && row.billing_status === "lower_bound" ? "≥" : "";
         const content =
           <span className="observation-rate-value" title={row.billing_details ? undefined : hint}>

@@ -30,6 +30,7 @@ func TestSubAddressChangeVerifiesThenInvalidatesCurrentEvidence(t *testing.T) {
 		`UPDATE console_sub_accounts SET synced_at=123,balance='{"status":"ok"}',encrypted_login_password='old-cipher',job_id='old-job' WHERE id=$1`,
 		`INSERT INTO console_sub_targets(account_id,group_id,name,platform,remote_key_id,encrypted_key,encrypted_routing_key,routing_key_id,state,result,billing,compaction,tool_use)
 SELECT $1,g,'old group','openai',42,'old-key','route-key',43,'done','{}','{}','{}','{}' FROM generate_series(1,32) g`,
+		`INSERT INTO console_site_model_catalogs(account_id,group_id,models,attempted_at,failed) VALUES($1,1,'{old-model}',now(),false)`,
 		// Match the size of the account that timed out. Both the summary and
 		// signal projections must be removed, not regenerated for old models.
 		`INSERT INTO console_sub_models(account_id,group_id,model,state,result)
@@ -92,6 +93,7 @@ FROM generate_series(1,6475) i`,
 		t.Fatal("stale fingerprint evidence retained", err)
 	}
 	if err = s.control.db.QueryRow(`SELECT NOT EXISTS(SELECT 1 FROM console_sub_models WHERE account_id=$1)
+AND NOT EXISTS(SELECT 1 FROM console_site_model_catalogs WHERE account_id=$1)
 AND NOT EXISTS(SELECT 1 FROM console_sub_model_summaries WHERE account_id=$1)
 AND NOT EXISTS(SELECT 1 FROM console_management_model_signal WHERE account_id=$1)`, account).Scan(&valid); err != nil || !valid {
 		t.Fatal("stale model result retained", err)

@@ -145,3 +145,10 @@ it("uses the unadjusted group rate even with traffic and an older raw rate", () 
   expect(sortChannels([fallback, verified], [{ field: "multiplier", direction: "asc" }], { checks: new Map() }))
     .toEqual([verified, fallback]);
 });
+
+it("keeps unpriced traffic out of multiplier rankings even when the group has a default",()=>{
+ const result=scopedChannelRate({...row,billing_default_multiplier:0.2,stats:{...emptyStats(),requests:1,usage_samples:1,priced_samples:0,official_cost_usd:null}});
+ expect(result.billing_multiplier).toBeNull();
+ expect(result.billing_status).toBe("unpriced");
+ expect(channelBillingHint(result)).toContain("无法计算倍率");
+});

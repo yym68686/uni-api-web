@@ -217,3 +217,33 @@
   .channel-import-workspace .route-mode-tabs { padding-inline: 13px; }
   .import-footer > .batch-apply-trigger { flex: 1 0 100%; }
 }
+
+.compact-dialog.sub-model-settings {
+  --dialog-width: 45rem;
+  height: min(50rem, calc(100dvh - 24px));
+}
+.sub-model-settings .compact-dialog-scroll { flex: 1; scrollbar-gutter: stable; }
+.catalog-controls { min-width: 0; margin: 0; border: 0; padding: 0; }
+.catalog-line { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.catalog-line :is(select, input) {
+  flex: 1; width: 0; min-width: 0; height: 34px; padding: 0 8px;
+  font: inherit; font-size: 12px; color: var(--ink); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 7px; text-overflow: ellipsis;
+}
+.catalog-line button { flex: none; min-height: 34px; }
+.catalog-message, .catalog-info, .catalog-review {
+  color: var(--muted); font-size: 12px; line-height: 18px; overflow-wrap: anywhere;
+}
+.catalog-message { margin: 0 24px 6px; height: 36px; flex: none; overflow: auto; }
+.catalog-message[role="alert"] { color: var(--danger, #c85353); }
+.catalog-info { height: 36px; overflow: auto; }
+.catalog-review summary { color: var(--ink); padding: 8px 0; cursor: pointer; }
+.catalog-block + .catalog-block, .catalog-block > button { margin-top: 12px; }
+.catalog-block .sub-model-settings-options label { padding: 7px 9px; }
+.sub-model-settings .dialog-footer-note { min-width: 0; flex: 1 1 3rem; overflow-wrap: anywhere; }
+@media (max-width: 540px) {
+  .catalog-line { flex-wrap: wrap; gap: 5px; }
+  .catalog-line :first-child:nth-last-child(3) { flex-basis: 100%; }
+  .catalog-message { margin-inline: 16px; }
+  .sub-model-settings .compact-dialog-footer { padding-inline: 12px; }
+}

@@ -485,8 +485,8 @@ func validatedSubSyncModels(w http.ResponseWriter, input []string, allowEmpty bo
 	models := []string{}
 	seen := map[string]bool{}
 	for _, model := range input {
-		if !validProbeModel(model) {
-			http.Error(w, "无效的检测模型", 400)
+		if !validProbeModel(model) || nonTextModel.MatchString(model) {
+			http.Error(w, "无效的文本检测模型", 400)
 			return nil, false
 		}
 		if !seen[model] {
@@ -610,8 +610,9 @@ func (s *Service) subQueueChecks(w http.ResponseWriter, r *http.Request, quality
 func (s *Service) subQueueChecksKind(w http.ResponseWriter, r *http.Request, kind string) {
 	owner, _ := s.controlUser(r)
 	var in struct {
-		Targets []subSelection `json:"targets"`
-		Manual  bool           `json:"manual"`
+		Targets       []subSelection `json:"targets"`
+		DirectoryMode string         `json:"directory_mode"`
+		Manual        bool           `json:"manual"`
 	}
 	if !decodeConfiguration(w, r, &in) {
 		return
@@ -638,7 +639,15 @@ func (s *Service) subQueueChecksKind(w http.ResponseWriter, r *http.Request, kin
 	busy := map[string]bool{}
 	seen := map[string]bool{}
 	for _, target := range in.Targets {
+		if in.DirectoryMode != "" && (in.Manual || kind != "check" || target.AccountID != in.Targets[0].AccountID) {
+			http.Error(w, "检测范围无效", 400)
+			return
+		}
 		if !in.Manual && disabled[(detectionTarget{Account: target.AccountID, Group: target.GroupID}).scope()] {
+			if in.DirectoryMode != "" {
+				http.Error(w, "检测开关已变化，请重新预览", 409)
+				return
+			}
 			continue
 		}
 		if _, ok := busy[target.AccountID]; !ok {
@@ -650,8 +659,16 @@ func (s *Service) subQueueChecksKind(w http.ResponseWriter, r *http.Request, kin
 			}
 			busy[target.AccountID] = state == "queued" || state == "running"
 		}
+		if in.DirectoryMode != "" && (busy[target.AccountID] || !validateDirectoryTarget(r.Context(), tx, in.DirectoryMode, target)) {
+			http.Error(w, "账号忙或分组目录已变更，请重新打开并预览", 409)
+			return
+		}
 		models := subSelectionModels(target, kind)
 		for _, model := range models {
+			if kind == "check" && nonTextModel.MatchString(model) {
+				http.Error(w, "非文本模型不能使用文本检测", 400)
+				return
+			}
 			if model != "" && !validProbeModel(model) {
 				http.Error(w, "不支持的检测模型", 400)
 				return
@@ -1274,15 +1291,11 @@ func (s *Service) subDiscoverSync(ctx context.Context, id, base, job string, gro
 		}
 	}
 	// Optional enrichment: many sites intentionally turn this endpoint off.
-	var channels []struct {
-		Name      string `json:"name"`
-		Platforms []struct {
-			Groups []struct {
-				ID int64 `json:"id"`
-			} `json:"groups"`
-		} `json:"platforms"`
-	}
+	var channels []siteChannel
 	_ = call("GET", "/api/v1/channels/available", nil, &channels, "")
+	if p := subPlan(ctx); p != nil && !newAPI {
+		p.channels = channelDeclarations(channels)
+	}
 	labels := map[int64]string{}
 	for _, c := range channels {
 		for _, p := range c.Platforms {
@@ -1324,20 +1337,23 @@ func (s *Service) subTestTargets(ctx context.Context, id, base, job string, qual
 	if p := subPlan(ctx); p != nil {
 		run = p.run
 	}
-	rows, err := s.control.db.QueryContext(ctx, `SELECT m.group_id,m.model,t.encrypted_key,t.remote_key_id FROM console_sub_models m JOIN console_sub_targets t USING(account_id,group_id) WHERE m.account_id=$1 AND t.active AND t.state<>'error' AND m.state='queued' AND t.encrypted_key<>'' AND (NOT $2 OR m.model=$3)
+	rows, err := s.control.db.QueryContext(ctx, `SELECT m.group_id,m.model,t.encrypted_key,t.remote_key_id,coalesce(pref.protocol,'auto')
+ FROM console_sub_models m JOIN console_sub_targets t USING(account_id,group_id)
+ JOIN console_sub_accounts account ON account.id=m.account_id
+ LEFT JOIN console_site_model_preferences pref ON pref.owner=account.owner AND pref.model=m.model WHERE m.account_id=$1 AND t.active AND t.state<>'error' AND m.state='queued' AND t.encrypted_key<>'' AND (NOT $2 OR m.model=$3)
  AND ($4='' OR (m.sync_run_id=$4 AND t.sync_run_id=$4 AND t.sync_key_state='ready'))
  ORDER BY row_number() OVER (PARTITION BY m.group_id ORDER BY m.model),m.group_id`, id, qualityOnly, checkModel, run)
 	if err != nil {
 		return errors.New("测试 key 读取失败")
 	}
 	type target struct {
-		id, keyID  int64
-		model, key string
+		id, keyID            int64
+		model, key, protocol string
 	}
 	targets := []target{}
 	for rows.Next() {
 		var t target
-		if err = rows.Scan(&t.id, &t.model, &t.key, &t.keyID); err != nil {
+		if err = rows.Scan(&t.id, &t.model, &t.key, &t.keyID, &t.protocol); err != nil {
 			break
 		}
 		if subSyncIncludesModel(ctx, t.model) {
@@ -1424,7 +1440,7 @@ func (s *Service) subTestTargets(ctx context.Context, id, base, job string, qual
 		if qualityOnly {
 			result = subRunQualityProbe(probeCtx, clients[t.id], base, key)
 		} else {
-			result = subRunProbes(probeCtx, clients[t.id], base, key, t.model)
+			result = runSiteModelProbe(probeCtx, clients[t.id], base, key, t.model, t.protocol)
 		}
 		cancel()
 		if ctx.Err() == nil && !qualityOnly {

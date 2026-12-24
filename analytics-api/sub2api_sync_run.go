@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 type subSyncPlanKey struct{}
 
 type subSyncPlan struct {
+	channels      map[int64][]string
 	run           string
 	initialized   bool
 	wake          chan struct{}
@@ -165,6 +167,13 @@ func (s *Service) subRunSync(ctx context.Context, id, base, job, run, encrypted 
 	// checkpoint them together without charging either branch for the other.
 	if keyPause != nil || modelPause != nil {
 		return &subSyncSuspension{key: keyPause, model: modelPause, keyAdvanced: plan.keyAdvanced, modelAdvanced: plan.modelAdvanced.Load()}
+	}
+	// Directory reads never enlarge a submitted probe plan or replay a probe.
+	if !s.isNewAPI(ctx, id) && ctx.Err() == nil {
+		discovery, stop := context.WithTimeout(ctx, 45*time.Second)
+		n, f, e := s.discoverDirectory(discovery, "", id, job, 0, plan.channels)
+		stop()
+		log.Printf("event=site_catalog_sync updated=%d failed=%d class=%s", n, f, databaseErrorClass(e))
 	}
 	return nil
 }
