@@ -56,6 +56,11 @@ export const optimizationEvents = [
 export type RequestCapability = "tool" | "compaction" | "persistent";
 export const capabilityLabels: Record<RequestCapability, string> = { tool: "Tool use", compaction: "远程压缩", persistent: "持续模式" };
 export type OptimizationEvent = (typeof optimizationEvents)[number]["id"];
+// First imports append new routes. They never need model or protocol edits on
+// existing bindings, but do need the full fingerprint checks for new groups.
+export function preservesExistingRoutes(event: OptimizationEvent) {
+  return ["first-import", "tool", "persistent", "compaction", "fast-remove", "ultrafast-remove"].includes(event);
+}
 export type OptimizationScopeRow = Pick<ManagementRow, "id" | "configured" | "custom_channel"> & {
   account: Pick<SubAccount, "id">;
   target: Pick<SubTarget, "group_id">;
@@ -639,8 +644,9 @@ export function buildOptimizationPlan(
     changes: OptimizationChange[] = [];
   const capabilityChanges = new Map<string, OptimizationChange>();
   const firstImportNotes = new Set<string>();
-  const rulesOnly = events.every(event => ["tool", "persistent", "compaction", "fast-remove", "ultrafast-remove"].includes(event));
-  const fingerprints = rulesOnly && !snapshot.filters.minFingerprint
+  const preserveRoutes = events.every(preservesExistingRoutes);
+  const importTarget = events.includes("first-import") ? destination : undefined;
+  const fingerprints = preserveRoutes && !importTarget && !snapshot.filters.minFingerprint
     ? new Map<string, FingerprintRecord>() : sharedFingerprintIndex(
     (snapshot.fingerprints || []).map((record) =>
       snapshot.fingerprintReference &&
@@ -810,7 +816,7 @@ export function buildOptimizationPlan(
     }
     for (const binding of validBindings.values()) {
       const enabledRules = routes.request_capabilities?.[binding.provider];
-      if (rulesOnly && !enabledRules?.tool && !enabledRules?.compaction && !enabledRules?.persistent) continue;
+      if (preserveRoutes && !enabledRules?.tool && !enabledRules?.compaction && !enabledRules?.persistent) continue;
       const groups = boundGroups(binding.installed || binding.native);
       const migrate = binding.legacyEngineEligible && events.includes("legacy");
       if (migrate)
@@ -826,7 +832,7 @@ export function buildOptimizationPlan(
           ],
         });
       const names = new Set(Object.values(binding.current));
-      if (!rulesOnly) for (const g of groups)
+      if (!preserveRoutes) for (const g of groups)
         for (const c of modelChecks(
           snapshot.accounts
             .find((a) => a.id === g.account_id)
@@ -834,7 +840,7 @@ export function buildOptimizationPlan(
             ({ models: [], result: null } as unknown as SubTarget),
         ))
           names.add(c.model);
-      if (!rulesOnly && binding.native)
+      if (!preserveRoutes && binding.native)
         for (const c of snapshot.checks)
           if (
             c.source_id === source &&
@@ -919,7 +925,7 @@ export function buildOptimizationPlan(
             }
           }
         }
-        if (rulesOnly) continue;
+        if (preserveRoutes) continue;
         const canConnect =
           !problems.length &&
           evidence.every(
@@ -1126,8 +1132,8 @@ export function buildOptimizationPlan(
       ...capabilityChanges.values(),
       ...directRuleChanges(snapshot,events),
       ...optimizationTierChanges(snapshot, events),
-      ...(destination && events.includes("first-import")
-        ? firstImportChanges(snapshot, destination, fingerprints, firstImportNotes)
+      ...(importTarget
+        ? firstImportChanges(snapshot, importTarget, fingerprints, firstImportNotes)
         : []),
     ],
     notes: [...notes],

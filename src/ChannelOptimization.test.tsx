@@ -36,6 +36,31 @@ it("explains an existing route with a different upstream without offering change
   expect(dialog.getByRole("button", { name: "一键应用优化" })).toBeDisabled();
 });
 
+it("cancels a pending first-import preview and ignores its response after reopening", async () => {
+  let finish!: (value: ReturnType<typeof firstImportFixture>) => void;
+  const pending = new Promise<ReturnType<typeof firstImportFixture>>(resolve => { finish = resolve; });
+  const cancelRead = vi.fn();
+  const user = userEvent.setup();
+  mockOptimizationWrites(vi.fn());
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelOptimization preserveRoutes cancelRead={cancelRead}
+        snapshot={(include) => include ? pending : optimizationFixture()} />
+    </QueryClientProvider>,
+  );
+  const open = () => user.click(screen.getByRole("button", { name: "优化渠道模型" }));
+  await open();
+  await user.click(screen.getByRole("checkbox", { name: "首次接入新渠道" }));
+  expect(screen.getByText(/正在读取首次接入候选/)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "取消" }));
+  expect(cancelRead).toHaveBeenCalledOnce();
+  await open();
+  await act(async () => finish(firstImportFixture()));
+  expect(screen.getByRole("checkbox", { name: "首次接入新渠道" })).not.toBeChecked();
+  expect(screen.getByText(/分析当前筛选的全部 1 个渠道/)).toBeVisible();
+  expect(screen.queryByRole("combobox")).toBeNull();
+});
+
 it.each(["success", "failure", "rejected", "incomplete", "rate-limited"])(
   "applies first imports to the reviewed Key and handles a %s receipt",
   async (outcome) => {

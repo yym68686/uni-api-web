@@ -10,6 +10,7 @@ import {
   capabilityLabels,
   optimizationEvents,
   optimizationTarget,
+  preservesExistingRoutes,
 } from "./channelOptimizationPlan";
 import type {
   OptimizationChange,
@@ -26,10 +27,10 @@ export function ChannelOptimization({
   snapshot,
   cancelRead,
   disabled,
-  rulesOnly=false,
+  preserveRoutes = false,
 }: {
   cancelRead?: () => void;
-  rulesOnly?:boolean;
+  preserveRoutes?: boolean;
   snapshot: (
     includeFirstImports?: boolean,
   ) => OptimizationSnapshot | Promise<OptimizationSnapshot>;
@@ -37,7 +38,9 @@ export function ChannelOptimization({
 }) {
   const client = useQueryClient();
   const [input, setInput] = useState<OptimizationSnapshot | null>(null);
-  const choices=rulesOnly?optimizationEvents.filter(e=>["tool","compaction","persistent","fast-remove","ultrafast-remove"].includes(e.id)):optimizationEvents;
+  const choices = preserveRoutes
+    ? optimizationEvents.filter((event) => preservesExistingRoutes(event.id))
+    : optimizationEvents;
   const [events, setEvents] = useState<OptimizationEvent[]>(
     choices.filter((e) => e.id !== "first-import").map((e) => e.id),
   );
@@ -194,21 +197,28 @@ export function ChannelOptimization({
   async function readFirstImports() {
     if (readingRef.current) return;
     readingRef.current = true;
+    const sequence = ++readSequence.current;
     setImportReading(true);
     setImportError("");
     try {
       const next = await snapshotReader.current(true);
+      if (readSequence.current !== sequence) return;
       if (!Array.isArray(next.importDestinations))
         throw Error("首次接入服务待更新，请稍后重试。");
+      // Retrying also replaces the evidence for existing rule suggestions.
+      setSelected(new Set());
       setInput({ ...next, filters: { ...next.filters } });
       setImportsLoaded(true);
     } catch (error) {
+      if (readSequence.current !== sequence) return;
       setImportError(
         error instanceof Error ? error.message : "首次接入候选读取失败",
       );
     } finally {
-      readingRef.current = false;
-      setImportReading(false);
+      if (readSequence.current === sequence) {
+        readingRef.current = false;
+        setImportReading(false);
+      }
     }
   }
   async function apply() {
@@ -261,7 +271,7 @@ export function ChannelOptimization({
     <Dialog.Root
       open={reading || !!input || !!readError}
       onOpenChange={(next) => {
-        if (busy || importReading) return;
+        if (busy) return;
         if (next) open();
         else {
           if (readingRef.current) {
@@ -269,6 +279,7 @@ export function ChannelOptimization({
             readingRef.current = false;
             cancel.current?.();
             setReading(false);
+            setImportReading(false);
           }
           setInput(null);
           setReadError("");
@@ -342,18 +353,18 @@ export function ChannelOptimization({
             className="guide-dialog channel-optimization-dialog"
             onPointerDownOutside={(e) => e.preventDefault()}
             onEscapeKeyDown={(e) => {
-              if (busy || importReading) e.preventDefault();
+              if (busy) e.preventDefault();
             }}
           >
             <header>
-              <Dialog.Title>{rulesOnly?"优化请求规则":"优化渠道模型"}</Dialog.Title>
+              <Dialog.Title>{preserveRoutes ? "优化请求规则" : "优化渠道模型"}</Dialog.Title>
               <Dialog.Description>
-                {rulesOnly && "仅关闭选中的请求能力，保留现有模型和路由。"}分析当前筛选的全部 {input.rows.length} 个渠道
+                {preserveRoutes && "可关闭选中的请求能力或首次接入新渠道，保留现有模型和路由顺序。"}分析当前筛选的全部 {input.rows.length} 个渠道
                 {input.filters.model && ` · ${input.filters.model}`}
               </Dialog.Description>
               <Dialog.Close
                 className="icon-button detail-close"
-                disabled={busy || importReading}
+                disabled={busy}
                 aria-label="关闭优化预览"
               >
                 <X size={18} />
@@ -377,12 +388,10 @@ export function ChannelOptimization({
                             : old.filter((id) => id !== event.id),
                         );
                         setSelected(new Set());
-                        if (
-                          event.id === "first-import" &&
-                          e.target.checked &&
-                          !importsLoaded
-                        )
-                          void readFirstImports();
+                        if (event.id === "first-import") {
+                          setDestination(undefined);
+                          if (e.target.checked && !importsLoaded) void readFirstImports();
+                        }
                       }}
                     />
                     {event.label}
@@ -471,17 +480,20 @@ export function ChannelOptimization({
                     {importsLoaded && !input.importDestinations?.length && (
                       <span>没有支持批量首次接入的来源和 Key。</span>
                     )}
-                    {importsLoaded &&
-                      !!input.importDestinations?.length &&
-                      !input.rows.some((row) => row.first_import) && (
-                        <span>当前筛选范围没有尚未接入的站点渠道。</span>
-                      )}
+                    {importsLoaded && !!input.importDestinations?.length && (
+                      !input.rows.some((row) => row.first_import)
+                        ? <span>当前筛选范围没有尚未接入的站点渠道。</span>
+                        : !destination && <span>请选择来源和 Key，查看可首次接入的渠道和模型。</span>
+                    )}
                   </div>
                 </fieldset>
               )}
               <details className="optimization-help">
                 <summary>优化规则</summary>
-                {rulesOnly ? <p>预览使用点击时读取的最新检测结果。关闭某项能力后，该类请求会跳过此渠道。普通请求、模型别名和路由顺序保持不变。渠道资料的规则仅用于后续接入，现有接入按来源单独优化。</p> : <>
+                {preserveRoutes ? <>
+                  <p>预览使用点击时读取的最新检测结果。关闭某项能力后，该类请求会跳过此渠道。普通请求、模型别名和路由顺序保持不变。渠道资料的规则仅用于后续接入，现有接入按来源单独优化。</p>
+                  <p>勾选「首次接入新渠道」并选择来源和 Key 后，可从尚未接入的站点分组中选择检测通过的模型。新渠道排在对应模型的路由末尾。</p>
+                </> : <>
                 <p>
                   新增模型使用已验证可用的检测结果。确认不支持 Tool use、远程压缩或持续模式时，可以关闭整个渠道对应的请求规则。模型和别名保留在原有路由中。
                 </p>
@@ -526,8 +538,8 @@ export function ChannelOptimization({
                   全选可应用项
                 </label>
                 <span>
-                  {groups.length} 个{rulesOnly?"渠道":"接入"} ·{" "}
-                  {!rulesOnly && <>{eligible.filter((c) => c.action === "add").length} 项新增 ·{" "}</>}
+                  {groups.length} 个{preserveRoutes ? "渠道" : "接入"} ·{" "}
+                  {!preserveRoutes && <>{eligible.filter((c) => c.action === "add").length} 项新增 ·{" "}</>}
                   {eligible.filter((c) => c.capability).length} 项关闭请求规则
                   {!!eligible.some((c) => c.action === "first-import") &&
                     ` · ${new Set(eligible.filter((c) => c.action === "first-import").map((c) => c.binding.id)).size} 个首次接入`}
@@ -551,11 +563,11 @@ export function ChannelOptimization({
                   </ul>
                 </details>
               )}
-              {!plan.changes.length && (
+              {!plan.changes.length && (!firstImport || destination) && (
                 <p className="optimization-empty">
-                  {rulesOnly ? "当前没有需要关闭的请求规则。" : firstImport
+                  {firstImport
                     ? "当前没有符合条件的优化或首次接入建议。"
-                    : "没有可优化的已接入模型。"}
+                    : preserveRoutes ? "当前没有需要关闭的请求规则。" : "没有可优化的已接入模型。"}
                 </p>
               )}
               {groups.map((changes) => {
@@ -706,7 +718,7 @@ export function ChannelOptimization({
                         </span>
                       </label>
                     ))}
-                    {!b.firstImport && !keptCount && (
+                    {!b.firstImport && !b.customId && !keptCount && (
                       <p className="coverage-note">
                         所选变更后原接入不再有模型，将从此 API key 移除。
                       </p>
@@ -722,7 +734,7 @@ export function ChannelOptimization({
             <footer>
               <span>已选 {selected.size} 项变更</span>
               <Dialog.Close asChild>
-                <button className="button" disabled={busy || importReading}>
+                <button className="button" disabled={busy}>
                   {finished ? "完成" : "取消"}
                 </button>
               </Dialog.Close>

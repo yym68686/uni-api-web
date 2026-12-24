@@ -208,7 +208,8 @@ it("filters joined routes independently of the selected model and opens optimiza
   await waitFor(()=>expect(screen.getAllByText("same-group",{selector:"strong"})).toHaveLength(1));
   await user.click(screen.getByRole("button",{name:"优化渠道模型"}));
   expect(await screen.findByRole("checkbox",{name:"关闭不支持的 Tool use 请求"})).toBeVisible();
-  expect(screen.queryByRole("checkbox",{name:/新增|首次接入|切换已接入模型/})).toBeNull();
+  expect(screen.getByRole("checkbox",{name:"首次接入新渠道"})).not.toBeChecked();
+  expect(screen.queryByRole("checkbox",{name:/新增|切换已接入模型|按检测协议|升级旧版/})).toBeNull();
   expect(calls.every(method=>method==="GET")).toBe(true);
   await user.click(screen.getByRole("button",{name:"取消"}));
   await user.selectOptions(screen.getByLabelText("是否已加入渠道筛选"),"unjoined");

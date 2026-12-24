@@ -13,12 +13,24 @@ import type { ManagedChannel } from "./channelManagement";
 import {
   existingProtocolFixture,
   fingerprintOptimizationFixture,
+  firstImportFixture,
   optimizationFixture,
   modelCheck,
   protocolSwitchFixture,
 } from "./channelOptimization.test-data";
 
 const events = optimizationEvents.map((e) => e.id);
+
+it("checks fingerprints for new channels without adding models to existing routes", () => {
+  const snapshot = firstImportFixture();
+  const mismatch = fingerprintOptimizationFixture().fingerprints![0];
+  snapshot.fingerprints = [{ ...mismatch, group_id: 2, model: "gemini-4-hydrogen" }];
+  const plan = buildOptimizationPlan(snapshot, ["tool", "first-import"], snapshot.importDestinations![0]);
+  expect(plan.changes.map(c => [c.action, c.binding.firstImport?.group, c.model])).toEqual([
+    ["first-import", 3, "gemini-4-hydrogen"],
+  ]);
+  expect(plan.firstImportNotes.join(" ")).toContain("模型指纹不匹配");
+});
 
 it.each(["existing", "new", "already-serving"] as const)(
   "switches an existing model with a %s destination, preserving aliases and peer priority",

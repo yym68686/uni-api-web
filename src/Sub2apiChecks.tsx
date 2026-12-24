@@ -2271,7 +2271,7 @@ export function Sub2apiChecks({ user = "account", initialPosition, onPositionCha
             >
               <RefreshCw size={15} className={query.isFetching || pageQuery.updating ? "spin" : ""} />
             </button>
-            <ChannelOptimization rulesOnly
+            <ChannelOptimization preserveRoutes
               cancelRead={() => selectionRequest.current?.abort()}
               disabled={!usablePage || !total || readingSelection}
               snapshot={async(includeFirstImports)=>managementOptimizationSnapshot(await withSelectionRequest(signal=>readManagementOptimizationPreview(user,filters,signal,includeFirstImports,true)),filters)}

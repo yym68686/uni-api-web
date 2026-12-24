@@ -14,7 +14,7 @@ import { useState } from "react";
 import type { ManagementPagePosition } from "./managementQuery";
 import { useConfiguredCheckResultRefresh } from "./configuredCheckProgress";
 import { managementColumnsStorageKey } from "./managementOverview";
-import { optimizationFixture } from "./channelOptimization.test-data";
+import { firstImportFixture, optimizationFixture } from "./channelOptimization.test-data";
 
 afterEach(() => vi.unstubAllGlobals());
 const target = (n: number): SubTarget => ({
@@ -788,6 +788,72 @@ it("counts existing protocol routes on the same caller key once, including a dif
   const second = screen.getByRole("row", { name: "查看 Owned site Channel 2 渠道详情" });
   expect(within(first).getByRole("button", { name: "已添加 · 1 个 key" })).toBeVisible();
   expect(within(second).getByRole("button", { name: "添加到渠道" })).toBeVisible();
+});
+
+it("loads first imports on demand from channel management and submits only the reviewed group and Key", async () => {
+  const owner = "first-import-from-management";
+  const model = "gemini-4-hydrogen";
+  saveSubFilters(owner, { ...subFilterDefaults, availability: "success", model });
+  const previews: { rules: string | null; imports: string | null; model: string; availability: string }[] = [];
+  const writes: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (init?.method === "POST") {
+      writes.push({ path: url.pathname, body: JSON.parse(String(init.body)) });
+      return Response.json({ revision: "r2", first_imports: 1 });
+    }
+    if (url.pathname.endsWith("/channel-management/query")) return Response.json(page());
+    if (url.pathname.endsWith("/accounts/progress")) return idleProgress();
+    if (url.pathname.endsWith("/detection-settings")) return Response.json({ disabled: [] });
+    if (!url.pathname.endsWith("/optimization-preview")) return Response.json({ data: [] });
+    const headers = new Headers(init?.headers);
+    const filters = JSON.parse(url.searchParams.get("filters")!);
+    const imports = headers.get("X-Console-Optimization-Imports");
+    previews.push({
+      rules: headers.get("X-Console-Optimization-Rules"), imports,
+      model: filters.model, availability: filters.availability,
+    });
+    if (previews.length === 2) return new Response("候选读取超时", { status: 503 });
+    const fixture = imports === "include" ? firstImportFixture() : optimizationFixture();
+    return Response.json({
+      format: "management-optimization-preview-v2", owner, filters, revision: "preview",
+      read_at_ms: 1, total: fixture.rows.length, rows: fixture.rows,
+      input: { accounts: fixture.accounts, channels: [], imports: fixture.imports.data, checks: [], routes: fixture.routes },
+      prices: [], import_destinations: fixture.importDestinations,
+    });
+  }));
+  mount(owner);
+  const user = userEvent.setup();
+  await screen.findByText("Channel 1", { selector: "strong" });
+  await user.click(screen.getByRole("button", { name: "优化渠道模型" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "优化请求规则" }));
+  const first = dialog.getByRole("checkbox", { name: "首次接入新渠道" });
+  expect(first).not.toBeChecked();
+  expect(dialog.queryByRole("combobox")).toBeNull();
+  const scope = { model, availability: "success" };
+  expect(previews).toEqual([{ ...scope, rules: "only", imports: null }]);
+  await user.click(first);
+  expect(await dialog.findByRole("alert")).toHaveTextContent("候选读取超时");
+  expect(dialog.queryByText("当前没有需要关闭的请求规则。")).toBeNull();
+  await user.click(dialog.getByRole("button", { name: "重新读取首次接入候选" }));
+  const key = dialog.getByRole("combobox", { name: "来源和 Key" });
+  expect(key).toHaveValue("");
+  expect(previews.slice(1)).toEqual(Array(2).fill({ ...scope, rules: null, imports: "include" }));
+  const apply = dialog.getByRole("button", { name: "一键应用优化" });
+  expect(apply).toBeDisabled();
+  await user.selectOptions(key, JSON.stringify(["s", "other"]));
+  expect(apply).toBeDisabled();
+  await user.click(dialog.getByRole("checkbox", { name: /首次接入 gemini.*Gemini NX/ }));
+  expect(writes).toHaveLength(0);
+  await user.click(apply);
+  expect(await dialog.findByText("已应用")).toBeVisible();
+  expect(writes).toEqual([{
+    path: "/analytics/v1/sources/s/channel-batch",
+    body: {
+      revision: "r1", part: "optimize_import", targets: [], first_import_key: "other",
+      first_imports: [{ account_id: "a", group_id: 2, models: { [model]: "gemini" } }],
+    },
+  }]);
 });
 
 it("opens optimization from a fresh full snapshot after results changed, while batches still reject the old page selection", async () => {
