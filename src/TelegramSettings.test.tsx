@@ -79,6 +79,28 @@ it("saves explicit zero overrides and presents an uncertain write in a dialog", 
   expect(JSON.parse(String(body)).rules.Wallets.a.Threshold).toBe(0);
   expect(screen.getByRole("alert")).toHaveTextContent("无法确认");
 });
+it.each([{}, { deleted: {} }])(
+  "blocks both click and form submission when no saved wallet is available (%j)",
+  async (Wallets) => {
+    call.mockImplementation(async (path) =>
+      path.includes("keys?")
+        ? { keys: [] }
+        : { ...settings, rules: { ...settings.rules, Wallets } },
+    );
+    render(<TelegramSettings />);
+    fireEvent.click(await screen.findByText("睡前试算"));
+    expect(await screen.findByText(/请先在.*选择钱包并保存/)).toBeVisible();
+    const start = screen.getByText("开始试算");
+    expect(start).toBeDisabled();
+    fireEvent.click(start);
+    fireEvent.submit(start.closest("form")!);
+    expect(
+      call.mock.calls.some(([, init]) =>
+        ["POST", "PUT"].includes(init?.method ?? ""),
+      ),
+    ).toBe(false);
+  },
+);
 it("keeps a partial sleep estimate from submitting the surrounding settings form", async () => {
   call.mockImplementation(async (path) =>
     path.endsWith("/telegram")

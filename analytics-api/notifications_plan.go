@@ -53,6 +53,20 @@ func (p *sleepPlan) message() string {
 	if p.Partial && p.Total == 0 {
 		text = fmt.Sprintf("睡前检查 · %d 小时 · 补款金额待核实", p.Hours)
 	}
+	// Compare normal burn rates. Reserve funds cover mutually exclusive outages.
+	var first string
+	soonest := math.Inf(1)
+	for _, row := range p.Rows {
+		if row.Balance == nil || row.Rate <= 0 {
+			continue
+		}
+		if h := max(0, *row.Balance/row.Rate); h < soonest {
+			first, soonest = row.Name, h
+		}
+	}
+	if first != "" {
+		text += fmt.Sprintf("\n按已知消耗，%s 最早耗尽，约剩 %.1f 小时。", first, soonest)
+	}
 	for i, v := range p.Transfers {
 		if i >= 4 {
 			break
@@ -315,15 +329,16 @@ func pricePlan(r noticeRules, p *sleepPlan, wallets []forecastWallet, loads []pl
 	for _, w := range wallets {
 		rule := w.Rule
 		rate := base[w.ID]
+		if w.Rate <= 0 {
+			p.warn(w.Name + " · 消耗历史不足，请核对或填写小时用量。")
+		}
+		w.Rate = rate
 		extra := 0.0
 		for _, scenario := range moved {
 			extra = max(extra, scenario[w.ID])
 		}
 		m := float64(p.Hours) * (1 + r.Margin/100)
 		row := planRow{ID: w.ID, Name: w.Name, Group: rule.Group, Rate: rate, Checked: w.Checked, History: w.History, Until: w.remaining(), Target: m*rate + rule.Floor, Reserve: m * extra}
-		if w.Rate <= 0 {
-			p.warn(w.Name + " · 消耗历史不足，请核对或填写小时用量。")
-		}
 		if !w.Fresh || w.Balance == nil {
 			p.warn(w.Name + " · 缺少新鲜余额。")
 			p.Rows = append(p.Rows, row)

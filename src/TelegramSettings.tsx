@@ -156,6 +156,10 @@ function SleepContent({
     [error, setError] = useState(""),
     [plan, setPlan] = useState<Plan>();
   const abort = useRef(new AbortController());
+  const selected =
+    settings?.wallets.filter((wallet) =>
+      Object.hasOwn(settings.rules.Wallets, wallet.ID),
+    ).length ?? 0;
   useEffect(() => {
     const controller = new AbortController();
     abort.current = controller;
@@ -170,7 +174,7 @@ function SleepContent({
     return () => controller.abort();
   }, []);
   async function run() {
-    if (!settings || busy) return;
+    if (!settings || !selected || busy) return;
     const signal = abort.current.signal;
     setBusy(true);
     setError("");
@@ -223,7 +227,7 @@ function SleepContent({
             onChange={(e) => setHours(e.target.value)}
           />
         </label>
-        <button className="button small" disabled={!settings || busy}>
+        <button className="button small" disabled={!selected || busy}>
           开始试算
         </button>
       </form>
@@ -236,8 +240,8 @@ function SleepContent({
         <p role="status">正在核对余额、账单和路由…</p>
       ) : !plan ? (
         <p>
-          {Object.keys(settings.rules.Wallets).length
-            ? "已选择 " + Object.keys(settings.rules.Wallets).length + " 个钱包"
+          {selected
+            ? "已选择 " + selected + " 个钱包"
             : "请先在「设置 → Telegram 通知」选择钱包并保存。"}
         </p>
       ) : (
@@ -258,6 +262,7 @@ function SleepContent({
           </p>
           <small>
             备用按近期实际扣费和候选分组倍率估算。请核实并发容量、重试策略及到账价格。
+            {plan.Revision && <> 路由版本 {plan.Revision}</>}
           </small>
           {plan.Transfers?.map((v) => (
             <p key={v}>{v}</p>

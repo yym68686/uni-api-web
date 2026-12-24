@@ -28,8 +28,14 @@ func TestNoticePrices(t *testing.T) {
 	move := map[planLoad]alternative{x: {"B", 1}, y: {"C", 1}}
 	p := sleepPlan{Hours: 8}
 	pricePlan(defaultRules(), &p, data, []planLoad{x, y}, move)
-	if p.Normal != 55 || p.Total != 171 {
+	if p.Normal != 55 || p.Total != 171 || !strings.Contains(p.message(), "A 最早耗尽，约剩 4.5 小时") {
 		t.Fatal(p)
+	}
+	data[0].Rate = 5
+	p = sleepPlan{Hours: 8}
+	pricePlan(defaultRules(), &p, data, []planLoad{x, y}, move)
+	if p.Rows[0].Rate != 10 || p.Rows[0].Until != "约 4.5 小时" {
+		t.Fatal("depletion must reflect the same spend as the estimate", p.Rows[0])
 	}
 	data[1].site = "A"
 	data[2].Fresh = false
