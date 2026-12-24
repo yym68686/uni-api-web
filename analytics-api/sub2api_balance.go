@@ -78,16 +78,23 @@ func (s *Service) subLockAuth(ctx context.Context, id string) (func(), error) {
 }
 
 func (s *Service) subAccountBalance(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
 	owner, _ := s.controlUser(r)
-	id := r.PathValue("id")
+	bal, err := s.loadSiteBalance(r.Context(), owner, r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "账号不存在", 404)
+		return
+	}
+	writeJSON(w, 200, bal)
+}
+
+func (s *Service) loadSiteBalance(parent context.Context, owner, id string) (subAccountBalance, error) {
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
 	var base, email, encrypted, encryptedPassword, providerKind string
 	var raw []byte
 	err := s.control.db.QueryRowContext(ctx, `SELECT base,email,encrypted_auth,encrypted_login_password,balance,provider_kind FROM console_sub_accounts WHERE id=$1 AND owner=$2`, id, owner).Scan(&base, &email, &encrypted, &encryptedPassword, &raw, &providerKind)
 	if err != nil {
-		http.Error(w, "账号不存在", 404)
-		return
+		return subAccountBalance{}, err
 	}
 	cached := subAccountBalance{Status: "missing"}
 	if len(raw) > 0 {
@@ -97,14 +104,13 @@ func (s *Service) subAccountBalance(w http.ResponseWriter, r *http.Request) {
 	// The observation page can then distinguish a missing New API usage route
 	// from an unavailable wallet without guessing from a hostname or balance.
 	cached.ProviderKind = providerKind
-	fail := func(err error) {
+	fail := func(err error) (subAccountBalance, error) {
 		cached.Status = "error"
 		cached.ErrorReason = subBalanceErrorReason(err)
-		writeJSON(w, 200, cached)
+		return cached, nil
 	}
 	if cached.fresh() {
-		writeJSON(w, 200, cached)
-		return
+		return cached, nil
 	}
 	if providerKind == "newapi" {
 		var profile struct {
@@ -112,8 +118,7 @@ func (s *Service) subAccountBalance(w http.ResponseWriter, r *http.Request) {
 			Balance *float64 `json:"balance"`
 		}
 		if err := s.newAPIAdapterCall(ctx, id, base, "GET", "/api/v1/auth/me", nil, &profile); err != nil || !strings.EqualFold(profile.Email, email) {
-			fail(err)
-			return
+			return fail(err)
 		}
 		fresh := subAccountBalance{Amount: profile.Balance, CheckedAt: time.Now().Unix(), Status: "ok", ProviderKind: providerKind}
 		if fresh.Amount == nil {
@@ -121,31 +126,26 @@ func (s *Service) subAccountBalance(w http.ResponseWriter, r *http.Request) {
 		}
 		encoded, _ := json.Marshal(fresh)
 		if _, err := s.control.db.ExecContext(ctx, `UPDATE console_sub_accounts SET balance=$2 WHERE id=$1 AND owner=$3 AND base=$4`, id, string(encoded), owner, base); err != nil {
-			fail(err)
-			return
+			return fail(err)
 		}
-		writeJSON(w, 200, fresh)
-		return
+		return fresh, nil
 	}
 	unlock, err := s.subLockAuth(ctx, id)
 	if err != nil {
-		fail(err)
-		return
+		return fail(err)
 	}
 	defer unlock()
 	// Re-read after obtaining the lock so concurrent requests reuse this result.
 	err = s.control.db.QueryRowContext(ctx, `SELECT encrypted_auth,encrypted_login_password,balance FROM console_sub_accounts WHERE id=$1 AND owner=$2 AND base=$3`, id, owner, base).Scan(&encrypted, &encryptedPassword, &raw)
 	if err != nil {
-		http.Error(w, "账号不存在", 404)
-		return
+		return subAccountBalance{}, err
 	}
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &cached)
 	}
 	cached.ProviderKind = providerKind
 	if cached.fresh() {
-		writeJSON(w, 200, cached)
-		return
+		return cached, nil
 	}
 	var auth subAuth
 	plain, err := s.control.decrypt(encrypted)
@@ -153,8 +153,7 @@ func (s *Service) subAccountBalance(w http.ResponseWriter, r *http.Request) {
 		err = json.Unmarshal([]byte(plain), &auth)
 	}
 	if err != nil {
-		fail(errBalanceLoginRequired)
-		return
+		return fail(errBalanceLoginRequired)
 	}
 	var profile struct {
 		Email   string   `json:"email"`
@@ -171,34 +170,28 @@ func (s *Service) subAccountBalance(w http.ResponseWriter, r *http.Request) {
 	if subBalanceErrorReason(err) == "login_required" {
 		next, renewErr := renewSubBalanceSession(ctx, base, email, encryptedPassword, auth, s.control.decrypt)
 		if renewErr != nil {
-			fail(renewErr)
-			return
+			return fail(renewErr)
 		}
 		if err = readProfile(next.Access); err != nil || !strings.EqualFold(profile.Email, email) {
-			fail(err)
-			return
+			return fail(err)
 		}
 		next.ExpiresAt = time.Now().Add(time.Duration(next.ExpiresIn) * time.Second).Unix()
 		encoded, _ := json.Marshal(next)
 		enc, e := s.control.encrypt(string(encoded))
 		if e != nil {
-			fail(e)
-			return
+			return fail(e)
 		}
 		saved, e := s.control.db.ExecContext(ctx, `UPDATE console_sub_accounts SET encrypted_auth=$3 WHERE id=$1 AND encrypted_auth=$2`, id, encrypted, enc)
 		if e != nil {
-			fail(e)
-			return
+			return fail(e)
 		}
 		if n, e := saved.RowsAffected(); e != nil || n != 1 {
-			fail(e)
-			return
+			return fail(e)
 		}
 		encrypted = enc
 	}
 	if err != nil || !strings.EqualFold(profile.Email, email) {
-		fail(err)
-		return
+		return fail(err)
 	}
 	fresh := subAccountBalance{Amount: profile.Balance, CheckedAt: time.Now().Unix(), Status: "ok", ProviderKind: providerKind}
 	if fresh.Amount == nil {
@@ -207,14 +200,12 @@ func (s *Service) subAccountBalance(w http.ResponseWriter, r *http.Request) {
 	encoded, _ := json.Marshal(fresh)
 	saved, err := s.control.db.ExecContext(ctx, `UPDATE console_sub_accounts SET balance=$3 WHERE id=$1 AND encrypted_auth=$2`, id, encrypted, string(encoded))
 	if err != nil {
-		fail(err)
-		return
+		return fail(err)
 	}
 	if n, e := saved.RowsAffected(); e != nil || n != 1 {
-		fail(e)
-		return
+		return fail(e)
 	}
-	writeJSON(w, 200, fresh)
+	return fresh, nil
 }
 
 func renewSubBalanceSession(ctx context.Context, base, email, encryptedPassword string, auth subAuth, decrypt func(string) (string, error)) (subAuth, error) {

@@ -1,3 +1,4 @@
+import { TelegramSettings } from "./TelegramSettings";
 import { SourceLoading } from "./PageLoading";
 import { useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -127,7 +128,7 @@ export function SourceSettings({
           </button>
         </div>}
       </div>
-      <WorkbenchTabs label="设置视图" value={section} onChange={setSection} tabs={[["sources", "来源"], ["fingerprints", "模型指纹"], ["account", "账户安全"]]} />
+      <WorkbenchTabs label="设置视图" value={section} onChange={setSection} tabs={[["sources", "来源"], ["fingerprints", "模型指纹"], ["telegram", "Telegram 通知"], ["account", "账户安全"]]} />
       <div hidden={section !== "sources"}>
       {loading && !sources.length && <SourceLoading />}
       {sources.map((src) => (
@@ -232,6 +233,7 @@ export function SourceSettings({
       </Dialog.Root>
       </div>
       {section === "fingerprints" && <FingerprintSettings />}
+      {section === "telegram" && <TelegramSettings />}
       {section === "account" && <PasswordSettings />}
     </section>
   );

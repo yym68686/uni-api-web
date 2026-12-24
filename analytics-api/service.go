@@ -16,6 +16,7 @@ import (
 )
 
 type Service struct {
+	telegramTransport  http.RoundTripper
 	rechargePayment    rechargePayment // nil uses the explicitly configured isolated Alipay CLI
 	newAPILogGap       *time.Duration  // nil uses conservative production pacing
 	newAPIKeyGap       *time.Duration
@@ -105,6 +106,7 @@ func (s *Service) Handler() http.Handler {
 	mux.Handle("/v1/sources", control)
 	mux.Handle("/v1/sources/", control)
 	mux.Handle("/v1/sub2api/", control)
+	mux.Handle("/v1/notifications/", control)
 	mux.Handle("/v1/automations", control)
 	mux.Handle("/v1/automations/", control)
 	mux.Handle("/v1/channel-sites", control)

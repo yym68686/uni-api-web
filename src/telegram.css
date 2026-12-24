@@ -1,0 +1,126 @@
+.tg-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  padding: 18px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.tg-panel h3,
+.tg-panel p {
+  margin: 0;
+}
+.tg-panel h3 {
+  font-size: 15px;
+}
+.tg-panel small {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.65;
+}
+.tg-panel .tg-block {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 12px 0;
+  padding: 18px 0 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+}
+.tg-panel .tg-grid,
+.tg-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+.tg-fields {
+  grid-template-columns: minmax(0, 1fr);
+}
+.tg-actions,
+.tg-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.tg-check {
+  gap: 6px;
+  cursor: pointer;
+  max-width: 100%;
+}
+.tg-check input {
+  accent-color: var(--accent);
+}
+.tg-panel label:not(.tg-check) {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+.tg-panel input:not([type="checkbox"]),
+.tg-panel select {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.tg-panel .tg-actions > input[type="search"] {
+  width: min(16rem, 100%);
+}
+.tg-busy {
+  flex: 0 0 76px;
+  height: 20px;
+  line-height: 20px;
+}
+.tg-wallets {
+  max-height: 26rem;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.tg-wallet {
+  padding: 10px 3px;
+  border-top: 1px solid var(--line);
+}
+.tg-wallet summary {
+  cursor: pointer;
+  color: var(--accent);
+  margin: 6px 0;
+}
+.tg-wallet .tg-actions {
+  justify-content: space-between;
+}
+.tg-dialog.guide-dialog {
+  width: min(38rem, calc(100vw - 24px));
+  max-height: 88dvh;
+}
+.tg-dialog .tg-panel {
+  overflow: auto;
+  white-space: pre-wrap;
+  line-height: 1.7;
+}
+.tg-dialog [role="alert"],
+.tg-dialog li {
+  color: var(--red);
+}
+.tg-footer {
+  position: sticky;
+  bottom: 0;
+  background: var(--surface);
+  padding: 12px 0;
+  z-index: 1;
+}
+@media (max-width: 650px) {
+  .tg-panel {
+    padding: 12px;
+  }
+  .tg-panel .tg-actions {
+    gap: 8px;
+  }
+  .tg-panel .tg-check {
+    min-height: 35px;
+  }
+}

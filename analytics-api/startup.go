@@ -47,6 +47,7 @@ func (s *Service) startBackground(ctx context.Context) <-chan struct{} {
 		start(s.subBindingLoop)
 		start(s.upstreamLoop)
 		start(s.rechargeLoop)
+		start(s.notificationLoop)
 	}
 	start(s.retentionLoop)
 	start(s.engine.reconcileStreamGapRollout)

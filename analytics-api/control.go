@@ -474,6 +474,7 @@ func (s *Service) controlHandler() http.Handler {
 	mux.HandleFunc("GET /v1/sub2api/accounts/{id}/groups/{group}/access", s.subGroupAccessStatus)
 	mux.HandleFunc("GET /v1/sub2api/account-balances", s.subCachedAccountBalances)
 	mux.HandleFunc("GET /v1/sub2api/accounts/{id}/balance", s.subAccountBalance)
+	s.notificationRoutes(mux)
 	mux.HandleFunc("GET /v1/sub2api/accounts/{id}/import-status", s.subImportAccountStatus)
 	mux.HandleFunc("GET /v1/sub2api/accounts/{id}/groups/{group}/spend", s.subChannelSpend)
 	mux.HandleFunc("GET /v1/sub2api/accounts/{id}/keys/{key}/spend", s.subAccountKeySpend)

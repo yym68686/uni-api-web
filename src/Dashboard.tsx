@@ -1,3 +1,4 @@
+import { SleepCheck } from "./TelegramSettings";
 import { sessionExpired } from "./polling";
 import { channelLatency } from "./channelLatency";
 import type { ManagementPagePosition } from "./managementQuery";
@@ -2106,6 +2107,7 @@ export default function Dashboard({
                   {inlineKey && apiKeyFilter}
                   {inlineGroup && observationGroupFilter}
                   {inlineRoute && <div className="route-edit-slot">{adjustingChannels ? routeActions : activeRouteButton}</div>}
+                  {view === "balances" && !!baseConnection.account && <SleepCheck openWallet={setWalletDialog}/> }
                   {view === "balances" && <WorkbenchDisclosure label="检查余额" icon={<Wallet size={14} aria-hidden="true" />}>
                     <button type="button" className="button small" disabled={!activeAudit && (!balanceCatalog.length || search !== deferredSearch)} onClick={event => {
                       if (activeAudit) setBalanceAudit(null);

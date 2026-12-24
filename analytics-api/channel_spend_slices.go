@@ -30,6 +30,7 @@ func spendProjectionErrorClass(err error) string {
 }
 
 type spendCapture struct {
+	onDebit                                func(billingFact, string, float64)
 	persist, unsafe                        bool
 	binding                                string
 	identities, receipts, claims, evidence []string
@@ -65,6 +66,10 @@ func (c *spendCapture) addCost(b billingFact, account string, value *big.Rat) {
 		c.amounts[id][account] = new(big.Rat)
 	}
 	c.amounts[id][account].Add(c.amounts[id][account], value)
+	if c.onDebit != nil {
+		amount, _ := value.Float64()
+		c.onDebit(b, account, amount)
+	}
 }
 
 func (c *spendCapture) markSample(row *attributedSpend, b billingFact, reason string) {
