@@ -717,11 +717,15 @@ export function TelegramSettings() {
       >
         <fieldset disabled={busy} className="tg-block">
           <div className="tg-actions">
-            {toggle("Enabled", "启用通知")}
+            {toggle("Enabled", "启用自动通知")}
             {toggle("Low", "余额预警")}
             {toggle("Outages", "最终 503")}
             {toggle("First", "首个 503 即报")}
           </div>
+          <small>
+            专用 Bot 绑定后即可私聊。选好监控钱包并保存后，发送 /balance 查询余额。
+            自动通知开关只控制主动告警和定时报告。仅推送模式不接收指令。
+          </small>
           <div className="tg-grid">
             {amount("Threshold", "余额预警线")}
             {amount("Warning", "预警剩余小时")}

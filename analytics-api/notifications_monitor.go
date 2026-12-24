@@ -262,13 +262,23 @@ func (s *Service) noticeBalances(ctx context.Context, c noticeConfig) {
 	}
 	_ = s.signalsTG(ctx, c, signals, time.Now())
 }
+func (s *Service) walletSetupTG() string {
+	msg := "还没有可查询的钱包。请在控制台「设置 → Telegram 通知」勾选监控钱包，保存后再发 /balance。私聊查询无需开启自动通知。"
+	if base := strings.TrimRight(s.cfg.PublicOrigin, "/"); strings.HasPrefix(base, "https://") {
+		msg += "\n" + base + "/#view=sources"
+	}
+	return msg
+}
 func (s *Service) walletDigest(ctx context.Context, c noticeConfig, cost bool) string {
+	if len(c.Rules.Wallets) == 0 {
+		return s.walletSetupTG()
+	}
 	data, e := s.forecastWallets(ctx, c, false)
 	if e != nil {
 		return "钱包数据暂不可用。"
 	}
 	if len(data) == 0 {
-		return "请先在设置中选择监控钱包。"
+		return s.walletSetupTG()
 	}
 	var lines []string
 	for _, w := range data {

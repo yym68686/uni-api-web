@@ -80,8 +80,17 @@ func (s *Service) sendTG(ctx context.Context, b tgBinding, message string, silen
 	}
 	return s.callTG(ctx, token, "sendMessage", map[string]any{"chat_id": b.Chat, "text": message, "disable_notification": silent, "link_preview_options": map[string]bool{"is_disabled": true}}, nil)
 }
+
+// The switch controls unsolicited alerts and daily reports. A confirmed
+// private bot can still answer its owner. Push-only chats never receive commands.
+func (c noticeConfig) acceptsCommands() bool {
+	return c.Live.Poll && c.Live.ID > 0 && c.Live.Chat > 0
+}
+func (c noticeConfig) canDeliver() bool {
+	return c.Live.Chat != 0 && (c.Rules.Enabled || c.acceptsCommands())
+}
 func queueTG(ctx context.Context, tx *sql.Tx, c noticeConfig, text string, silent bool) error {
-	if !c.Rules.Enabled || c.Live.Chat == 0 || text == "" {
+	if !c.canDeliver() || text == "" {
 		return nil
 	}
 	chars := []rune(text)
@@ -106,7 +115,9 @@ func (s *Service) deliverTG(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	if c.Rev == rev && c.Rules.Enabled {
+	// Changing the notification switch or recipient increments the revision,
+	// invalidating any queued alerts from the previous configuration.
+	if c.Rev == rev && c.canDeliver() {
 		err = errors.New("上一次投递结果未知，请核对聊天记录。")
 		if !uncertain {
 			err = s.sendTG(ctx, c.Live, msg, silent)
@@ -152,7 +163,7 @@ func (s *Service) pollTG(ctx context.Context, c noticeConfig) error {
 			b.Offset = max(b.Offset, c.Live.Offset)
 		}
 	}
-	if !b.Poll || !pending && !c.Rules.Enabled {
+	if !b.Poll || !pending && !c.acceptsCommands() {
 		return nil
 	}
 	token, e := s.control.decrypt(b.Secret)
@@ -169,6 +180,27 @@ func (s *Service) pollTG(ctx context.Context, c noticeConfig) error {
 	}
 	if len(updates) == 0 {
 		return nil
+	}
+	// With automatic alerts off there is no background wallet refresh. Do
+	// one bounded refresh per authorized batch before taking a database lock.
+	if !c.Rules.Enabled && c.acceptsCommands() && b.ID == c.Live.ID && len(c.Rules.Wallets) > 0 {
+		for _, u := range updates {
+			m := u.Message
+			if u.ID < b.Offset || m.Chat.Type != "private" || m.Chat.ID != c.Live.Chat || m.From.ID != m.Chat.ID || m.Date < max(c.Since, time.Now().Unix()-600) {
+				continue
+			}
+			parts := strings.Fields(m.Text)
+			if len(parts) == 0 {
+				continue
+			}
+			cmd, _, _ := strings.Cut(parts[0], "@")
+			if cmd == "/balance" || cmd == "/cost" {
+				work, cancel := context.WithTimeout(ctx, 8*time.Second)
+				_, _ = s.forecastWallets(work, c, true)
+				cancel()
+				break
+			}
+		}
 	}
 	tx, err := s.control.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -202,13 +234,22 @@ func (s *Service) pollTG(ctx context.Context, c noticeConfig) error {
 			b.Code = ""
 			continue
 		}
-		if !c.Rules.Enabled || !c.Live.Poll || c.Live.ID != b.ID || m.Chat.ID != c.Live.Chat || m.Date < c.Since || m.Date < time.Now().Unix()-600 {
+		if !c.acceptsCommands() || c.Live.ID != b.ID || m.Chat.ID != c.Live.Chat || m.Date < c.Since {
 			continue
 		}
 		command, _, _ := strings.Cut(parts[0], "@")
+		// A previously paused bot can have older messages. Only return setup
+		// guidance for a pending /balance, never replay stale queries or jobs.
+		if m.Date < time.Now().Unix()-600 && !(command == "/balance" && len(c.Rules.Wallets) == 0) {
+			continue
+		}
 		var reply string
 		switch command {
 		case "/sleep", "/risk":
+			if len(c.Rules.Wallets) == 0 {
+				reply = s.walletSetupTG()
+				break
+			}
 			hours := c.Rules.Hours
 			if len(parts) > 1 {
 				hours, _ = strconv.Atoi(parts[1])
@@ -221,6 +262,10 @@ func (s *Service) pollTG(ctx context.Context, c noticeConfig) error {
 		case "/balance", "/cost":
 			reply = s.walletDigest(ctx, c, command == "/cost")
 		case "/status":
+			if !c.Rules.Enabled {
+				reply = "私聊指令可用。自动告警和定时报告已关闭。"
+				break
+			}
 			lines, e := s.openIncidents(ctx, c.Owner)
 			reply = "当前没有已触发的告警。"
 			if e != nil {
@@ -304,7 +349,7 @@ func (s *Service) notificationLoop(ctx context.Context) {
 			err := s.control.db.QueryRowContext(ctx, `WITH picked AS (
  SELECT j.owner,j.kind FROM console_notify_jobs j JOIN console_notify n USING(owner)
  WHERE j.due<=now() AND CASE j.kind
- WHEN 'poll' THEN (n.polling AND n.rules->>'Enabled'='true') OR (n.pending_until>now() AND n.pending->>'Code'<>'')
+ WHEN 'poll' THEN (n.polling AND n.bot_id IS NOT NULL AND n.chat>0) OR (n.pending_until>now() AND n.pending->>'Code'<>'')
  WHEN 'plan' THEN EXISTS(SELECT 1 FROM console_notify_plans p WHERE p.owner=j.owner AND result IS NULL)
  ELSE n.rules->>'Enabled'='true' END
  ORDER BY j.due FOR UPDATE OF j SKIP LOCKED LIMIT 1)

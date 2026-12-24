@@ -114,6 +114,7 @@ func TestNoticeLifecycle(t *testing.T) {
 	})
 	const token = "1234567:fake_fake_fake_fake_fake_fake"
 	replies := 0
+	var lastMessage string
 	updates := "[]"
 	s.telegramTransport = noticeTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != "api.telegram.org" || r.Method != "POST" {
@@ -128,6 +129,11 @@ func TestNoticeLifecycle(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "getUpdates"):
 			result = updates
 		case strings.HasSuffix(r.URL.Path, "sendMessage"):
+			var sent struct{ Text string }
+			if e := json.NewDecoder(r.Body).Decode(&sent); e != nil {
+				t.Error(e)
+			}
+			lastMessage = sent.Text
 			replies++
 			result = `{"message_id":42}`
 		default:
@@ -173,13 +179,35 @@ func TestNoticeLifecycle(t *testing.T) {
 	if c.Live.Chat != 7654321 || c.Live.Secret == token || replies != 1 {
 		t.Fatal("unsafe binding")
 	}
+	// Reproduce a newly confirmed bot with zero wallets and automatic alerts off.
+	command := func(id int, chat int64, text string) string {
+		return fmt.Sprintf(`{"update_id":%d,"message":{"date":%d,"chat":{"type":"private","id":%d},"from":{"id":%d},"text":%q}}`, id, time.Now().Unix(), chat, chat, text)
+	}
+	updates = "[" + command(100, 54321, "/balance") + "," + command(101, c.Live.Chat, "/balance") + "]"
+	pollCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+	s.notificationLoop(pollCtx)
+	cancel()
+	if cfg().Live.Offset != 102 || !s.deliverTG(ctx) || !strings.Contains(lastMessage, "勾选监控钱包") || s.deliverTG(ctx) {
+		t.Fatal("bound private bot must handle /balance once even with alerts off", lastMessage)
+	}
 	r := c.Rules
 	r.Source = src.ID
-	r.Enabled = true
 	r.Wallets = map[string]walletRule{a.ID: {Yuan: 1}}
 	request("PUT", "rules", map[string]any{"rev": c.Rev, "rules": r})
 	c = cfg()
 	exec("UPDATE console_sub_accounts SET balance=$1 WHERE id=$2", mustJSON(subAccountBalance{Status: "ok", Amount: new(float64), CheckedAt: now.Unix()}), a.ID)
+	updates = "[" + command(102, c.Live.Chat, "/balance") + "]"
+	if err := s.pollTG(ctx, c); err != nil || !s.deliverTG(ctx) || !strings.Contains(lastMessage, "余额 0.00") {
+		t.Fatal("missing saved wallet balance with automatic alerts disabled", err, lastMessage)
+	}
+	if err := s.signalsTG(ctx, c, []signalTG{{subject: "low", level: 2, summary: "off"}}, now); err != nil || s.deliverTG(ctx) {
+		t.Fatal("unexpected automatic alert")
+	}
+	exec("DELETE FROM console_sub_account_spend_cache WHERE account_id=$1", a.ID)
+	r.Enabled = true
+	request("PUT", "rules", map[string]any{"rev": c.Rev, "rules": r})
+	c = cfg()
+	replies = 1
 	end := now.Unix() / 900 * 900
 	exec("INSERT INTO console_sub_account_spend_cache(account_id,wanted_from,wanted_to,covered_from,covered_to) VALUES($1,$2,$3,$2,$3)", a.ID, (end-14400)*1000, end*1000)
 	exec("INSERT INTO console_sub_spend_logs(account_id,key_id,log_id,at_ms,actual_cost,request_id,model) VALUES($1,42,100,$2,8,'client:sample','model')", a.ID, (end-500)*1000)
@@ -198,7 +226,7 @@ func TestNoticeLifecycle(t *testing.T) {
 	if err := s.signalsTG(ctx, c, []signalTG{{subject: "low/" + a.ID, summary: "ok"}}, now); err != nil || !s.deliverTG(ctx) || replies != 3 {
 		t.Fatal("recovery", err)
 	}
-	updates = fmt.Sprintf(`[{"update_id":100,"message":{"date":%d,"chat":{"type":"private","id":7654321},"from":{"id":7654321},"text":"/sleep 6"}}]`, time.Now().Unix())
+	updates = "[" + command(103, c.Live.Chat, "/sleep 6") + "]"
 	for range 2 {
 		if err := s.pollTG(ctx, cfg()); err != nil {
 			t.Fatal(err)
