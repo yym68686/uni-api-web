@@ -942,8 +942,12 @@ export function TelegramSettings() {
           </div>
           <small>
             专用 Bot 绑定后即可私聊。选好监控钱包并保存后，发送 /balance
-            查询余额。
-            自动通知开关只控制主动告警和定时报告。仅推送模式不接收指令。
+            查询余额。 仅推送模式不接收指令。
+          </small>
+          <small>
+            余额预警仅提醒近 60
+            分钟有实际扣费、余额不高于预警线，且预计在预警时长内耗尽的钱包。进入紧急时长后升级提醒。余额或消耗待核实时可用
+            /balance 查看。
           </small>
           <div className="tg-grid">
             {amount("Threshold", "余额预警线")}

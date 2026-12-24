@@ -13,10 +13,10 @@ import (
 )
 
 type signalTG struct {
-	subject, summary       string
-	level                  int
-	hold                   bool
-	needsRate, missingRate bool
+	subject, summary                string
+	level                           int
+	hold                            bool
+	needsRate, missingRate, dismiss bool
 }
 
 // Producer restarts set a conservative coverage boundary, even when both
@@ -111,18 +111,25 @@ func (s *Service) signalsTG(ctx context.Context, c noticeConfig, signals []signa
 			return err
 		}
 		if sig.level == 0 {
-			if previous == 0 || sig.hold || needsRate && sig.missingRate || strings.HasPrefix(sig.subject, "503/") && at-bad < 300 {
+			legacy := strings.HasPrefix(sig.subject, "low/") && !needsRate
+			// During a rolling deploy an old worker can still reevaluate its
+			// price-only rules every minute. Let those rows expire once old
+			// observations have stopped, so it cannot reopen them each time.
+			if (legacy || strings.HasPrefix(sig.subject, "stale/")) && at-bad < 300 {
+				continue
+			}
+			if previous == 0 || !legacy && (sig.hold || needsRate && sig.missingRate) || strings.HasPrefix(sig.subject, "503/") && at-bad < 300 {
 				continue
 			}
 			if _, err = tx.ExecContext(ctx, "DELETE FROM console_notify_incidents WHERE owner=$1 AND subject=$2", c.Owner, sig.subject); err != nil {
 				return err
 			}
-			if last > 0 {
+			if last > 0 && !sig.dismiss && !legacy {
 				lines = append(lines, sig)
 			}
 			continue
 		}
-		if previous < sig.level || at-last >= int64(c.Rules.Cooldown*60) {
+		if previous < sig.level || sig.needsRate && !needsRate || at-last >= int64(c.Rules.Cooldown*60) {
 			urgent = urgent || sig.level >= 2
 			lines = append(lines, sig)
 			last = at
@@ -247,6 +254,7 @@ func (r noticeRules) includes(key, model, ep string, stream bool) bool {
 }
 
 type forecastWallet struct {
+	recent  bool
 	samples map[int64]float64
 	model   estimate
 	noticeWallet
@@ -264,40 +272,77 @@ func (w forecastWallet) remaining() string {
 	return fmt.Sprintf("约 %.1f 小时", math.Max(0, *w.Balance/w.Rate))
 }
 func (w forecastWallet) balanceLine() string {
-	if !w.Fresh {
+	if !w.Fresh || w.Balance == nil {
 		return w.Name + " · 余额待核实 " + w.Reason
 	}
 	return fmt.Sprintf("%s · 余额 %.2f · %s", w.Name, *w.Balance, w.remaining())
 }
 func (w forecastWallet) signals(r noticeRules) []signalTG {
-	stale := signalTG{subject: "stale/" + w.ID, summary: w.Name + " · 余额读取", hold: !w.Fresh}
-	if !w.Fresh && (w.Failed >= 2 || w.Checked > 0 && time.Since(time.Unix(w.Checked, 0)) > 15*time.Minute) {
-		stale.level = 1
-		stale.summary = w.balanceLine()
-	}
-	low := signalTG{subject: "low/" + w.ID, summary: w.balanceLine(), hold: !w.Fresh}
-	if w.Fresh {
+	// Older workers opened a separate per-wallet "balance unreadable" incident.
+	// Close it silently. /balance remains the place to inspect unknown balances.
+	stale := signalTG{subject: "stale/" + w.ID, dismiss: true}
+	low := signalTG{subject: "low/" + w.ID, summary: w.balanceLine()}
+	if !w.recent {
+		low.dismiss = true
+	} else if !w.Fresh || w.Balance == nil || w.Rate <= 0 {
+		// Lost evidence is not recovery. Also discard pre-upgrade balance-only
+		// incidents that never had an estimated time to depletion.
+		low.missingRate = true
+	} else {
 		line := r.Threshold
 		if w.Rule.Threshold != nil {
 			line = *w.Rule.Threshold
 		}
 		amount := *w.Balance
-		low.missingRate = w.Rate <= 0
-		low.needsRate = w.Rate > 0 && amount <= r.Warning*w.Rate
-		if amount <= 0 || w.Rate > 0 && amount <= r.Critical*w.Rate {
-			low.level = 2
-		} else if amount <= line || w.Rate > 0 && amount <= r.Warning*w.Rate {
+		if amount <= line && amount <= r.Warning*w.Rate {
 			low.level = 1
+			if amount <= r.Critical*w.Rate {
+				low.level = 2
+			}
+			low.needsRate = true
+		} else {
+			// Hysteresis applies to both gates. A real top-up can clear a warning
+			// even when the remaining time is still short, and vice versa.
+			low.hold = amount <= line*1.1 && amount <= r.Warning*w.Rate*1.1
 		}
-		low.hold = amount <= line*1.1 || w.Rate > 0 && amount <= r.Warning*w.Rate*1.1
 	}
 	return []signalTG{low, stale}
+}
+
+// Require evidence of actual wallet debits. A manual rate, an old peak,
+// a forecast or an unused backup allocation cannot activate an alert.
+func (s *Service) recentDebits(ctx context.Context, c noticeConfig, data []forecastWallet, now int64) error {
+	rows, err := s.control.db.QueryContext(ctx, `SELECT a.id FROM console_sub_accounts a
+ WHERE a.owner=$1 AND a.id=ANY($2::text[]) AND EXISTS(SELECT 1 FROM console_sub_spend_logs l
+ WHERE l.account_id=a.id AND l.at_ms>=$3 AND l.at_ms<$4 AND l.actual_cost>0)`, c.Owner, walletKeys(c.Rules), (now-3600)*1000, now*1000)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	active := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			return err
+		}
+		active[id] = true
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for i := range data {
+		data[i].recent = active[data[i].ID]
+	}
+	return nil
 }
 func (s *Service) noticeBalances(ctx context.Context, c noticeConfig) {
 	if !c.Rules.Enabled {
 		return
 	}
 	data, err := s.forecastWallets(ctx, c, true)
+	if err == nil && c.Rules.Low {
+		err = s.recentDebits(ctx, c, data, time.Now().Unix())
+	}
 	if err != nil {
 		_ = s.signalsTG(ctx, c, []signalTG{{subject: "collect-wallet", level: 1, summary: "钱包数据同步异常，请检查余额管理。"}}, time.Now())
 		return

@@ -152,8 +152,9 @@ func TestNoticeHealthStability(t *testing.T) {
 	check(320, ok, 2)
 	check(340, health(ingestHealth{received: sampled - 91000}), 3)
 	check(360, health(ingestHealth{received: sampled, boundary: sampled - 1000}), 3)
+	c.Rules.Threshold = 1000
 	amount := 920.96
-	w := forecastWallet{noticeWallet: noticeWallet{ID: "a", Name: "A", Fresh: true, Balance: &amount}, Rate: 540}
+	w := forecastWallet{recent: true, noticeWallet: noticeWallet{ID: "a", Name: "A", Fresh: true, Balance: &amount}, Rate: 540}
 	check(380, w.signals(c.Rules)[0], 4)
 	w.Rate = 0
 	check(400, w.signals(c.Rules)[0], 4)
@@ -161,4 +162,26 @@ func TestNoticeHealthStability(t *testing.T) {
 	check(420, w.signals(c.Rules)[0], 4)
 	w.Rate = 120
 	check(440, w.signals(c.Rules)[0], 5)
+	// Old balance-only and stale incidents disappear without a recovery
+	// message. Concurrent old workers must not be able to repage them.
+	for _, subject := range []string{"low/a", "stale/a"} {
+		_, err := db.Exec("INSERT INTO console_notify_incidents(owner,subject,severity,summary,opened,last_sent,last_bad) VALUES($1,$2,1,'old',$3,$3,$3)", a.Owner, subject, now.Unix()+450)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.recent = false
+	for _, sig := range w.signals(c.Rules) {
+		check(470, sig, 5)
+	}
+	if lines, e := s.openIncidents(ctx, c.Owner); e != nil || len(lines) != 1 {
+		t.Fatal("suppressed incidents visible", lines, e)
+	}
+	for _, sig := range w.signals(c.Rules) {
+		check(760, sig, 5)
+	}
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM console_notify_incidents WHERE owner=$1 AND subject IN ('low/a','stale/a')", a.Owner).Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
 }

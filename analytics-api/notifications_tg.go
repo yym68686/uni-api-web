@@ -358,7 +358,7 @@ func (s *Service) openIncidents(ctx context.Context, owner string) ([]string, er
 	return lines, err
 }
 func (s *Service) incidentSignals(ctx context.Context, owner string) ([]signalTG, error) {
-	rows, err := s.control.db.QueryContext(ctx, "SELECT subject,summary,severity FROM console_notify_incidents WHERE owner=$1 ORDER BY severity DESC,last_bad DESC LIMIT 60", owner)
+	rows, err := s.control.db.QueryContext(ctx, "SELECT subject,summary,severity FROM console_notify_incidents WHERE owner=$1 AND subject NOT LIKE 'stale/%' AND (subject NOT LIKE 'low/%' OR needs_rate) ORDER BY severity DESC,last_bad DESC LIMIT 60", owner)
 	if err != nil {
 		return nil, err
 	}

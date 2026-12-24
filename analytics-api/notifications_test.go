@@ -75,7 +75,7 @@ func TestNoticeMetrics(t *testing.T) {
 		t.Fatal(f)
 	}
 	w := forecastWallet{noticeWallet: noticeWallet{Name: "stale"}, Failed: 2}
-	if sig := w.signals(c.Rules); sig[0].level != 0 || !sig[0].hold || sig[1].level != 1 {
+	if sig := w.signals(c.Rules); sig[0].level != 0 || !sig[0].dismiss || sig[1].level != 0 || !sig[1].dismiss {
 		t.Fatal(sig)
 	}
 }
@@ -221,6 +221,9 @@ func TestNoticeLifecycle(t *testing.T) {
 	if err != nil || len(data) != 1 || data[0].Rate != 8 {
 		t.Fatal(data, err)
 	}
+	if err := s.recentDebits(ctx, c, data, now.Unix()); err != nil || !data[0].recent {
+		t.Fatal("missing activity", err)
+	}
 	for range 2 {
 		if err := s.signalsTG(ctx, c, data[0].signals(r), now); err != nil {
 			t.Fatal(err)
@@ -313,4 +316,37 @@ func TestNoticeLifecycle(t *testing.T) {
 		t.Fatal("job not processed")
 	}
 
+}
+
+func TestNoticeActiveAndLow(t *testing.T) {
+	rules := defaultRules()
+	rules.Threshold = 10
+	for _, test := range []struct {
+		name          string
+		amount, rate  float64
+		recent, fresh bool
+		want          int
+	}{
+		{"idle", 2, 0, false, true, 0},
+		{"idle with manual rate", 2, 50, false, true, 0},
+		{"idle overdrawn", -10, 2, false, true, 0},
+		{"slow active", 8.48, .02154, true, true, 0},
+		{"no reliable rate", 2, 0, true, true, 0},
+		{"unverified", 2, 2, true, false, 0},
+		{"above money threshold", 10.01, 200, true, true, 0},
+		{"within both", 10, 5, true, true, 1},
+		{"at critical threshold", 5, 10, true, true, 2},
+		{"active and depleted", 0, 5, true, true, 2},
+	} {
+		w := forecastWallet{recent: test.recent, noticeWallet: noticeWallet{ID: "a", Name: "test", Balance: &test.amount, Fresh: test.fresh}, Rate: test.rate, Failed: 3}
+		sig := w.signals(rules)
+		if sig[0].level != test.want || sig[1].level != 0 {
+			t.Errorf("%s %+v", test.name, sig)
+		}
+	}
+	amount, custom := 6., 5.
+	w := forecastWallet{recent: true, noticeWallet: noticeWallet{ID: "b", Balance: &amount, Fresh: true}, Rule: walletRule{Threshold: &custom}, Rate: 4}
+	if w.signals(rules)[0].level != 0 {
+		t.Fatal("custom threshold ignored")
+	}
 }
