@@ -107,7 +107,7 @@ func TestNoticeLifecycle(t *testing.T) {
 	}
 	exec("INSERT INTO console_users(username,password_hash) VALUES($1,'fixture')", a.Owner)
 	t.Cleanup(func() {
-		for _, v := range []string{"jobs", "incidents", "plans", "usage", "checks", "outbox"} {
+		for _, v := range []string{"jobs", "incidents", "plans", "usage", "checks", "outbox", "replies"} {
 			db.Exec("DELETE FROM console_notify_"+v+" WHERE owner=$1", a.Owner)
 		}
 		db.Exec("DELETE FROM console_users WHERE username=$1", a.Owner)
@@ -187,8 +187,14 @@ func TestNoticeLifecycle(t *testing.T) {
 	pollCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 	s.notificationLoop(pollCtx)
 	cancel()
+	if s.deliverTGFrom(ctx, false) {
+		t.Fatal("old alert consumer could take a command reply with automatic notifications off")
+	}
 	if cfg().Live.Offset != 102 || !s.deliverTG(ctx) || !strings.Contains(lastMessage, "勾选监控钱包") || s.deliverTG(ctx) {
 		t.Fatal("bound private bot must handle /balance once even with alerts off", lastMessage)
+	}
+	if cfg().Delivery != "已送达" || replies != 2 {
+		t.Fatal("missing private reply receipt")
 	}
 	r := c.Rules
 	r.Source = src.ID

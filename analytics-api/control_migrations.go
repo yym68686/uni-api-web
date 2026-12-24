@@ -204,6 +204,9 @@ var directChecksSQL string
 //go:embed migrations/0055_notifications.sql
 var notificationsSQL string
 
+//go:embed migrations/0056_notification_replies.sql
+var notificationRepliesSQL string
+
 //go:embed migrations/0054_site_model_catalogs.sql
 var siteModelCatalogsSQL string
 
@@ -271,6 +274,7 @@ func controlMigrations() []controlMigration {
 		{"0053_custom_channel_multiplier", customChannelMultiplierSQL, []string{"console_custom_channels", "console_management_view_epoch"}},
 		{"0054_site_model_catalogs", siteModelCatalogsSQL, []string{"console_sub_targets"}},
 		{"0055_notifications", notificationsSQL, []string{"console_users"}},
+		{"0056_notification_replies", notificationRepliesSQL, []string{"console_notify"}},
 	}
 }
 

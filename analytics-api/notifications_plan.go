@@ -120,7 +120,8 @@ func (s *Service) runPlan(ctx context.Context, c noticeConfig) {
 	}
 	n, _ := res.RowsAffected()
 	if send && n == 1 {
-		if err = queueTG(ctx, tx, c, p.message()+s.noticeLinks(), false); err != nil {
+		// With alerts disabled, only a private command can request a sent plan.
+		if err = enqueueTG(ctx, tx, c, p.message()+s.noticeLinks(), false, !c.Rules.Enabled); err != nil {
 			return
 		}
 	}

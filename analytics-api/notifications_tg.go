@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -90,25 +91,46 @@ func (c noticeConfig) canDeliver() bool {
 	return c.Live.Chat != 0 && (c.Rules.Enabled || c.acceptsCommands())
 }
 func queueTG(ctx context.Context, tx *sql.Tx, c noticeConfig, text string, silent bool) error {
-	if !c.canDeliver() || text == "" {
+	if !c.Rules.Enabled {
+		return nil
+	}
+	return enqueueTG(ctx, tx, c, text, silent, false)
+}
+func enqueueTG(ctx context.Context, tx *sql.Tx, c noticeConfig, text string, silent, private bool) error {
+	if !c.canDeliver() || text == "" || private && !c.acceptsCommands() {
 		return nil
 	}
 	chars := []rune(text)
 	if len(chars) > 1950 {
 		chars = append(chars[:1950], []rune("…\n更多明细请在余额管理查看。")...)
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO console_notify_outbox(owner,revision,message,silent) VALUES($1,$2,$3,$4)`, c.Owner, c.Rev, string(chars), silent)
+	table := "console_notify_outbox"
+	if private {
+		table = "console_notify_replies"
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO `+table+`(owner,revision,message,silent) VALUES($1,$2,$3,$4)`, c.Owner, c.Rev, string(chars), silent)
 	return err
 }
 func (s *Service) deliverTG(ctx context.Context) bool {
+	private := s.deliverTGFrom(ctx, true)
+	return s.deliverTGFrom(ctx, false) || private
+}
+func (s *Service) deliverTGFrom(ctx context.Context, private bool) bool {
+	table := "console_notify_outbox"
+	if private {
+		table = "console_notify_replies"
+	}
 	var id, rev int64
 	var owner, msg string
 	var silent, uncertain bool
 	var attempts int
 	db := s.control.db
-	err := db.QueryRowContext(ctx, `WITH job AS (SELECT id,sending FROM console_notify_outbox WHERE due<=now() ORDER BY due,id FOR UPDATE SKIP LOCKED LIMIT 1)
- UPDATE console_notify_outbox o SET sending=true,due=now()+interval '50 seconds',attempts=attempts+1 FROM job WHERE o.id=job.id RETURNING o.id,o.owner,o.revision,o.message,o.silent,o.attempts,job.sending`).Scan(&id, &owner, &rev, &msg, &silent, &attempts, &uncertain)
+	err := db.QueryRowContext(ctx, `WITH job AS (SELECT id,sending FROM `+table+` WHERE due<=now() ORDER BY due,id FOR UPDATE SKIP LOCKED LIMIT 1)
+ UPDATE `+table+` o SET sending=true,due=now()+interval '50 seconds',attempts=attempts+1 FROM job WHERE o.id=job.id RETURNING o.id,o.owner,o.revision,o.message,o.silent,o.attempts,job.sending`).Scan(&id, &owner, &rev, &msg, &silent, &attempts, &uncertain)
 	if err != nil {
+		if err != sql.ErrNoRows && ctx.Err() == nil {
+			log.Printf("event=telegram_claim_failed class=%s", databaseErrorClass(err))
+		}
 		return false
 	}
 	c, err := s.noticeConfig(ctx, owner)
@@ -117,7 +139,7 @@ func (s *Service) deliverTG(ctx context.Context) bool {
 	}
 	// Changing the notification switch or recipient increments the revision,
 	// invalidating any queued alerts from the previous configuration.
-	if c.Rev == rev && c.canDeliver() {
+	if c.Rev == rev && c.canDeliver() && (!private || c.acceptsCommands()) {
 		err = errors.New("上一次投递结果未知，请核对聊天记录。")
 		if !uncertain {
 			err = s.sendTG(ctx, c.Live, msg, silent)
@@ -131,13 +153,16 @@ func (s *Service) deliverTG(ctx context.Context) bool {
 		if again {
 			status += " 将重试。"
 		}
-		_, _ = db.ExecContext(ctx, `UPDATE console_notify SET delivery=$3,last_sent=CASE WHEN $4 THEN extract(epoch FROM now())::bigint ELSE last_sent END WHERE owner=$1 AND revision=$2`, owner, rev, status, err == nil)
+		if _, e := db.ExecContext(ctx, `UPDATE console_notify SET delivery=$3,last_sent=CASE WHEN $4 THEN extract(epoch FROM now())::bigint ELSE last_sent END WHERE owner=$1 AND revision=$2`, owner, rev, status, err == nil); e != nil {
+			log.Printf("event=telegram_receipt_failed class=%s", databaseErrorClass(e))
+		}
+		log.Printf("event=telegram_delivery success=%t retry=%t uncertain=%t", err == nil, again, uncertain)
 		if again {
-			_, _ = db.ExecContext(ctx, `UPDATE console_notify_outbox SET sending=false,due=now()+$2*interval '1 second' WHERE id=$1`, id, max(retry.retry, 5<<attempts))
+			_, _ = db.ExecContext(ctx, `UPDATE `+table+` SET sending=false,due=now()+$2*interval '1 second' WHERE id=$1`, id, max(retry.retry, 5<<attempts))
 			return true
 		}
 	}
-	_, _ = db.ExecContext(ctx, "DELETE FROM console_notify_outbox WHERE id=$1", id)
+	_, _ = db.ExecContext(ctx, "DELETE FROM "+table+" WHERE id=$1", id)
 	return true
 }
 
@@ -279,7 +304,7 @@ func (s *Service) pollTG(ctx context.Context, c noticeConfig) error {
 		if err != nil {
 			return err
 		}
-		if err = queueTG(ctx, tx, c, reply, false); err != nil {
+		if err = enqueueTG(ctx, tx, c, reply, false, true); err != nil {
 			return err
 		}
 	}
