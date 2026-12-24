@@ -25,13 +25,13 @@ async function readStops({row, source, key, group}: StopTarget, signal: AbortSig
   // key of the person viewing the group must never widen the set of edits.
   const caller = directory?.keys.find(item => item.id === key);
   const assigned = caller?.models[row.model];
-  const owner = group || directory?.groups.find(item => item.id === assigned && item.model === row.model);
+  const owner = group || directory?.groups.find(item => item.id === assigned && (item.model === row.model || directory.cross_model_groups));
   if (directory && (directory.revision !== state.revision || !caller || (assigned && !owner))) {
     throw new Error("分组或停用规则已变化，请重新读取。");
   }
   const applicableKey = owner ? owner.legacy_key_id : key;
   const rules = state.rules.filter(rule => (!rule.api_key_id || rule.api_key_id === applicableKey) &&
-    (!rule.model || rule.model === row.model) && rule.disabled.includes(row.provider));
+    (!rule.model || rule.model === row.model || rule.model === owner?.model) && rule.disabled.includes(row.provider));
   const stoppedGroup = owner && !owner.legacy_key_id && owner.disabled.includes(row.provider) ? owner : undefined;
   return {revision:state.revision, rules, stoppedGroup, keyName:caller?.name};
 }

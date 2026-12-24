@@ -161,7 +161,7 @@ import { PageBoundary } from "./PageBoundary";
 import type { PriceDrafts } from "./PriceSettings";
 import { hasChannelScope, isRoutingWorkspace, readWorkspace, requestLocation, routingWorkspaceLocation, validLogWindow, workspaceHash } from "./workspaceLocation";
 import { useTheme } from "./theme";
-import { observationGroupID, observationGroupLabels, observationGroupSource, routeGroupsOptions, scopedGroupChannels } from "./routeGroupData";
+import { groupBindings, groupCatalogRows, observationGroupID, observationGroupLabels, observationGroupSource, routeGroupsOptions, scopedGroupChannels } from "./routeGroupData";
 import { channelReadRecovery } from "./channelReadRecovery";
 import { loadManagementModule } from "./workspaceModules";
 import "./dashboard.css";
@@ -788,7 +788,7 @@ export default function Dashboard({
   }));
   const observationOptionsForKey = (keyId: string) => !keyId ? groupChoices : groupChoices.map(({source,directory,options}) => {
     const key = directory.keys.find(key => `${source.id}::${key.id}` === keyId || (selectedSourceId === source.id && key.id === keyId));
-    return {source,directory,options: key ? options.filter(({group}) => key.models[group.model] === group.id) : []};
+    return {source,directory,options: key ? options.filter(({group}) => Object.values(key.models).includes(group.id)) : []};
   });
   const visibleGroupChoices = observationOptionsForKey(filters.keyId);
   const selectedGroup = observationGroup ? visibleGroupChoices.flatMap(({options}) => options).find(item => item.id === observationGroup) : undefined;
@@ -837,7 +837,10 @@ export default function Dashboard({
   const adjustingLegacy = channelView && editingRoutes === view && !observationGroup;
   const adjustingChannels = adjustingLegacy || !!groupOrder.active;
   const canEditRoutes = channelView && !!baseConnection.account && !observationGroup;
-  const boundSortOwners = selectedGroup?.directory.keys.filter(key => key.models[selectedGroup.group.model] === selectedGroup.group.id) ?? [];
+  const bindings = selectedGroup ? groupBindings(selectedGroup.directory.keys,selectedGroup.group) : [];
+  const sharedScope = bindings.some(([,name]) => name !== model) ? JSON.stringify(bindings) : undefined;
+  const publicNames = bindings.filter(([id]) => !keyId || keyId === id || keyId === `${selectedConnectionSource}::${id}`).map(([,name]) => name);
+  const boundSortOwners = !sharedScope && selectedGroup ? selectedGroup.directory.keys.filter(key => key.models[model] === selectedGroup.group.id) : [];
   const boundSortKey = groupWritable && selectedGroup && !selectedGroup.group.legacy_key_id &&
     boundSortOwners.length === 1 && boundSortOwners[0].enabled && !boundSortOwners[0].disabled_models?.includes(selectedGroup.group.model)
     ? `${selectedGroup.source.id}::${boundSortOwners[0].id}` : "";
@@ -958,7 +961,7 @@ export default function Dashboard({
   const effectiveEndpoint = view === "balances" ? "all" : endpoint;
   const effectiveStream = view === "balances" ? "all" : stream;
   const keyRequestStats = useKeyRequestStats(connection, {
-    range: effectiveWindow, model, endpoint: effectiveEndpoint, stream: effectiveStream,
+    range: effectiveWindow, model, endpoint: effectiveEndpoint, stream: effectiveStream, groupBindings: sharedScope,
   }, (channelView || view === "balances") && !invalidGroupScope && (baseConnection.account || keysLoaded), auto);
   const params = channelParams(
     keyId,
@@ -994,7 +997,8 @@ export default function Dashboard({
   // The catalog supplies model choices independent of the selected model.
   const statisticsModel = channelView || view === "overview" ? model : "";
   const metricsParams = channelParams(keyId, effectiveWindow, statisticsModel, effectiveEndpoint, effectiveStream);
-  const metricsKey = ["metrics", connection.session, keyId, effectiveWindow, effectiveEndpoint, effectiveStream, "statistics-v3", statisticsModel];
+  if (sharedScope) metricsParams.set("group_bindings",sharedScope);
+  const metricsKey = ["metrics", connection.session, keyId, effectiveWindow, effectiveEndpoint, effectiveStream, "statistics-v3", statisticsModel,...(sharedScope ? [sharedScope] : [])];
   const metricsQuery = useQuery({
     queryKey: metricsKey,
     ...observationReads,
@@ -1032,14 +1036,19 @@ export default function Dashboard({
     keyId, to: metrics.data?.to,
   }, channelView && detailsAllowed && !keyRemoved && !invalidGroupScope && !noSources && visibleColumns.some(isCapabilityCheck));
   const liveMetrics = useQuery({
-    queryKey: ["live-metrics", connection.session, keyId, effectiveEndpoint, effectiveStream, statisticsModel],
-    queryFn: ({ signal }) =>
-      request<Metrics>(
-        connection,
-        "/v1/channel-metrics?" +
-          channelParams(keyId, "1m", statisticsModel, effectiveEndpoint, effectiveStream),
-        signal,
-      ),
+    queryKey: ["live-metrics", connection.session, keyId, effectiveEndpoint, effectiveStream, statisticsModel,...(sharedScope ? [sharedScope] : [])],
+    queryFn: async ({ signal }) => {
+      const read = (key:string, name:string) => request<Metrics>(connection,
+        "/v1/channel-metrics?" + channelParams(key,"1m",name,effectiveEndpoint,effectiveStream),signal);
+      if (!sharedScope) return read(keyId,statisticsModel);
+      const keys = keyId ? [keyId] : [...new Set(bindings.map(([id]) => id))];
+      const results = await Promise.all(keys.map(async key => {
+        const names = new Set(bindings.filter(([id]) => id === key || `${selectedConnectionSource}::${id}` === key).map(([,name]) => name));
+        const result = await read(key,"");
+        return {...result,data:result.data.filter(row => names.has(row.model)).map(row => ({...row,model:statisticsModel}))};
+      }));
+      return {...results[0],data:results.flatMap(item => item.data),unavailable_sources:results.flatMap(item => item.unavailable_sources ?? [])};
+    },
     enabled:
       scopeReady && !keyRemoved &&
       !invalidGroupScope &&
@@ -1070,7 +1079,7 @@ export default function Dashboard({
     for (const row of liveData?.data || []) {
       if (model && row.model !== model) continue;
       const value = row.stats?.inflight;
-      if (value != null && Number.isSafeInteger(value) && value >= 0) values.set(rowId(row), value);
+      if (value != null && Number.isSafeInteger(value) && value >= 0) values.set(rowId(row), (values.get(rowId(row)) ?? 0) + value);
     }
     return values;
   }, [liveData, model]);
@@ -1104,14 +1113,16 @@ export default function Dashboard({
         : keys.error?.message ||
           (historyInitializing ? undefined : metrics.error?.message) ||
           catalog.error?.message);
+  const groupCatalog = sharedScope && keyId && catalog.data
+    ? {...catalog.data,data:groupCatalogRows(catalog.data.data,publicNames,model)} : catalog.data;
   const rows = useMemo(
     () =>
       (keyRemoved || modelRemoved || sourceRemoved || (observationGroup && !selectedGroup) || (error && !catalog.data))
         ? []
-        : (selectedGroup ? scopedGroupChannels(catalogMetrics(catalog.data,metrics.data), selectedGroup.source.id, selectedGroup.group)
+        : (selectedGroup ? scopedGroupChannels(catalogMetrics(groupCatalog,metrics.data), selectedGroup.source.id, selectedGroup.group)
           : catalogMetrics(catalog.data, metrics.data).filter(row => !model || row.model === model))
           .map(row => channelBilling(row, imported.data)),
-    [catalog.data, metrics.data, model, error, imported.data, keyRemoved, modelRemoved, sourceRemoved, observationGroup, selectedGroup],
+    [catalog.data, groupCatalog, metrics.data, model, error, imported.data, keyRemoved, modelRemoved, sourceRemoved, observationGroup, selectedGroup],
   );
   const canReadQuality = !!baseConnection.account && channelView && detailsAllowed;
   const fingerprints = useModelFingerprints(canReadQuality, observingAccountChannels ? baseConnection.session : undefined);

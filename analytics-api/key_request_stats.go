@@ -46,7 +46,8 @@ func (e *Engine) KeyRequestStats(ctx context.Context, f QueryFilter) (KeyRequest
 	// this denominator. Replayed request events are deduplicated on import by
 	// event_id; caller-supplied request_id may legitimately be reused.
 	where = append(where, "kind='request'", "COALESCE(key_id,'')<>''")
-	for _, entry := range [][2]string{{"model", f.Model}, {"endpoint", f.Endpoint}} {
+	where, args = f.modelScope(where, args)
+	for _, entry := range [][2]string{{"endpoint", f.Endpoint}} {
 		if entry[1] != "" && entry[1] != "all" {
 			where = append(where, entry[0]+"=?")
 			args = append(args, entry[1])
@@ -100,7 +101,7 @@ func (s *Service) keyRequestStats(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid time range", http.StatusBadRequest)
 		return
 	}
-	result, err := s.engine.KeyRequestStats(r.Context(), QueryFilter{SourceIDs: allowed, SourceID: q.Get("source_id"), Range: name, Model: q.Get("model"), Endpoint: q.Get("endpoint"), Stream: q.Get("stream")})
+	result, err := s.engine.KeyRequestStats(r.Context(), QueryFilter{SourceIDs: allowed, SourceID: q.Get("source_id"), Range: name, Model: q.Get("model"), GroupBindings: q.Get("group_bindings"), Endpoint: q.Get("endpoint"), Stream: q.Get("stream")})
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "request statistics unavailable"})
 		return

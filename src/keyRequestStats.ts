@@ -19,6 +19,7 @@ export interface KeyRequestStatsResult {
 export interface KeyRequestScope {
   range: string;
   model: string;
+  groupBindings?: string;
   endpoint?: string;
   stream?: string;
 }
@@ -34,6 +35,7 @@ export async function readKeyRequestStats(
     endpoint: scope.endpoint || "all",
     stream: scope.stream || "all",
   });
+  if (scope.groupBindings) params.set("group_bindings",scope.groupBindings);
   if (connection.sourceId && connection.sourceId !== "all")
     params.set("source_id", connection.sourceId);
   const result = await analyticsRequest<KeyRequestStatsResult>(
@@ -74,6 +76,7 @@ export function useKeyRequestStats(
       scope.model,
       scope.endpoint || "all",
       scope.stream || "all",
+      ...(scope.groupBindings ? [scope.groupBindings] : []),
     ],
     queryFn: ({ signal }) => readKeyRequestStats(connection, scope, signal),
     enabled,

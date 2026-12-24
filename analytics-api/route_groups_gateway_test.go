@@ -365,6 +365,17 @@ func TestRouteGroupsRealGatewayRetention(t *testing.T) {
 	if !strings.Contains(mustJSON(restarted["groups"]), "site-route-") {
 		t.Fatal("site channel did not survive restart")
 	}
+	if restarted["cross_model_groups"] != true {
+		t.Fatal("missing cross-model capability")
+	}
+	alias := call(map[string]any{"revision": restarted["revision"], "operation_id": "alias", "action": "assign", "id": keyID, "model": "public-alias", "group": groups[0].ID, "group_model": "m"}, 200)
+	if alias["persistence_pending"] == true {
+		t.Fatal("shared group not persisted")
+	}
+	stop()
+	stop = start()
+	checkModels(append(slices.Clone(otherModels), "m", "public-alias")...)
+	restarted = verifyOrder()
 	deleted := call(map[string]any{"revision": restarted["revision"], "operation_id": "delete", "action": "delete_key", "id": newKey["id"]}, 200)
 	if deleted["persistence_pending"] == true {
 		t.Fatal("revocation not persisted")

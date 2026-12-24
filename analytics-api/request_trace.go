@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -68,12 +69,18 @@ type RequestTraceResult struct {
 	GeneratedAt int64          `json:"generated_at"`
 }
 
+var traceGroupID = regexp.MustCompile(`^(default|group|imported)-[a-f0-9]{64}$`)
+
 func traceDetails(raw string) map[string]any {
 	var in map[string]any
 	_ = json.Unmarshal([]byte(raw), &in)
 	out := map[string]any{}
 	for name, value := range in {
 		switch name {
+		case "route_group_id":
+			if id, ok := value.(string); ok && traceGroupID.MatchString(id) {
+				out[name] = id
+			}
 		case "max_transport_gap_ms", "max_output_gap_ms":
 			if ms, ok := value.(float64); ok && ms >= 0 {
 				out[name] = ms

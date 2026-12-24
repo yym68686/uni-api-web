@@ -101,7 +101,7 @@
 .routing-model-table :is(td,th).routing-model-toggle { padding-inline: 6px; text-align: center; }
 .routing-model-toggle input { width: 17px; height: 17px; margin: 0; vertical-align: middle; accent-color: var(--accent-fill); }
 .routing-inline-group { display: flex; gap: 5px; align-items: center; min-width: 0; }
-.routing-inline-group select {
+.routing-inline-group select, .routing-group-picker {
   min-width: 0; width: 100%; min-height: 32px; padding: 3px 5px; border-radius: 6px;
   color: var(--ink); background: var(--bg); border: 1px solid var(--line); text-overflow: ellipsis; font: inherit;
 }
@@ -268,3 +268,22 @@
   .routing-scroll { min-height: 112px; }
   .routing-key-list { min-height: 100px; }
 }
+
+.routing-group-picker { display: flex; align-items: center; justify-content: space-between; gap: 4px; text-align: start; }
+.routing-group-picker span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.routing-picker-dialog { --dialog-width: 37rem; height: min(34rem, calc(100dvh - 24px)); }
+.routing-picker-dialog:has(.primary) { height: auto; }
+.routing-picker-body { min-width: 0; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; }
+.routing-picker-body section + section, .routing-picker-body p + p { margin-top: 14px; }
+.routing-picker-body section h3 { color: var(--muted); font-size: 12px; padding: 4px 8px; }
+.routing-picker-body section button {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+  padding: 9px 8px; text-align: start; background: transparent; border: none; border-radius: 7px;
+  font: inherit; color: var(--ink); overflow-wrap: anywhere;
+}
+.routing-picker-body button:hover, .routing-picker-body button:focus-visible { background: var(--subtle); }
+.routing-picker-body button[aria-current=true] { color: var(--accent); background: var(--subtle); }
+.routing-picker-status { margin-inline-end: auto; min-width: 0; max-height: 3rem; overflow: auto; font-size: 12px; }
+.routing-picker-dialog .compact-dialog-footer { flex-wrap: nowrap; }
+.routing-picker-dialog .compact-dialog-footer button { flex: none; }
+.routing-linked-keys li { min-width: 0; max-width: 100%; }

@@ -68,6 +68,7 @@ function auditRouteView(sid, scope) {
     keys:[{id:'fixture-key',name:'演示 Key',prefix:'demo-…1234',enabled:true,protected:true,disabled_models:[],models:Object.fromEntries(routeModels.map((model,i)=>[model,`audit-default-${i}`]))},
       {id:'alternate',name:'实验 Key',prefix:'demo-…5678',enabled:false,protected:false,disabled_models:[],models:{[models[0]]:'custom-experiment'}}],
     providers:{[longName]:routeModels,'备用渠道':routeModels},last_operation:auditRouteOperations.get(scope)||''};
+  if (scope.includes('-alias-')) result.cross_model_groups = true;
   if (scope.includes('-order-')) {
     result.groups[0].channels = observationChannels.map(channel => channel.provider);
     for (const channel of observationChannels) result.providers[channel.provider] = [channel.model];

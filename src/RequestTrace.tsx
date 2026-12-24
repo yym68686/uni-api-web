@@ -684,6 +684,12 @@ export function TraceTimeline({
         <div>
           <small>请求模型</small>
           <strong>{model || "未记录"}</strong>
+          {typeof final?.detail.route_group_id === "string" && <>
+            <small>路由分组 ID</small>
+            <strong title={final.detail.route_group_id}>{final.detail.route_group_id.slice(0,16)}…</strong>
+            <small>上游模型</small>
+            <strong>{final.upstream_model || "未记录"}</strong>
+          </>}
         </div>
         <div>
           <small>网关总耗时</small>

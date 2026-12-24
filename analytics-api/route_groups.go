@@ -28,6 +28,7 @@ type routeGroupMutation struct {
 	Enabled           *bool                        `json:"enabled,omitempty"`
 	TokenVerification *routeGroupTokenVerification `json:"token_verification,omitempty"`
 	Group             json.RawMessage              `json:"group,omitempty"`
+	GroupModel        string                       `json:"group_model,omitempty"`
 	Definition        json.RawMessage              `json:"definition,omitempty"`
 	Channel           string                       `json:"channel_id,omitempty"`
 	Account           string                       `json:"account_id,omitempty"`
@@ -56,6 +57,9 @@ type targetRouteGroup struct {
 // again here so the private restore/export document cannot reach the browser.
 func publicRouting(raw map[string]any, writable, created bool) map[string]any {
 	public := map[string]any{"writable": writable}
+	if raw["cross_model_groups"] == true {
+		public["cross_model_groups"] = true
+	}
 	for _, key := range []string{"revision", "last_operation", "keys", "groups", "providers"} {
 		public[key] = raw[key]
 	}

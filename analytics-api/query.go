@@ -11,6 +11,7 @@ import (
 )
 
 type QueryFilter struct {
+	GroupBindings                                                            string
 	SourceIDs                                                                []string
 	Range, Model, UpstreamModel, Provider, Endpoint, Stream, KeyID, SourceID string
 	Timeseries                                                               bool
@@ -331,6 +332,22 @@ func (e *Engine) rollupWindow(f QueryFilter) (time.Time, int64, []string, []any,
 	return now, startMS, []string{"((" + strings.Join(parts, ") OR (") + "))"}, nil, nil
 }
 
+// Rollups store public model names. Match each alias only for its bound Key
+// and merge the original histograms before computing group percentiles.
+func (f QueryFilter) modelScope(where []string, args []any) ([]string, []any) {
+	if f.GroupBindings != "" {
+		var pairs [][2]string
+		if f.SourceID == "" || f.SourceID == "all" || f.Model == "" || json.Unmarshal([]byte(f.GroupBindings), &pairs) != nil || len(pairs) == 0 {
+			return append(where, "false"), args
+		}
+		return append(where, "(key_id,model) IN (SELECT pair->>0,pair->>1 FROM jsonb_array_elements(?::jsonb) AS pair)"), append(args, mustJSON(pairs))
+	}
+	if f.Model != "" && f.Model != "all" {
+		return append(where, "model=?"), append(args, f.Model)
+	}
+	return where, args
+}
+
 func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryResult, queryErr error) {
 	if err := e.usageProjectionReady(ctx); err != nil {
 		return QueryResult{}, err
@@ -353,7 +370,8 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 	if err != nil {
 		return QueryResult{}, err
 	}
-	for _, entry := range [][2]string{{"provider", f.Provider}, {"model", f.Model}, {"upstream_model", f.UpstreamModel}, {"endpoint", f.Endpoint}, {"key_id", f.KeyID}} {
+	where, args = f.modelScope(where, args)
+	for _, entry := range [][2]string{{"provider", f.Provider}, {"upstream_model", f.UpstreamModel}, {"endpoint", f.Endpoint}, {"key_id", f.KeyID}} {
 		if entry[1] != "" && entry[1] != "all" {
 			where = append(where, entry[0]+"=?")
 			args = append(args, entry[1])
@@ -410,10 +428,14 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 		if err = rows.Scan(&sourceID, &kind, &provider, &model, &upstream, &endpoint, &stream, &outcome, &n, &s.Input, &s.Output, &s.CacheRead, &s.CacheWrite, &s.CacheWrite1h, &s.UsageSamples, &s.CacheSamples, &s.ActualUSD, &s.ActualSamples, &firstValue, &dispatchValue, &s.FirstCount, &s.DispatchCount, &s.FirstSum, &s.DispatchSum, &s.LastMS, &s.LastFirst, &s.LastDispatch, &createdValue, &s.CreatedCount, &s.CreatedSum, &s.LastCreated, &textValue, &s.TextCount, &s.TextSum, &s.LastText, &s.LastCreatedMS, &s.LastTextMS, &duration.n, &duration.sum, &durationValue, &duration.last, &duration.lastAt, &tokenRatioSum, &g.Samples, &g.Transport30, &g.Transport60, &g.Transport120, &g.Output30, &g.Output60, &g.Output120, &g.MaxTransportMS, &g.MaxOutputMS, &receiptCounts, &longInput, &longOutput, &longCacheRead, &longCacheWrite, &longCacheWrite1h); err != nil {
 			return QueryResult{}, err
 		}
-		key := sourceID + "\x00" + provider + "\x00" + model + "\x00" + upstream
+		displayModel := model
+		if f.GroupBindings != "" {
+			displayModel = f.Model
+		}
+		key := sourceID + "\x00" + provider + "\x00" + displayModel + "\x00" + upstream
 		if channels[key] == nil {
 			channels[key] = &channelSummary{}
-			identities[key] = [4]string{sourceID, provider, model, upstream}
+			identities[key] = [4]string{sourceID, provider, displayModel, upstream}
 		}
 		channel := channels[key]
 		if kind == "token_verification" {
@@ -662,7 +684,8 @@ func (e *Engine) attachTimeseries(ctx context.Context, result *QueryResult, f Qu
 		bucket = max(bucket, 86400000)
 		result.BucketSeconds = bucket / 1000
 	}
-	for _, entry := range [][2]string{{"provider", f.Provider}, {"model", f.Model}, {"upstream_model", f.UpstreamModel}, {"endpoint", f.Endpoint}, {"key_id", f.KeyID}} {
+	where, args = f.modelScope(where, args)
+	for _, entry := range [][2]string{{"provider", f.Provider}, {"upstream_model", f.UpstreamModel}, {"endpoint", f.Endpoint}, {"key_id", f.KeyID}} {
 		if entry[1] != "" && entry[1] != "all" {
 			where = append(where, entry[0]+"=?")
 			args = append(args, entry[1])

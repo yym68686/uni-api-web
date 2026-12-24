@@ -363,6 +363,39 @@ try {
     }
     if (!orderOnly) for (const mode of ['success','long','partial','uncertain']) {
       await command('Network.setCookie',{name:'visual_audit_mode',value:mode,url:origin});
+      await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-alias-${width}-${mode}`,url:origin});
+      await command('Page.navigate',{url:origin+'/?alias-layout='+width+'-'+mode+'#view=api-keys&source=source-1'});
+      await until(()=>run("document.querySelectorAll('.routing-keys-table tbody tr').length===2"),'key directory');
+      const before = await bounds();
+      await keyAction('演示 Key','编辑');
+      const picker = '.routing-group-picker[aria-label="gpt-6.2-astra 的路由分组"]';
+      const modelBounds = () => run(`[...document.querySelectorAll('.routing-key-editor-tools,.routing-model-table thead,.routing-model-table tr:has(${picker}),.routing-key-editor .compact-dialog-footer')].map(e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height]})`);
+      await until(()=>run(`document.querySelector('${picker}')?.value==='audit-default-0'`),'group trigger');
+      const stable = await modelBounds();
+      await click('.routing-group-picker','gpt-6.2-astra 的路由分组');
+      await until(()=>run("!!document.querySelector('.routing-picker-dialog input')"),'search box');
+      same(before,await bounds(),`${width}/${mode} open group search`);
+      await change('.routing-picker-dialog input','gpt-6.2-sol');
+      await click('.routing-picker-body button','gpt-6.2-sol · 来源 Key：演示 Key');
+      same(before,await bounds(),`${width}/${mode} confirm cross-model target`);
+      await click('.routing-picker-dialog button','确认切换');
+      await until(()=>run("document.querySelector('.routing-inline-message')?.textContent.includes('正在保存')"),'assignment pending');
+      assert.deepEqual(await modelBounds(),stable);
+      same(before,await bounds(),`${width}/${mode} pending assignment`);
+      if (mode!=='success') {
+        await until(()=>run(`document.querySelector('.routing-inline-message[role=alert]')?.textContent.length > ${mode==='long'?500:3}`),'assignment feedback');
+        assert.equal(await run(`document.querySelector('${picker}').value`),'audit-default-0');
+        assert.deepEqual(await modelBounds(),stable);
+        same(before,await bounds(),`${width}/${mode} assignment response`);
+        if (mode!=='long') await click('.routing-key-editor-receipt button','核对原操作');
+      }
+      if (mode!=='long') await until(()=>run(`document.querySelector('${picker}').value==='audit-default-1'`),'confirmed shared group');
+      assert.deepEqual(await modelBounds(),stable);
+      same(before,await bounds(),`${width}/${mode} assignment settled`);
+      console.log(`PASS ${width}px shared model group ${mode}`);
+    }
+    if (!orderOnly) for (const mode of ['success','long','partial','uncertain']) {
+      await command('Network.setCookie',{name:'visual_audit_mode',value:mode,url:origin});
       await command('Network.setCookie',{name:'visual_audit_route_scope',value:`${runScope}-${width}-${mode}`,url:origin});
       await command('Page.navigate',{url:origin+'/?key-layout='+width+'-'+mode+(mode==='success'?'#view=sources':'#view=api-keys&source=source-1')});
       if(mode==='success') {

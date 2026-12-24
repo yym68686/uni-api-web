@@ -49,7 +49,7 @@ func routingOrderDirectory(ctx context.Context, src controlSource, state map[str
 			paused[model] = true
 		}
 		for model, id := range key.Models {
-			if group, ok := byID[id]; ok && group.Model == model {
+			if group, ok := byID[id]; ok && (group.Model == model || raw["cross_model_groups"] == true) {
 				// For display, a paused model or Key has no serving rank.
 				// For the aggregate writer its persisted assignment still owns
 				// the order, so do not let that writer fall back to legacy rules.
@@ -101,7 +101,7 @@ func (orders *assignedRouteOrders) group(key, model string) (string, targetRoute
 	var owner string
 	ownerField := raw["imported_owner"]
 	if !exists || (len(ownerField) > 0 && json.Unmarshal(ownerField, &owner) != nil) ||
-		json.Unmarshal(raw["model"], &group.Model) != nil || group.Model != model ||
+		json.Unmarshal(raw["model"], &group.Model) != nil || group.Model == "" ||
 		json.Unmarshal(raw["channels"], &group.Channels) != nil || group.Channels == nil ||
 		(len(raw["disabled"]) > 0 && json.Unmarshal(raw["disabled"], &group.Disabled) != nil) {
 		return "", targetRouteGroup{}, errors.New("来源路由分组数据无效")
@@ -120,8 +120,10 @@ func (orders *assignedRouteOrders) importedOwner(key, model string) string {
 
 func (orders *assignedRouteOrders) exclusive(id, key, model string) bool {
 	for other, profile := range orders.keys {
-		if other != key && profile.Models[model] == id {
-			return false
+		for alias, binding := range profile.Models {
+			if binding == id && (other != key || alias != model) {
+				return false
+			}
 		}
 	}
 	return true
@@ -134,7 +136,7 @@ func (orders *assignedRouteOrders) replace(key, model, id string, before, after 
 	if err != nil {
 		return err
 	}
-	if id == "" || currentID != id || !orders.exclusive(id, key, model) {
+	if id == "" || group.Model != model || currentID != id || !orders.exclusive(id, key, model) {
 		return errors.New("分组绑定已变化或由多个 Key 使用，请在分组中统一调整")
 	}
 	if !slices.Equal(group.Channels, before) || len(before) != len(after) {
@@ -162,6 +164,11 @@ func (orders *assignedRouteOrders) apply(key, model string, moves []routeMove, a
 	id, group, err := orders.group(key, model)
 	if err != nil || id == "" {
 		return false, err
+	}
+	// A public alias cannot add a channel whose mapping is only for the
+	// alias, or silently change the order of a different model's group.
+	if group.Model != model {
+		return true, errors.New("此模型已绑定其他模型的分组，请在分组中统一调整")
 	}
 	members := slices.Clone(group.Channels)
 	disabled := slices.Clone(group.Disabled)
@@ -198,6 +205,13 @@ func (orders *assignedRouteOrders) apply(key, model string, moves []routeMove, a
 	next := orderedRouteMoves(members, selected)
 	if slices.Equal(next, group.Channels) && slices.Equal(disabled, group.Disabled) {
 		return true, nil
+	}
+	for _, profile := range orders.keys {
+		for alias, binding := range profile.Models {
+			if binding == id && alias != model {
+				return true, errors.New("多个模型共享此分组，请在分组中统一调整")
+			}
+		}
 	}
 	if other := orders.touched[id]; other != "" && other != key {
 		return true, errors.New("多个 Key 使用同一分组且请求的顺序不同，请在分组中统一调整")

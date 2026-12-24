@@ -4,7 +4,7 @@ import { useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent,
 import { ApiError, controlRequest } from "./api";
 import { CompactDialogHeader } from "./CompactDialog";
 import { customChannelProvider, customChannelsOptions } from "./customChannels";
-import { CircleCheck, Copy, KeyRound, Layers, Plus, RefreshCw, Search, Settings } from "./icons";
+import { ChevronDown, CircleCheck, Copy, KeyRound, Layers, Plus, RefreshCw, Search, Settings } from "./icons";
 import { IntentMenu } from "./IntentMenu";
 import { invalidateModelRoutes, legacyRoute, modelRouteWrites, type ModelAction } from "./modelRouteWrites";
 import { SUB_MODELS } from "./sub2apiModels";
@@ -47,6 +47,75 @@ function KeyState({callingKey}: {callingKey: CallingKey}) {
 function RoutingSearch({label, value, onChange}: {label:string;value:string;onChange:(value:string)=>void}) {
   return <label className="routing-search"><Search /><input type="search" aria-label={label} placeholder={label} value={value}
     onChange={event => onChange(event.target.value)} /></label>;
+}
+
+type GroupChoice = {group:RoutingGroup; text:string};
+
+function GroupPicker({model,groupID,choices,disabled,revision,choose}:{
+  model:string; groupID?:string; choices:GroupChoice[]; disabled:boolean; revision:string; choose:(group:RoutingGroup)=>void;
+}) {
+  const [opened,setOpened] = useState("");
+  const [query,setQuery] = useState("");
+  const [pending,setPending] = useState<GroupChoice>();
+  const current = choices.find(item => item.group.id === groupID);
+  const changed = !!opened && revision !== opened;
+  const close = () => {setOpened("");setQuery("");setPending(undefined);};
+  const submit = (choice:GroupChoice) => {
+    if (disabled || changed || choice.group.id === groupID) return;
+    close();
+    choose(choice.group);
+  };
+  const visible = opened ? choices.filter(({group,text}) => matches(query,group.model,text)) : [];
+  return <Dialog.Root open={!!opened} onOpenChange={open => open ? setOpened(revision) : close()}>
+    <Dialog.Trigger asChild>
+      <button type="button" className="routing-group-picker" disabled={disabled} value={groupID}
+        aria-label={`${model} 的路由分组`} title={current?.text}>
+        <span>{current?.text ?? "分组不可用"}</span><ChevronDown aria-hidden="true" />
+      </button>
+    </Dialog.Trigger>
+    <Dialog.Portal><Dialog.Overlay className="dialog-overlay" />
+      <Dialog.Content className="guide-dialog compact-dialog routing-workspace routing-picker-dialog">
+        <CompactDialogHeader context={`对外模型 · ${model}`}>{pending ? "确认切换分组" : "选择路由分组"}</CompactDialogHeader>
+        {!pending && <div className="routing-key-editor-tools">
+          <RoutingSearch label="搜索分组、模型或 Key" value={query} onChange={setQuery} />
+        </div>}
+        <div className="compact-dialog-scroll routing-picker-body">
+          {pending ? <>
+            <p>将 <strong>{model}</strong> 的请求全部交给 <strong>{pending.text}</strong>。</p>
+            <p>按目标模型 <strong>{pending.group.model}</strong> 的渠道映射转发。对外名称和开放状态保持不变。</p>
+            {pending.group.legacy_key_id && <p>目标分组沿用旧路由。切换后会固定当前渠道顺序，也会影响原来使用该组的 Key。</p>}
+            {!pending.group.channels.some(channel => !pending.group.disabled.includes(channel)) &&
+              <p>目标分组暂无启用的渠道，请求将无法转发。</p>}
+          </> : <>
+            {[true,false].map(same => {
+              const section = visible.filter(item => (item.group.model === model) === same);
+              return section.length > 0 && <section key={String(same)}>
+                <h3>{same ? "同模型分组" : "其他模型分组"}</h3>
+                {section.map(choice => {
+                  const selected = choice.group.id === groupID;
+                  return <button key={choice.group.id} type="button" aria-current={selected}
+                    disabled={changed || disabled} onClick={() => {
+                      if (selected) close();
+                      else if (!same || current?.group.model !== model || choice.group.legacy_key_id) setPending(choice);
+                      else submit(choice);
+                    }}>
+                    <span>{choice.text}</span>{selected && <CircleCheck aria-label="当前分组" />}
+                  </button>;
+                })}
+              </section>;
+            })}
+            {!visible.length && <p>没有匹配的分组。</p>}
+          </>}
+        </div>
+        <div className="compact-dialog-footer">
+          <span className="routing-picker-status" role="status">{changed && "配置已更新，请关闭后重新选择。"}</span>
+          <Dialog.Close className="button small">取消</Dialog.Close>
+          {pending && <button type="button" className="button small primary"
+            disabled={changed || disabled} onClick={() => submit(pending)}>确认切换</button>}
+        </div>
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
 }
 
 type RoutingWorkspaceProps = {
@@ -178,7 +247,7 @@ export function RouteGroupSettings({source, sourceName, user, page, close, resto
   const jobs = [modelWrite.active,modelWrite.unconfirmed,...modelWrite.queued].filter(job => job !== undefined);
   const modelHasJob = (id:string, model:string, action:ModelAction["action"]) =>
     jobs.some(job => job.action.id === id && job.action.model === model && job.action.action === action);
-  const {groups,keys,byID,byModel,keyNames,keyLabels,assignedKeys,keyRoutes,enabledCounts} = useMemo(() => {
+  const {groups,keys,byID,keyNames,keyLabels,assignedKeys,keyRoutes,enabledCounts} = useMemo(() => {
     const groups = current?.groups ?? [];
     const keys = current?.keys ?? [];
     const keyRoutes = new Map(keys.map(key => [key.id, Object.entries(key.models).filter(([,id]) => id !== null).sort(([a],[b]) => a.localeCompare(b))]));
@@ -189,11 +258,6 @@ export function RouteGroupSettings({source, sourceName, user, page, close, resto
       if (groupKeys) groupKeys.push(key);
       else assignedKeys.set(id, [key]);
     }
-    const byModel = new Map<string, RoutingGroup[]>();
-    for (const group of groups) {
-      const list = byModel.get(group.model);
-      if (list) list.push(group); else byModel.set(group.model,[group]);
-    }
     const enabledCounts = new Map(keys.map(key => {
       const disabled = new Set(key.disabled_models);
       return [key.id,keyRoutes.get(key.id)?.filter(([model]) => !disabled.has(model)).length ?? 0];
@@ -201,13 +265,14 @@ export function RouteGroupSettings({source, sourceName, user, page, close, resto
     const nameCounts = new Map<string,number>();
     for (const key of keys) nameCounts.set(key.name,(nameCounts.get(key.name) ?? 0) + 1);
     const keyLabels = new Map(keys.map((key,index) => [key.id,nameCounts.get(key.name) === 1 ? key.name : `${key.name}（#${index+1} · ${key.prefix}）`]));
-    return {groups,keys,keyRoutes,assignedKeys,byModel,enabledCounts,keyLabels,byID:new Map(groups.map(group => [group.id,group])),keyNames:new Map(keys.map(key => [key.id,key.name]))};
+    return {groups,keys,keyRoutes,assignedKeys,enabledCounts,keyLabels,byID:new Map(groups.map(group => [group.id,group])),keyNames:new Map(keys.map(key => [key.id,key.name]))};
   }, [current]);
   const candidateGroups = groups.filter(group => !channel || channel.models.includes(group.model));
   const groupModels = [...new Set(candidateGroups.map(group => group.model))].sort();
   const visibleGroups = candidateGroups.filter(group => (!groupModel || group.model === groupModel) &&
     (!filterKey || assignedKeys.get(group.id)?.some(key => key.id === filterKey)) &&
-    (matches(groupSearch,group.name,group.model,keyNames.get(group.legacy_key_id || "") || "") ||
+    (matches(groupSearch,group.name,group.model,keyNames.get(group.source_key_id || group.legacy_key_id || "") || "") ||
+      assignedKeys.get(group.id)?.some(key => Object.entries(key.models).some(([model,id]) => id === group.id && matches(groupSearch,model))) ||
       group.channels.some(channel => matches(groupSearch,channel))))
     .sort((a,b) => a.model.localeCompare(b.model) || a.name.localeCompare(b.name));
   const visibleKeys = keys.filter(key => matches(keySearch,key.name,key.prefix));
@@ -221,8 +286,27 @@ export function RouteGroupSettings({source, sourceName, user, page, close, resto
     const imported = candidate && (byID.get(candidate.id) ?? candidate);
     return {model,binding,imported,group:binding ? byID.get(binding) : imported};
   }) : [];
+  // Build one searchable directory per Key. Only the opened picker renders the list.
+  const choices = useMemo(() => {
+    if (!selectedKey) return [];
+    const imported = Object.values(selectedKey.imported_models ?? {}).filter(item => !byID.has(item.id));
+    const all = [...groups,...imported].sort((a,b) => a.model.localeCompare(b.model) || a.name.localeCompare(b.name));
+    const counts = new Map<string,number>();
+    const items = all.map(group => {
+      const isImported = selectedKey.imported_models?.[group.model]?.id === group.id;
+      const source = group.source_key_id || group.legacy_key_id || (isImported ? selectedKey.id : undefined);
+      const users = assignedKeys.get(group.id)?.map(key => keyLabels.get(key.id));
+      const origin = source ? `来源 Key：${keyLabels.get(source) ?? "不在当前列表"}` : users?.length ? `使用 Key：${users.join("、")}` : "未绑定 Key";
+      const name = routeGroupDisplayName(group);
+      const label = current?.cross_model_groups && name !== group.model ? `${name} · ${group.model}` : name;
+      const text = `${label} · ${origin}${isImported ? " · 已接入渠道" : ""}`;
+      counts.set(text,(counts.get(text) ?? 0)+1);
+      return {group,text};
+    });
+    return items.map((item,index) => counts.get(item.text) === 1 ? item : {...item,text:`${item.text}（分组 #${index+1}）`});
+  },[current,selectedKey,groups,byID,assignedKeys,keyLabels]);
   const paused = new Set(selectedKey?.disabled_models);
-  const visibleRoutes = selectedRoutes.filter(({model,group}) => matches(modelSearch,model,group?.name || ""));
+  const visibleRoutes = selectedRoutes.filter(({model,group}) => matches(modelSearch,model,group?.name || "",group?.model || ""));
   const inspected = byID.get(inspectID) || selectedRoutes.find(({group}) => group?.id === inspectID)?.group;
   const modelWritable = !!current?.writable && !query.isError && !busy && !pending;
   const writable = modelWritable && !modelWriting && !inlineConfirm;
@@ -378,21 +462,8 @@ export function RouteGroupSettings({source, sourceName, user, page, close, resto
               <tbody>{visibleRoutes.map(({model,binding,imported,group}) => {
                 const groupID = binding || imported?.id;
                 const groupName = group && routeGroupDisplayName(group);
-                const options = (byModel.get(model) ?? []).filter(item => item.id !== imported?.id);
-                if (imported) options.unshift(imported);
-                const labels = options.map(item => {
-                  const isImported = item.id === imported?.id;
-                  const source = item.source_key_id || item.legacy_key_id || (isImported ? selectedKey.id : undefined);
-                  const users = assignedKeys.get(item.id)?.map(key => keyLabels.get(key.id));
-                  const origin = source ? `来源 Key：${keyLabels.get(source) ?? "不在当前列表"}` : users?.length
-                    ? `使用 Key：${users.join("、")}` : "未绑定 Key";
-                  return `${routeGroupDisplayName(item)} · ${origin}${isImported ? " · 已接入渠道" : ""}`;
-                });
-                const counts = new Map<string,number>();
-                for (const label of labels) counts.set(label,(counts.get(label) ?? 0) + 1);
-                const optionLabels = options.map((item,index) => ({id:item.id,
-                  text:counts.get(labels[index]) === 1 ? labels[index] : `${labels[index]}（分组 #${index+1}）`}));
-                const selectedLabel = optionLabels.find(item => item.id === groupID)?.text;
+                const optionLabels = current?.cross_model_groups ? [] : choices.filter(item => item.group.model === model);
+                const selectedLabel = optionLabels.find(item => item.group.id === groupID)?.text;
                 const assigning = modelHasJob(selectedKey.id,model,"assign");
                 const toggling = modelHasJob(selectedKey.id,model,"model_status");
                 return <tr key={model}><td className="routing-model-toggle"><input type="checkbox" aria-label={`对外开放 ${model}`}
@@ -404,7 +475,11 @@ export function RouteGroupSettings({source, sourceName, user, page, close, resto
                   }} /></td>
                   <th scope="row" className="routing-identifier">{model}</th>
                   <td><div className="routing-inline-group">
-                    <select aria-label={`${model} 的路由分组`} title={selectedLabel} value={groupID} disabled={!modelWritable || assigning || (!binding && !canManageModelStatus)}
+                    {current?.cross_model_groups ? <GroupPicker model={model} groupID={groupID} choices={choices} revision={current.revision}
+                      disabled={!modelWritable || assigning || (!binding && !canManageModelStatus)}
+                      choose={target => runModelAction({action:"assign",id:selectedKey.id,model,group:target.id,
+                        ...(target.model !== model ? {group_model:target.model} : {}),...(!binding ? {enabled:false} : {})})} />
+                    : <select aria-label={`${model} 的路由分组`} title={selectedLabel} value={groupID} disabled={!modelWritable || assigning || (!binding && !canManageModelStatus)}
                       onChange={event => {
                         const target = byID.get(event.target.value);
                         if (!current || !target || target.model !== model || target.id === groupID) return;
@@ -416,8 +491,8 @@ export function RouteGroupSettings({source, sourceName, user, page, close, resto
                         } else runModelAction(action);
                       }}>
                       {!group && <option value={groupID} disabled>分组不可用</option>}
-                      {optionLabels.map(item => <option key={item.id} value={item.id}>{item.text}</option>)}
-                    </select>
+                      {optionLabels.map(item => <option key={item.group.id} value={item.group.id}>{item.text}</option>)}
+                    </select>}
                     {group && <button type="button" className="routing-text-button routing-inline-inspect" title="查看分组"
                       aria-label={`查看分组 ${groupName}${groupName === model ? "" : `（${model}）`}`}
                       onClick={event => inspectGroup(group.id,event.currentTarget)}><Layers /></button>}
@@ -518,12 +593,15 @@ function GroupInspection({group,keys,close,restoreFocus,onCustom}: {group:Routin
   return <Dialog.Root open onOpenChange={open => {if (!open) close();}}><Dialog.Portal>
     <Dialog.Overlay className="dialog-overlay" />
     <Dialog.Content className="guide-dialog compact-dialog routing-inspect-dialog" onCloseAutoFocus={event => {event.preventDefault();restoreFocus();}}>
-      <CompactDialogHeader context={`对外模型：${group.model}`}>路由分组详情</CompactDialogHeader>
+      <CompactDialogHeader context={`路由模型：${group.model}`}>路由分组详情</CompactDialogHeader>
       <div className="compact-dialog-scroll routing-inspect-body">
         <h3>{routeGroupDisplayName(group)}</h3>
         <p>{group.legacy_key_id ? "沿用旧路由策略。下方为已配置的渠道顺序。" : "按下列顺序尝试可用渠道。"}</p>
         <h4>使用此分组的 Key（{keys.length}）</h4>
-        {keys.length ? <ul className="routing-linked-keys">{keys.map(key => <li key={key.id}>{key.name}{!key.enabled && " · 已停用"}</li>)}</ul> : <p>暂无 Key 使用。</p>}
+        {keys.length ? <ul className="routing-linked-keys">{keys.map(key => <li key={key.id}><strong>{key.name}{!key.enabled && " · 已停用"}</strong>
+          {Object.entries(key.models).filter(([,id]) => id === group.id).map(([model]) =>
+            <div key={model}>{model}{key.disabled_models?.includes(model) && " · 未开放"}</div>)}
+        </li>)}</ul> : <p>暂无 Key 使用。</p>}
         <h4>渠道顺序（{group.channels.length}）</h4>
         {group.channels.length ? <ol className="routing-order routing-inspect-order">{group.channels.map((name,index) => <li key={name}>
           <span className="routing-order-index">{index+1}</span><span className="routing-identifier">{name}</span>
@@ -662,7 +740,7 @@ function EditRouting({edit,current,savedRevision,busy,pending,feedback,close,rec
       </label>
     </>}
       {initial?.legacy_key_id && <p className="dialog-field-full">保存后改用此分组的固定顺序，不再跟随该模型的旧 Key 路由、权重或嵌套 Key 限流。</p>}
-      <p className="dialog-field-full routing-edit-note">这个分组有 {current.keys.filter(key => model && initial?.id && key.models[model] === initial.id).length} 个 Key 使用。组内停用不会影响该渠道在其他分组中的状态。</p>
+      <p className="dialog-field-full routing-edit-note">这个分组有 {current.keys.filter(key => initial?.id && Object.values(key.models).includes(initial.id)).length} 个 Key 使用。组内停用不会影响该渠道在其他分组中的状态。</p>
       <label className="dialog-field">可加入的渠道<select value={candidate} onChange={event => setCandidate(event.target.value)}>
         <option value="">选择渠道</option>
         {available.map(item => <option key={item} value={item}>{item}</option>)}

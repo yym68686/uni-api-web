@@ -428,3 +428,63 @@ it.each(["partial","unknown"])("reconciles a %s create without sending a second 
   expect(mutations.map(body=>body.action)).toEqual(["create_key","reconcile"]);
   expect(mutations[1].operation_id).toBe(mutations[0].operation_id);
 });
+
+it("searches other models, confirms a shared group and lists both names without opening a paused alias", async () => {
+  const short = "claude-haiku-4-5", dated = short+"-20251001";
+  const initial = {...base,cross_model_groups:true,
+    keys:[{...base.keys[0],models:{[short]:"short",[dated]:"dated"},disabled_models:[short]}],
+    groups:[{...base.groups[0],id:"short",name:short+"default",model:short},
+      {...base.groups[0],id:"dated",name:dated+"default",model:dated}]};
+  const next = {...initial,revision:"r2",keys:[{...initial.keys[0],models:{[short]:"dated",[dated]:"dated"}}]};
+  const {mutations} = setup(()=>Response.json(next),initial);
+  const editor = await openKey();
+  const trigger = editor.getByRole("button",{name:short+" 的路由分组"});
+  fireEvent.click(trigger);
+  const dialog = within(await screen.findByRole("dialog",{name:"选择路由分组"}));
+  fireEvent.change(dialog.getByRole("searchbox"),{target:{value:"20251001"}});
+  expect(dialog.queryByText("同模型分组")).toBeNull();
+  fireEvent.click(dialog.getByRole("button",{name:/20251001/}));
+  expect(mutations).toHaveLength(0);
+  expect(dialog.getByText(/固定当前渠道顺序/)).toBeVisible();
+  fireEvent.click(dialog.getByRole("button",{name:"取消"}));
+  expect(mutations).toHaveLength(0);
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button",{name:/20251001 · 来源/}));
+  fireEvent.click(screen.getByRole("button",{name:"确认切换"}));
+  await editor.findByText("已保存并核对。");
+  expect(mutations).toEqual([expect.objectContaining({action:"assign",id:"k",model:short,group:"dated",group_model:dated})]);
+  expect(mutations[0]).not.toHaveProperty("enabled");
+  expect(trigger).toHaveTextContent(dated);
+  expect(editor.getByRole("checkbox",{name:"对外开放 "+short})).not.toBeChecked();
+  fireEvent.click(editor.getByRole("button",{name:"查看分组 "+dated}));
+  const links = document.querySelector(".routing-linked-keys")!;
+  expect(links).toHaveTextContent(short+" · 未开放");
+  expect(links).toHaveTextContent(dated);
+});
+
+it.each(["long","partial","unknown","mismatch"])("keeps the original route until a cross-model %s response is resolved",async mode => {
+  const initial = {...overview,cross_model_groups:true};
+  const next = {...initial,revision:"r2",keys:[{...initial.keys[0],models:{m:"g-other"}},initial.keys[1]]};
+  const {mutations} = setup(body => {
+    if (body.action === "reconcile") return Response.json(next);
+    if (mode==="long") return Response.json({message:"渠道不可用".repeat(500)},{status:400});
+    if (mode==="partial") return Response.json({...next,persistence_pending:true});
+    if (mode==="mismatch") return Response.json({...next,groups:base.groups});
+    return Response.json({message:"回执未收到",code:"routing_unconfirmed"},{status:503});
+  },initial);
+  const editor = await openKey();
+  const trigger=editor.getByRole("button",{name:"m 的路由分组"});
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button",{name:/实验分组 · other/}));
+  fireEvent.click(screen.getByRole("button",{name:"确认切换"}));
+  await editor.findByRole("alert");
+  expect(trigger).toHaveValue("g");
+  if(mode==="long") {
+    expect(editor.queryByRole("button",{name:"核对原操作"})).toBeNull();
+    return;
+  }
+  fireEvent.click(editor.getByRole("button",{name:"核对原操作"}));
+  await editor.findByText("已保存并核对。");
+  expect(trigger).toHaveValue("g-other");
+  expect(mutations[1]).toMatchObject({action:"reconcile",operation_id:mutations[0].operation_id});
+});

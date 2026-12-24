@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestRoutingOrderUsesTheActiveGroupAndExactProvider(t *testing.T) {
@@ -102,5 +104,51 @@ func TestSiteSaveMovesExactImportIntoItsOnlyServingGroup(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(group.Channels, []string{vertex, "sub102522", other}) || !reflect.DeepEqual(group.Disabled, []string{"sub102522"}) ||
 		len(saved.Rules) != 1 || saved.Rules[0].KeyID != "another-key" {
 		t.Fatal("save did not update just the active group and remove the obsolete second order", group, saved.Rules, err)
+	}
+}
+
+func TestPublicAliasesShareOrderButCannotChangeItViaSingleModelEditors(t *testing.T) {
+	snapshot := retainedSnapshot{Routing: json.RawMessage(`{"keys":{"one":{"models":{"short":"g","dated":"g"}}},"groups":{"g":{"model":"dated","channels":["a","b"],"disabled":[]}}}`)}
+	orders, err := readAssignedRouteOrders(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, group, err := orders.group("one", "short")
+	if err != nil || id != "g" || group.Model != "dated" || orders.exclusive(id, "one", "dated") {
+		t.Fatal(id, group, err)
+	}
+	for _, name := range []string{"short", "dated"} {
+		if _, err = orders.apply("one", name, []routeMove{{Provider: "b", Model: name, Position: 1}}, nil); err == nil || orders.dirty {
+			t.Fatal("unexpected implicit group edit", name, err)
+		}
+	}
+}
+
+func TestCrossModelGroupAggregatesOnlyTheBoundPairs(t *testing.T) {
+	e := stateTestEngine(t)
+	ctx := context.Background()
+	at := time.Now().UTC().Add(-time.Minute).UnixMilli()
+	facts := []Fact{}
+	for i, pair := range [][2]string{{"k", "short"}, {"k", "dated"}, {"other", "short"}, {"other", "dated"}} {
+		for _, kind := range []string{"request", "attempt"} {
+			facts = append(facts, Fact{Schema: 1, EventID: fmt.Sprint(kind, i), Kind: kind, SourceID: "s", KeyID: pair[0], Model: pair[1], UpstreamModel: "real", Provider: "a", AtMS: at, Status: 200, Outcome: "success"})
+		}
+	}
+	if err := e.Import(ctx, "group", "v1", facts); err != nil {
+		t.Fatal(err)
+	}
+	f := QueryFilter{Range: "1h", SourceIDs: []string{"s"}, SourceID: "s", Model: "dated", GroupBindings: `[["k","short"],["k","dated"],["other","dated"]]`}
+	result, err := e.Query(ctx, f)
+	if err != nil || len(result.Data) != 1 || result.Data[0].Model != "dated" || fmt.Sprint(result.Data[0].Stats["success"]) != "3" {
+		t.Fatal(result.Data, err)
+	}
+	counts, err := e.KeyRequestStats(ctx, f)
+	if err != nil || counts.Total.Requests != 3 {
+		t.Fatal(counts, err)
+	}
+	f.KeyID = "k"
+	result, err = e.Query(ctx, f)
+	if err != nil || len(result.Data) != 1 || fmt.Sprint(result.Data[0].Stats["success"]) != "2" {
+		t.Fatal(result.Data, err)
 	}
 }

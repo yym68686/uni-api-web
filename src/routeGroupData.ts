@@ -15,6 +15,7 @@ export type CallingKey = {
 export type RouteGroups = {
   revision: string; writable: boolean; groups: RoutingGroup[];
   keys: CallingKey[]; providers: Record<string, string[]>;
+  cross_model_groups?: boolean;
   last_operation?: string;
   persistence_pending?: boolean; created?: { id: string; secret: string };
 };
@@ -89,4 +90,22 @@ export function scopedGroupChannels(rows: Channel[], source: string, group: Rout
   return rows.filter(row => row.source_id === source && row.model === group.model && ranks.has(row.provider))
     .sort((a,b) => ranks.get(a.provider)! - ranks.get(b.provider)!)
     .map(row => disabled.has(row.provider) ? {...row, eligible:false, reason:"temporarily_disabled"} : row);
+}
+
+// Keep Key/model pairs together. A different Key can use the same public
+// name for another group, including one with the very same providers.
+export function groupBindings(keys:CallingKey[],group:RoutingGroup) {
+  return keys.flatMap(key => Object.entries(key.models)
+    .filter(([,id]) => id === group.id)
+    .map(([model]) => [key.id,model] as const));
+}
+
+export function groupCatalogRows(rows:Channel[], models:string[], target:string) {
+  const allowed = new Set(models);
+  const seen = new Set<string>();
+  return rows.flatMap(row => {
+    if (!allowed.has(row.model) || seen.has(row.provider)) return [];
+    seen.add(row.provider);
+    return [{...row,model:target}];
+  });
 }

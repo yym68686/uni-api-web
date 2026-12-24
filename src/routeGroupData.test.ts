@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { observationGroupID, observationGroupLabels, type CallingKey, type RoutingGroup } from "./routeGroupData";
+import { groupBindings, groupCatalogRows, observationGroupID, observationGroupLabels, type CallingKey, type RoutingGroup } from "./routeGroupData";
 
 const group = (id: string, extra: Partial<RoutingGroup> = {}): RoutingGroup => ({id,model:"neon",name:"neondefault",channels:[],disabled:[],...extra});
 const key = (id: string, name: string, models: CallingKey["models"] = {}): CallingKey =>
@@ -33,4 +33,14 @@ it("hides a common Key only across the offered groups, without merging duplicate
   expect(labelsFor([...groups,group("other",{source_key_id:"other"})],keys)).toEqual([
     "neon · 0-0（分组 #2）","neon · 0-0（分组 #1）","carbon · 0-0","neon · gemini2b",
   ]);
+});
+
+
+it("keeps each binding scoped to its Key and shows a shared channel only once", () => {
+  const bindings = groupBindings([key("a","A",{short:"g",dated:"g"}), key("b","B",{short:"other",dated:"g"})], group("g",{model:"dated"}));
+  expect(bindings).toEqual([["a","short"],["a","dated"],["b","dated"]]);
+  const rows = ["short","dated","other"].map(model => ({provider:"p",model,upstream_model:"actual"})) as import("./types").Channel[];
+  expect(groupCatalogRows(rows,["short","dated"],"dated")).toEqual([rows[1]]);
+  expect(groupCatalogRows(rows.slice(0,1),["short"],"dated")).toEqual([rows[1]]);
+  expect(groupCatalogRows(rows.slice(0,1),["dated"],"dated")).toEqual([]);
 });
