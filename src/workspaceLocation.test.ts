@@ -2,6 +2,14 @@ import { expect, it } from "vitest";
 import { defaultFilters } from "./preferences";
 import { readWorkspace, requestLocation, routingWorkspaceLocation, workspaceHash } from "./workspaceLocation";
 
+it("only opens a recharge link in account mode on the balance page", () => {
+  const hash = "#view=balances&recharge=sub_-1_2";
+  expect(readWorkspace(hash,true).recharge).toBe("sub_-1_2");
+  expect(readWorkspace(hash,false).recharge).toBeNull();
+  expect(readWorkspace("#view=sources&recharge=sub_1",true).recharge).toBeNull();
+  expect(readWorkspace("#view=balances&recharge=https%3A%2F%2Fexample.org",true).recharge).toBeNull();
+});
+
 it("round trips shareable workspace context without free-text diagnostic input or credentials", () => {
   const filters = {...defaultFilters, sourceId:"source-a", keyId:"source-a::opaque", model:"model-a", provider:"channel-a",
     balanceThreshold:"3.25", search:"private free text", failureReason:"upstream_http_429"};

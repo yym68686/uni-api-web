@@ -71,6 +71,10 @@
 .tg-panel .tg-actions > input[type="search"] {
   width: min(16rem, 100%);
 }
+.tg-wallet-count {
+  min-width: 9em;
+  font-variant-numeric: tabular-nums;
+}
 .tg-busy {
   flex: 0 0 76px;
   height: 20px;

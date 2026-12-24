@@ -11,6 +11,38 @@ import { readWorkspace, workspaceHash } from "./workspaceLocation";
 import { clearOverviewProfitSnapshots } from "./overviewProfitSnapshot";
 import { observationGroupID } from "./routeGroupData";
 
+it("opens the linked wallet's recharge settings without placing an order", async () => {
+  const recharge: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input),location.origin);
+    if (url.pathname.endsWith("/auth/me")) return Response.json({enabled:true,authenticated:true,username:"wallet-owner"});
+    if (url.pathname.endsWith("/sources")) return Response.json({data:[{id:"primary",name:"primary"}]});
+    if (url.pathname.endsWith("/sub2api/accounts")) return Response.json({data:["sub_a","sub_b"].map(id=>({id,name:id,base:"https://site.example",provider_kind:"newapi",targets:[]}))});
+    if (url.pathname.includes("/recharge/")) {
+      recharge.push((init?.method || "GET")+" "+url.pathname);
+      return Response.json(url.pathname.endsWith("/settings") ? {config:{},supported:false} : {jobs:[]});
+    }
+    return Response.json({data:[],can_inspect_all:true,total:emptyStats(),from:100,to:200,coverage:"full"});
+  }));
+  history.replaceState(null,"","#view=balances&recharge=sub_b");
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const app = render(<QueryClientProvider client={client}><MotionConfig reducedMotion="always"><LazyMotion features={domAnimation}><Tooltip.Provider><App /></Tooltip.Provider></LazyMotion></MotionConfig></QueryClientProvider>);
+  try {
+    const link = await screen.findByRole("link",{name:"打开原站钱包"},{timeout:6000});
+    expect(link).toHaveAttribute("href","https://site.example/wallet");
+    expect(screen.getByRole("link",{name:"旧版充值页"})).toHaveAttribute("href","https://site.example/console/topup");
+    expect(recharge.length).toBeGreaterThan(0);
+    expect(recharge.every(r => r.startsWith("GET /analytics/v1/sub2api/accounts/sub_b/recharge/"))).toBe(true);
+    await userEvent.setup().click(screen.getByRole("button",{name:"关闭站点设置"}));
+    await waitFor(()=>expect(screen.queryByRole("dialog")).toBeNull());
+  } finally {
+    app.unmount();
+    client.clear();
+    history.replaceState(null,"","#view=channels");
+    vi.unstubAllGlobals();
+  }
+});
+
 it("narrows routing groups and statistics by API Key without conflating sources", async () => {
   const model = "gpt-a";
   const sources = ["east","west"].map(id => ({id,name:id,has_storage:true}));

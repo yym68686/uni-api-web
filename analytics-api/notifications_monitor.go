@@ -13,9 +13,57 @@ import (
 )
 
 type signalTG struct {
-	subject, summary string
-	level            int
-	hold             bool
+	subject, summary       string
+	level                  int
+	hold                   bool
+	needsRate, missingRate bool
+}
+
+// Producer restarts set a conservative coverage boundary, even when both
+// exporters overlap and no records were dropped. Keep the 503 data uncertain
+// without paging on this alone. Actual gaps and missed heartbeats are urgent.
+type ingestHealth struct {
+	received, boundary            int64
+	pending, newEpoch, readFailed bool
+}
+
+func (h ingestHealth) signal(src string, now, start int64) signalTG {
+	s := signalTG{subject: "health", summary: src + " · 请求采集"}
+	switch {
+	case h.received > 0 && now-h.received >= 90000:
+		s.level = 2
+		s.summary += "心跳中断超过 90 秒"
+	case h.boundary > start && !h.newEpoch:
+		s.level = 2
+		s.summary += "窗口有缺口"
+	case h.readFailed || h.received == 0:
+		s.level = 1
+		s.summary += "持续读取失败"
+	case h.pending:
+		s.level = 1
+		s.summary += "持续积压"
+	case h.boundary > start:
+		s.hold = true
+	}
+	if s.level > 0 {
+		s.summary += "，503 状态待核实"
+	}
+	return s
+}
+
+// Persist consecutive observations under the settings row lock. Polling
+// leases can move across workers. A sampling interruption breaks the streak.
+func stableHealth(ctx context.Context, tx *sql.Tx, c noticeConfig, sig signalTG, at int64) (bool, error) {
+	state := sig.level
+	if sig.hold {
+		state = -1
+	}
+	var since int64
+	err := tx.QueryRowContext(ctx, `INSERT INTO console_notify_health AS h(owner,revision,state,since,sampled)
+ VALUES($1,$2,$3,$4,$4) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,state=excluded.state,
+ since=CASE WHEN h.revision=excluded.revision AND h.state=excluded.state AND excluded.sampled-h.sampled BETWEEN 0 AND 50
+ THEN h.since ELSE excluded.sampled END,sampled=excluded.sampled RETURNING since`, c.Owner, c.Rev, state, at).Scan(&since)
+	return state == 2 || state == 1 && at-since >= 90 || state == 0 && at-since >= 60, err
 }
 
 func (c noticeConfig) quiet(now time.Time) bool {
@@ -43,44 +91,49 @@ func (s *Service) signalsTG(ctx context.Context, c noticeConfig, signals []signa
 	}
 	at := now.Unix()
 	urgent := false
-	lines := []string{}
+	var lines []signalTG
 	for _, sig := range signals {
+		if sig.subject == "health" {
+			stable, e := stableHealth(ctx, tx, c, sig, at)
+			if e != nil {
+				return e
+			}
+			if !stable {
+				continue
+			}
+		}
 		var last, bad int64
 		var previous int
+		var needsRate bool
 
-		err = tx.QueryRowContext(ctx, `SELECT severity,last_sent,last_bad FROM console_notify_incidents WHERE owner=$1 AND subject=$2`, c.Owner, sig.subject).Scan(&previous, &last, &bad)
+		err = tx.QueryRowContext(ctx, `SELECT severity,last_sent,last_bad,needs_rate FROM console_notify_incidents WHERE owner=$1 AND subject=$2`, c.Owner, sig.subject).Scan(&previous, &last, &bad, &needsRate)
 		if err != nil && err != sql.ErrNoRows {
 			return err
 		}
 		if sig.level == 0 {
-			if previous == 0 || sig.hold || strings.HasPrefix(sig.subject, "503/") && at-bad < 300 {
+			if previous == 0 || sig.hold || needsRate && sig.missingRate || strings.HasPrefix(sig.subject, "503/") && at-bad < 300 {
 				continue
 			}
 			if _, err = tx.ExecContext(ctx, "DELETE FROM console_notify_incidents WHERE owner=$1 AND subject=$2", c.Owner, sig.subject); err != nil {
 				return err
 			}
 			if last > 0 {
-				lines = append(lines, "🟢 已恢复 · "+sig.summary)
+				lines = append(lines, sig)
 			}
 			continue
 		}
 		if previous < sig.level || at-last >= int64(c.Rules.Cooldown*60) {
 			urgent = urgent || sig.level >= 2
-			prefix := "🟠 "
-			if sig.level >= 2 {
-				prefix = "🔴 "
-			}
-			lines = append(lines, prefix+sig.summary)
+			lines = append(lines, sig)
 			last = at
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO console_notify_incidents(owner,subject,severity,summary,opened,last_sent,last_bad) VALUES($1,$2,$3,$4,$5,$6,$5) ON CONFLICT(owner,subject) DO UPDATE SET severity=excluded.severity,summary=excluded.summary,last_sent=excluded.last_sent,last_bad=excluded.last_bad`, c.Owner, sig.subject, sig.level, sig.summary, at, last)
+		_, err = tx.ExecContext(ctx, `INSERT INTO console_notify_incidents(owner,subject,severity,summary,opened,last_sent,last_bad,needs_rate) VALUES($1,$2,$3,$4,$5,$6,$5,$7) ON CONFLICT(owner,subject) DO UPDATE SET severity=excluded.severity,summary=excluded.summary,last_sent=excluded.last_sent,last_bad=excluded.last_bad,needs_rate=excluded.needs_rate`, c.Owner, sig.subject, sig.level, sig.summary, at, last, sig.needsRate || needsRate && sig.missingRate)
 		if err != nil {
 			return err
 		}
 	}
 	if len(lines) > 0 {
-		sort.Strings(lines)
-		if err = queueTG(ctx, tx, c, strings.Join(lines, "\n")+s.noticeLinks(), !urgent && c.quiet(now)); err != nil {
+		if err = queueTG(ctx, tx, c, s.alertMessage(lines, false), !urgent && c.quiet(now)); err != nil {
 			return err
 		}
 	}
@@ -98,13 +151,6 @@ func (s *Service) signalsTG(ctx context.Context, c noticeConfig, signals []signa
 		}
 	}
 	return tx.Commit()
-}
-func (s *Service) noticeLinks() string {
-	base := strings.TrimRight(s.cfg.PublicOrigin, "/")
-	if !strings.HasPrefix(base, "https://") {
-		return ""
-	}
-	return "\n余额 " + base + "/#view=balances\n路由 " + base + "/#view=routing\n请求 " + base + "/#view=requests"
 }
 
 type finalStats struct{ n, fail, run, peak, ok, exhausted int }
@@ -129,7 +175,7 @@ func (f *finalStats) add(status int, outcome, reason string) {
 	}
 }
 func (f finalStats) signal(c noticeConfig, name string, healthy bool) signalTG {
-	sig := signalTG{"503/" + name, name, 0, !healthy || f.ok == 0 || f.fail > 0}
+	sig := signalTG{subject: "503/" + name, summary: name, hold: !healthy || f.ok == 0 || f.fail > 0}
 	r := c.Rules
 	if f.fail > 0 && (r.First || f.peak >= r.Count || f.fail >= r.Count && 100*float64(f.fail) >= r.Percent*float64(f.n)) {
 		sig.level = 2
@@ -149,12 +195,14 @@ func (s *Service) monitorTG(parent context.Context, c noticeConfig) {
 	now := time.Now()
 	signals := []signalTG{}
 	if c.Rules.Outages {
-		var received, boundary int64
-		var pending bool
+		var health ingestHealth
 		src := c.Rules.Source
 		start := max(c.Since*1000, now.Add(-2*time.Minute).UnixMilli())
-		err := s.engine.DB.QueryRowContext(ctx, `SELECT last_received_ms,greatest(first_received_ms,gap_after_ms,evicted_before_ms),EXISTS(SELECT 1 FROM ingest_producers WHERE source_id=? AND last_received_ms>? AND pending>0) FROM ingest_sources CROSS JOIN storage_state WHERE source_id=? AND singleton`, src, now.UnixMilli()-60000, src).Scan(&received, &boundary, &pending)
-		healthy := err == nil && !pending && received > now.UnixMilli()-90000 && boundary <= start
+		err := s.engine.DB.QueryRowContext(ctx, `SELECT s.last_received_ms,greatest(s.first_received_ms,s.gap_after_ms,evicted_before_ms),
+ EXISTS(SELECT 1 FROM ingest_producers p WHERE p.source_id=s.source_id AND p.last_received_ms>? AND p.pending>0),
+ evicted_before_ms<=? AND EXISTS(SELECT 1 FROM ingest_producers p WHERE p.source_id=s.source_id AND p.first_received_ms=s.gap_after_ms AND p.dropped=0)
+ FROM ingest_sources s CROSS JOIN storage_state WHERE s.source_id=? AND singleton`, now.UnixMilli()-60000, start, src).Scan(&health.received, &health.boundary, &health.pending, &health.newEpoch)
+		health.readFailed = err != nil
 		stats := map[string]*finalStats{}
 		rows, e := s.engine.DB.QueryContext(ctx, `SELECT coalesce(key_id,''),coalesce(model,''),coalesce(endpoint,''),coalesce(stream,false),coalesce(status,0),coalesce(outcome,''),coalesce(failure_reason,'') FROM facts WHERE source_id=? AND kind='request' AND at_ms>=? AND at_ms<? ORDER BY at_ms,event_id`, src, start, now.UnixMilli())
 		if e == nil {
@@ -178,18 +226,15 @@ func (s *Service) monitorTG(parent context.Context, c noticeConfig) {
 				stats[name].add(status, result, reason)
 			}
 			if rows.Err() != nil {
-				healthy = false
+				health.readFailed = true
 			}
 			rows.Close()
 		}
 		if e != nil {
-			healthy = false
+			health.readFailed = true
 		}
-		h := signalTG{subject: "health", summary: src + " · 请求采集"}
-		if !healthy {
-			h.level = 2
-			h.summary += "延迟或有缺口，503 状态待核实"
-		}
+		h := health.signal(src, now.UnixMilli(), start)
+		healthy := h.level == 0 && !h.hold
 		signals = append(signals, h)
 		for name, f := range stats {
 			signals = append(signals, f.signal(c, name, healthy))
@@ -235,6 +280,8 @@ func (w forecastWallet) signals(r noticeRules) []signalTG {
 			line = *w.Rule.Threshold
 		}
 		amount := *w.Balance
+		low.missingRate = w.Rate <= 0
+		low.needsRate = w.Rate > 0 && amount <= r.Warning*w.Rate
 		if amount <= 0 || w.Rate > 0 && amount <= r.Critical*w.Rate {
 			low.level = 2
 		} else if amount <= line || w.Rate > 0 && amount <= r.Warning*w.Rate {
@@ -262,36 +309,21 @@ func (s *Service) noticeBalances(ctx context.Context, c noticeConfig) {
 	}
 	_ = s.signalsTG(ctx, c, signals, time.Now())
 }
-func (s *Service) walletSetupTG() string {
-	msg := "还没有可查询的钱包。请在控制台「设置 → Telegram 通知」勾选监控钱包，保存后再发 /balance。私聊查询无需开启自动通知。"
-	if base := strings.TrimRight(s.cfg.PublicOrigin, "/"); strings.HasPrefix(base, "https://") {
-		msg += "\n" + base + "/#view=sources"
-	}
-	return msg
+func (s *Service) walletSetupTG() tgReport {
+	return tgReport{tgBold("还没有可查询的钱包"), tgJoin(tgText("请在"), s.tgLink("设置 → Telegram 通知", "view=sources&section=telegram"), tgText("中勾选监控钱包，保存后再发 /balance。")), tgText("私聊查询无需开启自动通知。")}
 }
-func (s *Service) walletDigest(ctx context.Context, c noticeConfig, cost bool) string {
+func (s *Service) walletDigest(ctx context.Context, c noticeConfig, cost bool) tgReport {
 	if len(c.Rules.Wallets) == 0 {
 		return s.walletSetupTG()
 	}
 	data, e := s.forecastWallets(ctx, c, false)
 	if e != nil {
-		return "钱包数据暂不可用。"
+		return tgReport{tgBold("钱包数据暂不可用"), s.tgFooter()}
 	}
 	if len(data) == 0 {
 		return s.walletSetupTG()
 	}
-	var lines []string
-	for _, w := range data {
-		line := w.balanceLine()
-		if cost {
-			line = w.Name + " · " + w.History
-			if w.Rate > 0 {
-				line += fmt.Sprintf(" · %.2f 额度/小时", w.Rate)
-			}
-		}
-		lines = append(lines, line)
-	}
-	return strings.Join(lines, "\n")
+	return s.walletTable(data, cost)
 }
 
 // Only complete ledger scans can create a sample. Recompute recent buckets for delayed receipts.

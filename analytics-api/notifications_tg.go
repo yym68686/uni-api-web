@@ -20,6 +20,8 @@ type tgError struct {
 	retry  int
 }
 
+var errTGFormat = errors.New("Telegram 无法解析消息格式")
+
 func (e *tgError) Error() string { return e.reason }
 
 // Never propagate net/http errors (the URL contains the Bot token) or Telegram descriptions.
@@ -43,10 +45,11 @@ func (s *Service) callTG(ctx context.Context, token, method string, params, resu
 	}
 	defer resp.Body.Close()
 	var body struct {
-		OK         bool
-		Result     json.RawMessage
-		Code       int `json:"error_code"`
-		Parameters struct {
+		OK          bool
+		Result      json.RawMessage
+		Code        int `json:"error_code"`
+		Description string
+		Parameters  struct {
 			Retry int `json:"retry_after"`
 		}
 	}
@@ -62,6 +65,9 @@ func (s *Service) callTG(ctx context.Context, token, method string, params, resu
 		case 409:
 			return errors.New("已有其他程序接收此 Bot 的更新，请使用专用 Bot。")
 		case 400, 403:
+			if resp.StatusCode == 400 && body.Code == 400 && strings.Contains(strings.ToLower(body.Description), "can't parse entities") {
+				return errTGFormat
+			}
 			return errors.New("Telegram 拒绝请求，请核对接收人已启动 Bot 且允许发送。")
 		}
 		if body.Code >= 500 {
@@ -74,12 +80,25 @@ func (s *Service) callTG(ctx context.Context, token, method string, params, resu
 	}
 	return nil
 }
-func (s *Service) sendTG(ctx context.Context, b tgBinding, message string, silent bool) error {
+func (s *Service) sendTG(ctx context.Context, b tgBinding, message tgLine, silent bool) error {
 	token, err := s.control.decrypt(b.Secret)
 	if err != nil || b.Chat == 0 {
 		return errors.New("请重新绑定 Telegram")
 	}
-	return s.callTG(ctx, token, "sendMessage", map[string]any{"chat_id": b.Chat, "text": message, "disable_notification": silent, "link_preview_options": map[string]bool{"is_disabled": true}}, nil)
+	params := map[string]any{"chat_id": b.Chat, "text": message.plain, "disable_notification": silent, "link_preview_options": map[string]bool{"is_disabled": true}}
+	if message.markdown != "" {
+		params["parse_mode"] = "MarkdownV2"
+		params["text"] = message.markdown
+		err = s.callTG(ctx, token, "sendMessage", params, nil)
+		// Only an explicit rejection is safe to retry. A timeout might have delivered.
+		if !errors.Is(err, errTGFormat) {
+			return err
+		}
+		log.Print("event=telegram_format_fallback")
+		delete(params, "parse_mode")
+		params["text"] = message.plain
+	}
+	return s.callTG(ctx, token, "sendMessage", params, nil)
 }
 
 // The switch controls unsolicited alerts and daily reports. A confirmed
@@ -90,26 +109,26 @@ func (c noticeConfig) acceptsCommands() bool {
 func (c noticeConfig) canDeliver() bool {
 	return c.Live.Chat != 0 && (c.Rules.Enabled || c.acceptsCommands())
 }
-func queueTG(ctx context.Context, tx *sql.Tx, c noticeConfig, text string, silent bool) error {
+func queueTG(ctx context.Context, tx *sql.Tx, c noticeConfig, text tgReport, silent bool) error {
 	if !c.Rules.Enabled {
 		return nil
 	}
 	return enqueueTG(ctx, tx, c, text, silent, false)
 }
-func enqueueTG(ctx context.Context, tx *sql.Tx, c noticeConfig, text string, silent, private bool) error {
-	if !c.canDeliver() || text == "" || private && !c.acceptsCommands() {
+func enqueueTG(ctx context.Context, tx *sql.Tx, c noticeConfig, text tgReport, silent, private bool) error {
+	if !c.canDeliver() || len(text) == 0 || private && !c.acceptsCommands() {
 		return nil
-	}
-	chars := []rune(text)
-	if len(chars) > 1950 {
-		chars = append(chars[:1950], []rune("…\n更多明细请在余额管理查看。")...)
 	}
 	table := "console_notify_outbox"
 	if private {
 		table = "console_notify_replies"
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO `+table+`(owner,revision,message,silent) VALUES($1,$2,$3,$4)`, c.Owner, c.Rev, string(chars), silent)
-	return err
+	for _, page := range text.pages() {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO `+table+`(owner,revision,message,silent,markdown) VALUES($1,$2,$3,$4,$5)`, c.Owner, c.Rev, page.plain, silent, page.markdown); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 func (s *Service) deliverTG(ctx context.Context) bool {
 	private := s.deliverTGFrom(ctx, true)
@@ -121,12 +140,13 @@ func (s *Service) deliverTGFrom(ctx context.Context, private bool) bool {
 		table = "console_notify_replies"
 	}
 	var id, rev int64
-	var owner, msg string
+	var owner string
+	var msg tgLine
 	var silent, uncertain bool
 	var attempts int
 	db := s.control.db
 	err := db.QueryRowContext(ctx, `WITH job AS (SELECT id,sending FROM `+table+` WHERE due<=now() ORDER BY due,id FOR UPDATE SKIP LOCKED LIMIT 1)
- UPDATE `+table+` o SET sending=true,due=now()+interval '50 seconds',attempts=attempts+1 FROM job WHERE o.id=job.id RETURNING o.id,o.owner,o.revision,o.message,o.silent,o.attempts,job.sending`).Scan(&id, &owner, &rev, &msg, &silent, &attempts, &uncertain)
+ UPDATE `+table+` o SET sending=true,due=now()+interval '50 seconds',attempts=attempts+1 FROM job WHERE o.id=job.id RETURNING o.id,o.owner,o.revision,o.message,o.markdown,o.silent,o.attempts,job.sending`).Scan(&id, &owner, &rev, &msg.plain, &msg.markdown, &silent, &attempts, &uncertain)
 	if err != nil {
 		if err != sql.ErrNoRows && ctx.Err() == nil {
 			log.Printf("event=telegram_claim_failed class=%s", databaseErrorClass(err))
@@ -268,7 +288,7 @@ func (s *Service) pollTG(ctx context.Context, c noticeConfig) error {
 		if m.Date < time.Now().Unix()-600 && !(command == "/balance" && len(c.Rules.Wallets) == 0) {
 			continue
 		}
-		var reply string
+		var reply tgReport
 		switch command {
 		case "/sleep", "/risk":
 			if len(c.Rules.Wallets) == 0 {
@@ -280,7 +300,7 @@ func (s *Service) pollTG(ctx context.Context, c noticeConfig) error {
 				hours, _ = strconv.Atoi(parts[1])
 			}
 			if hours < 1 || hours > 24 {
-				reply = "用法 /sleep 8，支持 1–24 小时。"
+				reply = tgReport{tgBold("保障时长支持 1–24 小时"), tgJoin(tgText("例如 "), tgCode("/sleep 8"))}
 				break
 			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO console_notify_plans(id,owner,revision,hours,send) VALUES($1,$2,$3,$4,true)`, randomID(), c.Owner, c.Rev, hours)
@@ -288,18 +308,18 @@ func (s *Service) pollTG(ctx context.Context, c noticeConfig) error {
 			reply = s.walletDigest(ctx, c, command == "/cost")
 		case "/status":
 			if !c.Rules.Enabled {
-				reply = "私聊指令可用。自动告警和定时报告已关闭。"
+				reply = tgReport{tgBold("私聊指令可用"), tgText("自动告警和定时报告已关闭。")}
 				break
 			}
-			lines, e := s.openIncidents(ctx, c.Owner)
-			reply = "当前没有已触发的告警。"
+			lines, e := s.incidentSignals(ctx, c.Owner)
+			reply = tgReport{tgBold("当前没有已触发的告警。")}
 			if e != nil {
-				reply = "暂时无法核对通知状态。"
+				reply = tgReport{tgBold("暂时无法核对通知状态。")}
 			} else if len(lines) > 0 {
-				reply = strings.Join(lines, "\n")
+				reply = s.alertMessage(lines, true)
 			}
 		default:
-			reply = "/balance 余额与剩余时间\n/sleep 8 睡前试算\n/risk 备用风险\n/cost 消费\n/status 当前告警"
+			reply = tgReport{tgBold("uni-api · 私聊指令"), tgText("/balance  余额与剩余时间"), tgText("/cost  每小时消耗"), tgText("/sleep 8  试算未来 8 小时"), tgText("/risk  备用风险"), tgText("/status  当前告警"), s.tgFooter()}
 		}
 		if err != nil {
 			return err
@@ -323,15 +343,23 @@ func (s *Service) pollTG(ctx context.Context, c noticeConfig) error {
 	return tx.Commit()
 }
 func (s *Service) openIncidents(ctx context.Context, owner string) ([]string, error) {
-	rows, err := s.control.db.QueryContext(ctx, "SELECT summary FROM console_notify_incidents WHERE owner=$1 ORDER BY severity DESC,last_bad DESC LIMIT 60", owner)
+	signals, err := s.incidentSignals(ctx, owner)
+	lines := make([]string, 0, len(signals))
+	for _, sig := range signals {
+		lines = append(lines, sig.summary)
+	}
+	return lines, err
+}
+func (s *Service) incidentSignals(ctx context.Context, owner string) ([]signalTG, error) {
+	rows, err := s.control.db.QueryContext(ctx, "SELECT subject,summary,severity FROM console_notify_incidents WHERE owner=$1 ORDER BY severity DESC,last_bad DESC LIMIT 60", owner)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	lines := []string{}
+	lines := []signalTG{}
 	for rows.Next() {
-		var line string
-		if err = rows.Scan(&line); err != nil {
+		var line signalTG
+		if err = rows.Scan(&line.subject, &line.summary, &line.level); err != nil {
 			return nil, err
 		}
 		lines = append(lines, line)

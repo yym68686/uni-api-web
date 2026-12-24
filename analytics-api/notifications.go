@@ -235,7 +235,7 @@ func (s *Service) notifications(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "请先绑定 Telegram", 400)
 			return
 		}
-		if err := s.sendTG(ctx, c.Live, "uni-api-web · 测试通知，接收正常。", false); err != nil {
+		if err := s.sendTG(ctx, c.Live, tgBold("uni-api-web · 测试通知，接收正常。"), false); err != nil {
 			http.Error(w, err.Error(), 502)
 			return
 		}
@@ -262,7 +262,7 @@ func (s *Service) notifications(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "未找到匹配的接收人，绑定可能已过期。", 409)
 			return
 		}
-		if e := s.sendTG(ctx, c.Pending, "uni-api-web · 已收到绑定测试消息。", false); e != nil {
+		if e := s.sendTG(ctx, c.Pending, tgBold("uni-api-web · 已收到绑定测试消息。"), false); e != nil {
 			http.Error(w, e.Error(), 502)
 			return
 		}

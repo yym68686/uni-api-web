@@ -120,6 +120,21 @@ function paymentLink(raw?: string) {
   }
 }
 
+function NewAPIWalletLinks({ account }: { account: SubAccount }) {
+  if (account.provider_kind !== "newapi" || !URL.canParse(account.base)) return null;
+  const site = new URL(account.base);
+  if (site.protocol !== "https:" || site.username || site.password) return null;
+  return (
+    <>
+      <p>请在 {site.host} 核对登录账号后充值。</p>
+      <div className="dialog-subtabs">
+        <a className="button small" href={site.origin + "/wallet"} target="_blank" rel="noreferrer">打开原站钱包</a>
+        <a className="button small ghost" href={site.origin + "/console/topup"} target="_blank" rel="noreferrer">旧版充值页</a>
+      </div>
+    </>
+  );
+}
+
 export function SiteRecharge({ account, onBusyChange }: { account: SubAccount; onBusyChange?: (busy:boolean) => void }) {
   const base = `/v1/sub2api/accounts/${encodeURIComponent(account.id)}/recharge`;
   const [settings, setSettings] = useState<Settings>();
@@ -324,6 +339,7 @@ export function SiteRecharge({ account, onBusyChange }: { account: SubAccount; o
     return (
       <section className="recharge-panel">
         <p>此站点不支持实时充值。</p>
+        <NewAPIWalletLinks account={account} />
       </section>
     );
   const shopURL = canonicalShopURL(config.shop_url);

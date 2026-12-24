@@ -53,7 +53,8 @@ export function SourceSettings({
     [configKey, setConfigKey] = useState("");
   const [removing, setRemoving] = useState<string | null>(null);
   const [managedBootstrap, setManagedBootstrap] = useState(false);
-  const [section, setSection] = useState("sources");
+  const [section, setSection] = useState(() =>
+    new URLSearchParams(location.hash.slice(1)).get("section") === "telegram" ? "telegram" : "sources");
   const opener = useRef<HTMLElement | null>(null);
   const [management, setManagement] = useState<{ src: ConsoleSource; action: SourceAction } | null>(null);
   const manage = (src: ConsoleSource, action: SourceAction) => {

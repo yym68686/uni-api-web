@@ -25,7 +25,9 @@ type sleepPlan struct {
 	Risks         []string
 	Transfers     []string
 	Partial       bool
+	routeWallets  map[string]transferWallets
 }
+type transferWallets struct{ model, from, fromName, to, toName string }
 type demandPath struct{ key, model, endpoint string }
 type planLoad struct {
 	demandPath
@@ -43,54 +45,6 @@ func (p *sleepPlan) warn(v string) {
 	if len(p.Risks) < 50 && !slices.Contains(p.Risks, v) {
 		p.Risks = append(p.Risks, v)
 	}
-}
-func (p *sleepPlan) message() string {
-	total := "预计补款"
-	if p.Partial {
-		total = "可估算部分，仍需核实"
-	}
-	text := fmt.Sprintf("睡前检查 · %d 小时 · %s\n正常 ¥%.2f · 计划 ¥%.2f", p.Hours, total, p.Normal, p.Total)
-	if p.Partial && p.Total == 0 {
-		text = fmt.Sprintf("睡前检查 · %d 小时 · 补款金额待核实", p.Hours)
-	}
-	// Compare normal burn rates. Reserve funds cover mutually exclusive outages.
-	var first string
-	soonest := math.Inf(1)
-	for _, row := range p.Rows {
-		if row.Balance == nil || row.Rate <= 0 {
-			continue
-		}
-		if h := max(0, *row.Balance/row.Rate); h < soonest {
-			first, soonest = row.Name, h
-		}
-	}
-	if first != "" {
-		text += fmt.Sprintf("\n按已知消耗，%s 最早耗尽，约剩 %.1f 小时。", first, soonest)
-	}
-	for i, v := range p.Transfers {
-		if i >= 4 {
-			break
-		}
-		text += "\n" + v
-	}
-	for i, v := range p.Risks {
-		if i == 5 {
-			break
-		}
-		text += "\n⚠ " + v
-	}
-	for _, w := range p.Rows {
-		if w.Balance == nil || w.Topup <= 0 {
-			continue
-		}
-		text += fmt.Sprintf("\n%s 补 %.2f 额度", w.Name, w.Topup)
-		if w.Yuan != nil {
-			text += fmt.Sprintf("（约 ¥%.2f）", *w.Yuan)
-		} else {
-			text += "（待核价）"
-		}
-	}
-	return text + "\n预算为估算，未下单。请核对备用容量与重试设置。"
 }
 func (s *Service) runPlan(ctx context.Context, c noticeConfig) {
 	var id string
@@ -121,7 +75,7 @@ func (s *Service) runPlan(ctx context.Context, c noticeConfig) {
 	n, _ := res.RowsAffected()
 	if send && n == 1 {
 		// With alerts disabled, only a private command can request a sent plan.
-		if err = enqueueTG(ctx, tx, c, p.message()+s.noticeLinks(), false, !c.Rules.Enabled); err != nil {
+		if err = enqueueTG(ctx, tx, c, s.planMessage(&p), false, !c.Rules.Enabled); err != nil {
 			return
 		}
 	}
@@ -316,6 +270,13 @@ func pricePlan(r noticeRules, p *sleepPlan, wallets []forecastWallet, loads []pl
 		line := fmt.Sprintf("%s · %s 离线 → %s", d.model, names[d.wallet], names[dest.wallet])
 		if !slices.Contains(p.Transfers, line) {
 			p.Transfers = append(p.Transfers, line)
+			if p.routeWallets == nil {
+				p.routeWallets = map[string]transferWallets{}
+			}
+			p.routeWallets[line] = transferWallets{d.model, d.wallet, names[d.wallet], dest.wallet, names[dest.wallet]}
+		} else if prior, ok := p.routeWallets[line]; ok && (prior.from != d.wallet || prior.to != dest.wallet) {
+			// The same display names can belong to different accounts.
+			delete(p.routeWallets, line)
 		}
 		if moved[site] == nil {
 			moved[site] = map[string]float64{}

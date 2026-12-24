@@ -28,7 +28,7 @@ func TestNoticePrices(t *testing.T) {
 	move := map[planLoad]alternative{x: {"B", 1}, y: {"C", 1}}
 	p := sleepPlan{Hours: 8}
 	pricePlan(defaultRules(), &p, data, []planLoad{x, y}, move)
-	if p.Normal != 55 || p.Total != 171 || !strings.Contains(p.message(), "A 最早耗尽，约剩 4.5 小时") {
+	if p.Normal != 55 || p.Total != 171 || !strings.Contains((&Service{}).planMessage(&p).pages()[0].plain, "A 最早耗尽，约剩 4.5 小时") {
 		t.Fatal(p)
 	}
 	data[0].Rate = 5
@@ -203,7 +203,7 @@ func TestNoticeLifecycle(t *testing.T) {
 	c = cfg()
 	exec("UPDATE console_sub_accounts SET balance=$1 WHERE id=$2", mustJSON(subAccountBalance{Status: "ok", Amount: new(float64), CheckedAt: now.Unix()}), a.ID)
 	updates = "[" + command(102, c.Live.Chat, "/balance") + "]"
-	if err := s.pollTG(ctx, c); err != nil || !s.deliverTG(ctx) || !strings.Contains(lastMessage, "余额 0.00") {
+	if err := s.pollTG(ctx, c); err != nil || !s.deliverTG(ctx) || !strings.Contains(lastMessage, "0.00") {
 		t.Fatal("missing saved wallet balance with automatic alerts disabled", err, lastMessage)
 	}
 	if err := s.signalsTG(ctx, c, []signalTG{{subject: "low", level: 2, summary: "off"}}, now); err != nil || s.deliverTG(ctx) {

@@ -918,7 +918,7 @@ export default function Dashboard({
     globalThis.addEventListener("keydown", shortcut);
     return () => globalThis.removeEventListener("keydown", shortcut);
   }, []);
-  const [walletDialog,setWalletDialog] = useState<string|null>(null);
+  const [walletDialog,setWalletDialog] = useState<string|null>(incoming.recharge);
   const [walletRecovery, setWalletRecovery] = useState<{ id: string; requiresBrowser: boolean } | null>(null);
   const [theme, setTheme] = useTheme();
   const deferredSearch = useDeferredValue(search);
@@ -1680,6 +1680,7 @@ export default function Dashboard({
       if (!next.view) return;
       const scope = next.view;
       setView(scope);
+      setWalletDialog(next.recharge);
       if (scope === "api-keys") setKeysSource(next.routingSource);
       if (scope === "route-groups") setGroupScope(current => current.source === next.routingSource && current.key === next.groupKey
         ? current : {source:next.routingSource,key:next.groupKey,model:"",search:""});

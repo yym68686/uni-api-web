@@ -367,7 +367,10 @@ export function TelegramSettings() {
     [search, filter] = useState("");
   const [incidents, setIncidents] = useState<string[]>([]);
   const [dirty, mark] = useState(false);
+  // Keep unsaved overrides when a wallet is deselected and selected again.
+  const walletDrafts = useRef(new Map<string, Override>());
   function load(v: Settings) {
+    walletDrafts.current.clear();
     set(v);
     edit(v.rules);
     modelText((v.rules.Models || []).join(", "));
@@ -518,12 +521,26 @@ export function TelegramSettings() {
     edit({ ...r, ...delta });
     mark(true);
   };
-  const update = (id: string, rule?: Override) => {
-    const all = { ...r.Wallets };
-    if (rule) all[id] = rule;
-    else delete all[id];
-    change({ Wallets: all });
+  const query = search.trim().toLowerCase();
+  const visible = s.wallets.filter((w) => w.Name.toLowerCase().includes(query));
+  const selected = s.wallets.filter((w) => !!r.Wallets[w.ID]).length;
+  const canClear = query
+    ? visible.some((w) => !!r.Wallets[w.ID])
+    : Object.keys(r.Wallets).length > 0;
+  const selectWallets = (ids: string[], checked: boolean) => {
+    const wallets = { ...r.Wallets };
+    for (const id of ids) {
+      if (checked) {
+        wallets[id] ??= walletDrafts.current.get(id) ?? {};
+      } else if (wallets[id]) {
+        walletDrafts.current.set(id, wallets[id]);
+        delete wallets[id];
+      }
+    }
+    change({ Wallets: wallets });
   };
+  const update = (id: string, rule: Override) =>
+    change({ Wallets: { ...r.Wallets, [id]: rule } });
   const toggle = (k: keyof Rules, label: string) => (
     <label className="tg-check">
       <input
@@ -550,7 +567,6 @@ export function TelegramSettings() {
       change={(v) => change({ [k]: v })}
     />
   );
-  const selected = Object.keys(r.Wallets).length;
   const close = () => show("");
   return (
     <div className="tg-panel">
@@ -723,7 +739,8 @@ export function TelegramSettings() {
             {toggle("First", "首个 503 即报")}
           </div>
           <small>
-            专用 Bot 绑定后即可私聊。选好监控钱包并保存后，发送 /balance 查询余额。
+            专用 Bot 绑定后即可私聊。选好监控钱包并保存后，发送 /balance
+            查询余额。
             自动通知开关只控制主动告警和定时报告。仅推送模式不接收指令。
           </small>
           <div className="tg-grid">
@@ -844,7 +861,7 @@ export function TelegramSettings() {
         </fieldset>
         <fieldset className="tg-block" disabled={busy}>
           <div className="tg-actions">
-            <h3>
+            <h3 className="tg-wallet-count" aria-live="polite">
               监控钱包 · {selected} / {s.wallets.length}
             </h3>
             <input
@@ -853,83 +870,115 @@ export function TelegramSettings() {
               placeholder="搜索钱包"
               value={search}
               onChange={(e) => filter(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.preventDefault();
+              }}
             />
+            <div
+              className="tg-actions"
+              role="group"
+              aria-label="批量选择监控钱包"
+            >
+              <button
+                type="button"
+                className="button small"
+                disabled={visible.every((w) => !!r.Wallets[w.ID])}
+                onClick={() =>
+                  selectWallets(
+                    visible.map((w) => w.ID),
+                    true,
+                  )
+                }
+              >
+                {query ? "全选匹配项" : "全选"}
+              </button>
+              <button
+                type="button"
+                className="button small ghost"
+                disabled={!canClear}
+                onClick={() =>
+                  selectWallets(
+                    query ? visible.map((w) => w.ID) : Object.keys(r.Wallets),
+                    false,
+                  )
+                }
+              >
+                {query ? "清空匹配项" : "清空"}
+              </button>
+            </div>
           </div>
           <small>
             只刷新勾选的钱包。请同时选中主备站点。展开可设置每个钱包的提醒线和充值单价，未知价格不计入人民币总额。
           </small>
           <div className="tg-wallets">
-            {s.wallets
-              .filter((w) =>
-                w.Name.toLowerCase().includes(search.toLowerCase()),
-              )
-              .map((w) => {
-                const v = r.Wallets[w.ID];
-                return (
-                  <div key={w.ID} className="tg-wallet">
-                    <div className="tg-actions">
-                      <label className="tg-check">
-                        <input
-                          type="checkbox"
-                          checked={!!v}
-                          onChange={(e) =>
-                            update(w.ID, e.target.checked ? {} : undefined)
-                          }
-                        />
-                        {w.Name}
-                      </label>
-                      <small>
-                        {format(w.Balance)} · {w.Fresh ? "已核实" : "待刷新"} ·{" "}
-                        {date(w.Checked)}
-                      </small>
-                    </div>
-                    {v && (
-                      <details>
-                        <summary>钱包规则</summary>
-                        <div className="tg-grid">
-                          {(
-                            [
-                              "Threshold",
-                              "Floor",
-                              "Hourly",
-                              "Yuan",
-                              "Step",
-                              "Cap",
-                            ] as const
-                          ).map((k, i) => (
-                            <Amount
-                              key={k}
-                              optional
-                              label={
-                                [
-                                  "自定义预警线",
-                                  "最低留存额度",
-                                  "假设每小时消耗",
-                                  "每额度实付（¥）",
-                                  "充值步长（额度）",
-                                  "单站补款上限（额度）",
-                                ][i]
-                              }
-                              value={v[k]}
-                              change={(n) => update(w.ID, { ...v, [k]: n })}
-                            />
-                          ))}
-                          <label>
-                            共同故障组
-                            <input
-                              placeholder="默认按站点"
-                              value={v.Group || ""}
-                              onChange={(e) =>
-                                update(w.ID, { ...v, Group: e.target.value })
-                              }
-                            />
-                          </label>
-                        </div>
-                      </details>
-                    )}
+            {query && !visible.length && <p>没有匹配的钱包</p>}
+            {visible.map((w) => {
+              const v = r.Wallets[w.ID];
+              return (
+                <div key={w.ID} className="tg-wallet">
+                  <div className="tg-actions">
+                    <label className="tg-check">
+                      <input
+                        type="checkbox"
+                        checked={!!v}
+                        onChange={(e) =>
+                          selectWallets([w.ID], e.target.checked)
+                        }
+                      />
+                      {w.Name}
+                    </label>
+                    <small>
+                      {format(w.Balance)} · {w.Fresh ? "已核实" : "待刷新"} ·{" "}
+                      {date(w.Checked)}
+                    </small>
                   </div>
-                );
-              })}
+                  {v && (
+                    <details>
+                      <summary>钱包规则</summary>
+                      <div className="tg-grid">
+                        {(
+                          [
+                            "Threshold",
+                            "Floor",
+                            "Hourly",
+                            "Yuan",
+                            "Step",
+                            "Cap",
+                          ] as const
+                        ).map((k, i) => (
+                          <Amount
+                            key={k}
+                            optional
+                            label={
+                              [
+                                "自定义预警线",
+                                "最低留存额度",
+                                "假设每小时消耗",
+                                "每额度实付（¥）",
+                                "充值步长（额度）",
+                                "单站补款上限（额度）",
+                              ][i]
+                            }
+                            value={v[k]}
+                            change={(n) => update(w.ID, { ...v, [k]: n })}
+                          />
+                        ))}
+                        <label>
+                          共同故障组
+                          <input
+                            placeholder="默认按站点"
+                            value={v.Group || ""}
+                            onChange={(e) =>
+                              update(w.ID, { ...v, Group: e.target.value })
+                            }
+                          />
+                        </label>
+                      </div>
+                    </details>
+                  )}
+                </div>
+              );
+            })}
             {Object.keys(r.Wallets)
               .filter((id) => !s.wallets.some((w) => w.ID === id))
               .map((id) => (
@@ -937,7 +986,7 @@ export function TelegramSettings() {
                   key={id}
                   type="button"
                   className="button small"
-                  onClick={() => update(id)}
+                  onClick={() => selectWallets([id], false)}
                 >
                   移除失效钱包 {id.slice(-5)}
                 </button>
@@ -957,7 +1006,9 @@ export function TelegramSettings() {
           >
             重新读取
           </button>
-          {dirty && <small>保存后可试算</small>}
+          <small style={{ visibility: dirty ? "visible" : "hidden" }}>
+            保存后可试算
+          </small>
         </div>
       </form>
       {errorDialog}

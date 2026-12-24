@@ -41,6 +41,58 @@ const settings = {
   },
 };
 afterEach(() => call.mockReset());
+it("selects and clears only matches and restores custom rules until saving", async () => {
+  const data = {
+    ...settings,
+    wallets: ["North 1", "North 2", "South"].map((Name, i) => ({
+      ...settings.wallets[0],
+      ID: String(i),
+      Name,
+    })),
+    rules: {
+      ...settings.rules,
+      Wallets: {
+        "0": { Threshold: 0, Yuan: 1.25, Group: "a" },
+        "2": { Floor: 5 },
+      },
+    },
+  };
+  call.mockImplementation(async (path) =>
+    path.includes("keys?") ? { keys: [] } : data,
+  );
+  render(<TelegramSettings />);
+  const search = await screen.findByLabelText("搜索钱包");
+  const filter = (value: string) =>
+    fireEvent.change(search, { target: { value } });
+  fireEvent.click(screen.getByText("全选"));
+  expect(screen.getByText("全选")).toBeDisabled();
+  expect(screen.getByText("监控钱包 · 3 / 3")).toBeVisible();
+  filter(" north ");
+  fireEvent.click(screen.getByText("清空匹配项"));
+  expect(screen.getByText("监控钱包 · 1 / 3")).toBeVisible();
+  expect(screen.getByText("清空匹配项")).toBeDisabled();
+  filter("none");
+  expect(screen.getByText("全选匹配项")).toBeDisabled();
+  expect(screen.getByText("清空匹配项")).toBeDisabled();
+  filter("");
+  expect(screen.getByLabelText("South")).toBeChecked();
+  fireEvent.click(screen.getByText("清空"));
+  expect(screen.getByText("清空")).toBeDisabled();
+  expect(screen.getByText("监控钱包 · 0 / 3")).toBeVisible();
+  fireEvent.click(screen.getByText("全选"));
+  expect(screen.getByText("睡前试算")).toBeDisabled();
+  expect(call.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(
+    false,
+  );
+  fireEvent.click(screen.getByText("保存通知设置"));
+  expect(await screen.findByText("通知设置已保存")).toBeVisible();
+  const writes = call.mock.calls.filter(([, init]) => init?.method === "PUT");
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(String(writes[0][1]?.body)).rules.Wallets).toEqual({
+    ...data.rules.Wallets,
+    "1": {},
+  });
+});
 it("replaces the token entry dialog with the expiring private binding link", async () => {
   call.mockImplementation(async (path) =>
     path.endsWith("bind")
