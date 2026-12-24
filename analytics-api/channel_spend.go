@@ -231,11 +231,14 @@ const billingIdentityColumns = "source_id,instance_id,request_id,attempt_id,prov
 // The narrow billing projection has status but no outcome or usage. Only
 // probe the raw (at_ms,event_id) primary key for a unique 2xx -> 4xx/5xx
 // contradiction. A missing/ambiguous completion never explains a receipt gap.
-const failed2xxNoUsageSQL = `CASE WHEN b.failed_event IS NULL THEN false ELSE
- COALESCE((SELECT f.kind='attempt' AND f.outcome LIKE 'failed/%' AND f.response_completed IS NOT TRUE
+// Resolve the sparse exceptions once in the private snapshot. A correlated
+// raw partition lookup inside the paged SELECT triggers expensive planning
+// and JIT on every page, even when the entire page has no candidates.
+const filterFailed2xxSQL = `UPDATE console_spend_facts b SET failed_event=NULL
+ WHERE b.failed_event IS NOT NULL AND NOT COALESCE((SELECT f.kind='attempt' AND f.outcome LIKE 'failed/%' AND f.response_completed IS NOT TRUE
    AND f.input_tokens IS NULL AND f.output_tokens IS NULL AND f.cache_read_tokens IS NULL
    AND f.cache_write_tokens IS NULL AND f.cache_write_1h_tokens IS NULL
-   FROM facts f WHERE f.at_ms=b.at_ms AND f.event_id=b.failed_event),false) END`
+   FROM facts f WHERE f.at_ms=b.at_ms AND f.event_id=b.failed_event),false)`
 
 const billingProjection = "event_id," + billingIdentityColumns + ",at_ms,started_ms,upstream_base,upstream_key_hash,billing_request_ids,status,upstream_error_sha256"
 
@@ -346,7 +349,7 @@ func (s *Service) readAttributedChannelSpend(ctx context.Context, owner string, 
 	// One analytical slot, no parallel workers: keep the scoped identity sort
 	// in bounded memory without multiplying the budget across worker processes.
 	// The independent 64 MB temporary-file limit remains in force.
-	if _, err = snapshot.ExecContext(ctx, "SET LOCAL work_mem='64MB'; SET LOCAL max_parallel_workers_per_gather=0"); err != nil {
+	if _, err = snapshot.ExecContext(ctx, "SET LOCAL work_mem='64MB'; SET LOCAL max_parallel_workers_per_gather=0; SET LOCAL jit=off"); err != nil {
 		return nil, err
 	}
 	var claimsComplete bool
@@ -356,6 +359,10 @@ func (s *Service) readAttributedChannelSpend(ctx context.Context, owner string, 
 	}
 	if _, err = snapshot.ExecContext(ctx, `CREATE TEMP TABLE console_spend_facts AS `+alignment, alignedArgs...); err != nil {
 		return nil, fmt.Errorf("billing alignment: %w", err)
+	}
+	operation.stage("failed_completions")
+	if _, err = snapshot.ExecContext(ctx, filterFailed2xxSQL); err != nil {
+		return nil, fmt.Errorf("billing completion evidence: %w", err)
 	}
 	// Keyset pages must seek once, not sort the remaining full result on each
 	// page. Event IDs are validated at ingestion and this index is transaction-local.
@@ -478,7 +485,7 @@ func (s *Service) readAttributedChannelSpend(ctx context.Context, owner string, 
 	for {
 		operation.stage("fact_page")
 		rows, err := snapshot.QueryContext(ctx, `SELECT event_id,source_id,COALESCE(instance_id,''),COALESCE(request_id,''),COALESCE(attempt_id,''),provider,model,upstream_model,key_id,at_ms,COALESCE(started_ms,at_ms),`+billingSiteSQL+`,COALESCE(upstream_key_hash,''),CAST(COALESCE(to_json(billing_request_ids),'[]') AS VARCHAR),completions,COALESCE(status,0),COALESCE(upstream_error_sha256,''),COALESCE(endpoint,''),
- `+failed2xxNoUsageSQL+` FROM console_spend_facts b WHERE event_id>? ORDER BY event_id LIMIT ?`, cursor, billingFactBatchSize)
+ failed_event IS NOT NULL FROM console_spend_facts WHERE event_id>? ORDER BY event_id LIMIT ?`, cursor, billingFactBatchSize)
 		if err != nil {
 			return nil, err
 		}
