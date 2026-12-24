@@ -127,7 +127,6 @@ import type {
   Channel,
   Connection,
   Metrics,
-  ModelPrice,
 } from "./types";
 import { Empty, Spinner, Tip } from "./ui";
 import { catalogMetrics, channelIdentity, ranges, staleHistorySources, usd } from "./analytics";
@@ -147,7 +146,7 @@ import { actualCostRange } from "./actualCost";
 import { useScopedChannelSpendResult } from "./SubChannelSpend";
 import { balanceSpend } from "./balanceSpend";
 import { OverviewProfitTable } from "./OverviewProfitTable";
-import { requestEstimate } from "./ChannelProfit";
+import { requestEstimate, requestRevenue } from "./ChannelProfit";
 import { overviewProfitAmount, summarizeOverviewProfit, type OverviewProfitChannel } from "./overviewProfit";
 import { useOverviewProfitSnapshot, type OverviewProfitSnapshot } from "./overviewProfitSnapshot";
 import { useChannelAccountBalances, walletGroups, type SiteBalanceResult } from "./ChannelAccountBalances";
@@ -159,6 +158,7 @@ import { ConsoleHeader, ConsoleLocator, ConsoleNavigation } from "./ConsoleChrom
 import { useCompactWorkbench, useWorkbenchTools, WorkbenchDisclosure, WorkbenchNotice, WorkbenchTabs } from "./Workbench";
 import { PageBoundary } from "./PageBoundary";
 import type { PriceDrafts } from "./PriceSettings";
+import type { PriceDirectory } from "./priceScopes";
 import { hasChannelScope, isRoutingWorkspace, readWorkspace, requestLocation, routingWorkspaceLocation, validLogWindow, workspaceHash } from "./workspaceLocation";
 import { useTheme } from "./theme";
 import { groupBindings, groupCatalogRows, observationGroupID, observationGroupLabels, observationGroupSource, routeGroupsOptions, scopedGroupChannels } from "./routeGroupData";
@@ -169,7 +169,7 @@ const SourceSettings = lazy(() => import("./SourceSettings").then(m => ({default
 const RouteGroupManagement = lazy(() => import("./RouteGroupManagement").then(m => ({default:m.RouteGroupManagement})));
 const Sub2apiChecks = lazy(() => loadManagementModule().then(m => ({default:m.Sub2apiChecks})));
 const RequestLogsPage = lazy(() => import("./RequestLogs").then(m => ({default:m.RequestLogsPage})));
-const PriceSettings = lazy(() => import("./PriceSettings").then(m => ({default:m.PriceSettings})));
+const PriceSettings = lazy(() => import("./PriceWorkspace").then(m => ({default:m.PriceWorkspace})));
 const Automation = lazy(() => import("./Automation").then(m => ({default:m.Automation})));
 const BalanceWalletDialog = lazy(() => import("./BalanceWalletDialog"));
 const BalanceRecoveryDialog = lazy(() => import("./BalanceRecoveryDialog").then(module => ({ default: module.BalanceRecoveryDialog })));
@@ -985,7 +985,7 @@ export default function Dashboard({
   const prices = useQuery({
     queryKey: ["prices", connection.session],
     queryFn: ({ signal }) =>
-      analyticsRequest<{ data: ModelPrice[] }>(
+      analyticsRequest<PriceDirectory>(
         connection,
         "/analytics/v1/prices",
         signal,
@@ -1366,7 +1366,7 @@ export default function Dashboard({
       const missingPrices = providerRows.filter(row => {
         const stats = row.stats;
         return ((stats?.requests ?? 0) > 0 || (stats?.usage_samples ?? 0) > 0 || (stats?.input_tokens ?? 0) > 0 || (stats?.output_tokens ?? 0) > 0) &&
-          requestEstimate(stats) == null;
+          requestRevenue(stats, salePercent({ model: row.model, sale_percent: stats?.sale_percent })) == null;
       }).length;
       const estimatedValues = providerRows
         .map((row) => requestEstimate(row.stats))
@@ -1407,13 +1407,8 @@ export default function Dashboard({
       const revenue = estimated == null
         ? null
         : providerRows.reduce((sum, row) => {
-            const value = requestEstimate(row.stats);
-            return typeof value === "number" && Number.isFinite(value)
-              ? sum + value * (salePercent({
-                  model: row.model,
-                  sale_percent: row.stats?.sale_percent,
-                }) / 100) * 6.9
-              : sum;
+            const value = requestRevenue(row.stats, salePercent({ model: row.model, sale_percent: row.stats?.sale_percent }));
+            return value == null ? sum : sum + value * 6.9;
           }, 0);
       result.set(provider, {
         estimated,
@@ -1514,6 +1509,7 @@ export default function Dashboard({
       return;
     }
     if (view === "prices") {
+      for (const key of ["key-prices","price-models","price-keys","route-groups","sources"]) void queryClient.invalidateQueries({ queryKey: [key] });
       void prices.refetch();
       return;
     }
@@ -2043,6 +2039,9 @@ export default function Dashboard({
           ) : view === "prices" ? (
             <PriceSettings
               prices={prices.data?.data || []}
+              directory={prices.data}
+              sources={sourceList}
+              sourceError={sourceQuery.isError}
               drafts={priceDrafts}
               onDraftChange={setPriceDrafts}
               pendingModels={savingPrices}
@@ -2052,7 +2051,10 @@ export default function Dashboard({
               error={prices.error?.message}
               connection={connection}
               onSaved={(price) => {
-                queryClient.setQueryData<{ data: ModelPrice[] }>(["prices", connection.session], old => ({
+                void queryClient.invalidateQueries({queryKey:["key-prices"]});
+                void queryClient.invalidateQueries({queryKey:["sub2api-prices"]});
+                queryClient.setQueryData<PriceDirectory>(["prices", connection.session], old => ({
+                  ...old,
                   data: [...(old?.data || []).filter(item => item.model !== price.model), price],
                 }));
                 void prices.refetch();

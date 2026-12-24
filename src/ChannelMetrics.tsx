@@ -23,7 +23,7 @@ import type { ActualCostRange } from "./actualCost";
 import { SubChannelSpendValue } from "./SubChannelSpend";
 import type { SubChannelSpendResult } from "./SubChannelSpend";
 import { salePercent } from "./modelPrices";
-import { ChannelProfit, channelProfitCost, requestEstimate } from "./ChannelProfit";
+import { ChannelProfit, channelProfitCost, requestEstimate, requestRevenue } from "./ChannelProfit";
 import { groupRejectionDetail, type GroupRejection } from "./fingerprintRejections";
 import { observationPreset, type ChannelMetricLayout, type ObservationColumn, type DetectionColumn } from "./observationColumns";
 import { channelBillingHint, channelBillingMarker, channelDefaultRate, channelDefaultRateHint } from "./channelBilling";
@@ -376,16 +376,16 @@ export function ChannelMetricCells({
       </td>;
       case "profit": {
         const profitCost = channelProfitCost(spend?.data);
+        const percent = salePercent({ model: row.model, sale_percent: row.stats?.sale_percent });
         return <td className="column-finance">
         <ChannelProfit
           estimated={requestEstimate(row.stats)}
+          revenueUSD={row.stats?.estimated_revenue_usd !== undefined || row.stats?.mixed_sale_percent ? requestRevenue(row.stats, percent) : undefined}
+          mixed={row.stats?.mixed_sale_percent}
           actual={profitCost?.actual}
           upperBound={profitCost?.upperBound}
           provisional={profitCost?.provisional}
-          salePercent={salePercent({
-            model: row.model,
-            sale_percent: row.stats?.sale_percent,
-          })}
+          salePercent={percent}
         />
       </td>;
       }

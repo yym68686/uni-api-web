@@ -28,6 +28,7 @@ type usageSummary struct {
 	CacheWrite1h      int64   `json:"cache_write_1h_tokens"`
 	UsageSamples      int64   `json:"usage_samples"`
 	CacheSamples      int64   `json:"cache_samples"`
+	KnownRevenueUSD   float64 `json:"known_revenue_usd"`
 	KnownEstimatedUSD float64 `json:"known_estimated_usd"`
 	PricedSamples     int64   `json:"priced_samples"`
 	ActualUSD         float64 `json:"actual_cost_usd"`
@@ -43,6 +44,7 @@ func (s *usageSummary) merge(x usageSummary) {
 	s.UsageSamples += x.UsageSamples
 	s.CacheSamples += x.CacheSamples
 	s.KnownEstimatedUSD += x.KnownEstimatedUSD
+	s.KnownRevenueUSD += x.KnownRevenueUSD
 	s.PricedSamples += x.PricedSamples
 	s.ActualUSD += x.ActualUSD
 	s.ActualSamples += x.ActualSamples
@@ -218,6 +220,10 @@ func (s Summary) JSON() map[string]any {
 	out["success_rate"] = rate
 	out["cache_rate"] = cache
 	out["estimated_cost_usd"] = estimate
+	out["estimated_revenue_usd"] = nil
+	if s.Requests > 0 && s.PricedSamples > 0 && s.PricedSamples == s.UsageSamples && s.UsageSamples <= s.Requests {
+		out["estimated_revenue_usd"] = s.KnownRevenueUSD
+	}
 	out["cost_basis"] = "current_model_prices"
 	out["first_output"] = distribution(s.FirstBins, s.FirstCount, s.FirstSum, s.LastFirst)
 	out["response_created"] = distribution(s.CreatedBins, s.CreatedCount, s.CreatedSum, s.LastCreated)
@@ -382,15 +388,19 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 		args = append(args, f.Stream == "true")
 	}
 	where, args = sourceWhere(where, args, f)
-	q := `SELECT source_id,kind,provider,model,upstream_model,endpoint,stream,outcome,sum(n)::BIGINT,sum(input_tokens)::BIGINT,sum(output_tokens)::BIGINT,sum(cache_read_tokens)::BIGINT,sum(cache_write_tokens)::BIGINT,sum(cache_write_1h_tokens)::BIGINT,sum(usage_samples)::BIGINT,sum(cache_samples)::BIGINT,sum(actual_cost_usd),sum(actual_cost_samples)::BIGINT,to_json(` + mergeHistogramSQL("first_bins") + `),to_json(` + mergeHistogramSQL("dispatch_bins") + `),sum(first_count)::BIGINT,sum(dispatch_count)::BIGINT,sum(first_sum),sum(dispatch_sum),max(last_ms),(max(ARRAY[last_first_ms::DOUBLE PRECISION,last_first]) FILTER(WHERE last_first IS NOT NULL AND last_first_ms IS NOT NULL))[2],(max(ARRAY[last_dispatch_ms::DOUBLE PRECISION,last_dispatch]) FILTER(WHERE last_dispatch IS NOT NULL AND last_dispatch_ms IS NOT NULL))[2],to_json(` + mergeHistogramSQL("created_bins") + `),coalesce(sum(created_count),0)::BIGINT,coalesce(sum(created_sum),0),(max(ARRAY[last_created_ms::DOUBLE PRECISION,last_created]) FILTER(WHERE last_created IS NOT NULL AND last_created_ms IS NOT NULL))[2],to_json(` + mergeHistogramSQL("text_bins") + `),coalesce(sum(text_count),0)::BIGINT,coalesce(sum(text_sum),0),(max(ARRAY[last_text_ms::DOUBLE PRECISION,last_text]) FILTER(WHERE last_text IS NOT NULL AND last_text_ms IS NOT NULL))[2],coalesce(max(last_created_ms),0),coalesce(max(last_text_ms),0),coalesce(sum(duration_count),0)::BIGINT,coalesce(sum(duration_sum),0),to_json(` + mergeHistogramSQL("duration_bins") + `),(max(ARRAY[last_duration_ms::DOUBLE PRECISION,last_duration]) FILTER(WHERE last_duration IS NOT NULL AND last_duration_ms IS NOT NULL))[2],coalesce(max(last_duration_ms),0),coalesce(sum(token_ratio_sum),0),` + gapRollupAggregate + `,to_json(ARRAY[` + passiveRollupAggregate + `]) FROM ` + rollupReadSQL(where) + ` GROUP BY source_id,kind,provider,model,upstream_model,endpoint,stream,outcome`
 	operation.stage("price_read")
-	// Statistics need configured prices, not an additional DISTINCT scan over
-	// all historical model names. Missing prices remain explicitly unpriced.
-	prices, err := e.readPrices(ctx, false)
+	book, err := e.priceBook(ctx, f)
 	if err != nil {
 		return QueryResult{}, err
 	}
-	q, args, err = e.withLongContextUsage(ctx, q, args, where, startMS, now.UnixMilli(), prices)
+	// Keep the original aggregate cardinality for installations without overrides.
+	keyColumn, keyGroup := "''::text", ""
+	splitKeys := len(book.byKey) > 0
+	if splitKeys {
+		keyColumn, keyGroup = "key_id", ",key_id"
+	}
+	q := `SELECT ` + keyColumn + ` AS price_key,source_id,kind,provider,model,upstream_model,endpoint,stream,outcome,sum(n)::BIGINT,sum(input_tokens)::BIGINT,sum(output_tokens)::BIGINT,sum(cache_read_tokens)::BIGINT,sum(cache_write_tokens)::BIGINT,sum(cache_write_1h_tokens)::BIGINT,sum(usage_samples)::BIGINT,sum(cache_samples)::BIGINT,sum(actual_cost_usd),sum(actual_cost_samples)::BIGINT,to_json(` + mergeHistogramSQL("first_bins") + `),to_json(` + mergeHistogramSQL("dispatch_bins") + `),sum(first_count)::BIGINT,sum(dispatch_count)::BIGINT,sum(first_sum),sum(dispatch_sum),max(last_ms),(max(ARRAY[last_first_ms::DOUBLE PRECISION,last_first]) FILTER(WHERE last_first IS NOT NULL AND last_first_ms IS NOT NULL))[2],(max(ARRAY[last_dispatch_ms::DOUBLE PRECISION,last_dispatch]) FILTER(WHERE last_dispatch IS NOT NULL AND last_dispatch_ms IS NOT NULL))[2],to_json(` + mergeHistogramSQL("created_bins") + `),coalesce(sum(created_count),0)::BIGINT,coalesce(sum(created_sum),0),(max(ARRAY[last_created_ms::DOUBLE PRECISION,last_created]) FILTER(WHERE last_created IS NOT NULL AND last_created_ms IS NOT NULL))[2],to_json(` + mergeHistogramSQL("text_bins") + `),coalesce(sum(text_count),0)::BIGINT,coalesce(sum(text_sum),0),(max(ARRAY[last_text_ms::DOUBLE PRECISION,last_text]) FILTER(WHERE last_text IS NOT NULL AND last_text_ms IS NOT NULL))[2],coalesce(max(last_created_ms),0),coalesce(max(last_text_ms),0),coalesce(sum(duration_count),0)::BIGINT,coalesce(sum(duration_sum),0),to_json(` + mergeHistogramSQL("duration_bins") + `),(max(ARRAY[last_duration_ms::DOUBLE PRECISION,last_duration]) FILTER(WHERE last_duration IS NOT NULL AND last_duration_ms IS NOT NULL))[2],coalesce(max(last_duration_ms),0),coalesce(sum(token_ratio_sum),0),` + gapRollupAggregate + `,to_json(ARRAY[` + passiveRollupAggregate + `]) FROM ` + rollupReadSQL(where) + ` GROUP BY source_id,kind,provider,model,upstream_model,endpoint,stream,outcome` + keyGroup
+	q, args, err = e.withLongContextUsage(ctx, q, args, where, startMS, now.UnixMilli(), book.tiers, splitKeys)
 	if err != nil {
 		return QueryResult{}, err
 	}
@@ -400,11 +410,10 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 		return QueryResult{}, err
 	}
 	defer rows.Close()
-	priceMap := map[string]Price{}
-	for _, p := range prices {
-		priceMap[p.Model] = p
-	}
 	type channelSummary struct {
+		sale         *float64
+		mixed        bool
+		pricingModel string
 		Summary
 		attemptUsage    usageSummary
 		officialUSD     float64
@@ -415,7 +424,7 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 	models := map[string]*Summary{}
 	var total Summary
 	for rows.Next() {
-		var sourceID, kind, provider, model, upstream, endpoint, outcome string
+		var priceKey, sourceID, kind, provider, model, upstream, endpoint, outcome string
 		var stream bool
 		var firstValue, dispatchValue, createdValue, textValue, durationValue any
 		var n int64
@@ -425,7 +434,7 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 		var duration timingSamples
 		var receiptCounts []byte
 		g := &s.StreamGaps
-		if err = rows.Scan(&sourceID, &kind, &provider, &model, &upstream, &endpoint, &stream, &outcome, &n, &s.Input, &s.Output, &s.CacheRead, &s.CacheWrite, &s.CacheWrite1h, &s.UsageSamples, &s.CacheSamples, &s.ActualUSD, &s.ActualSamples, &firstValue, &dispatchValue, &s.FirstCount, &s.DispatchCount, &s.FirstSum, &s.DispatchSum, &s.LastMS, &s.LastFirst, &s.LastDispatch, &createdValue, &s.CreatedCount, &s.CreatedSum, &s.LastCreated, &textValue, &s.TextCount, &s.TextSum, &s.LastText, &s.LastCreatedMS, &s.LastTextMS, &duration.n, &duration.sum, &durationValue, &duration.last, &duration.lastAt, &tokenRatioSum, &g.Samples, &g.Transport30, &g.Transport60, &g.Transport120, &g.Output30, &g.Output60, &g.Output120, &g.MaxTransportMS, &g.MaxOutputMS, &receiptCounts, &longInput, &longOutput, &longCacheRead, &longCacheWrite, &longCacheWrite1h); err != nil {
+		if err = rows.Scan(&priceKey, &sourceID, &kind, &provider, &model, &upstream, &endpoint, &stream, &outcome, &n, &s.Input, &s.Output, &s.CacheRead, &s.CacheWrite, &s.CacheWrite1h, &s.UsageSamples, &s.CacheSamples, &s.ActualUSD, &s.ActualSamples, &firstValue, &dispatchValue, &s.FirstCount, &s.DispatchCount, &s.FirstSum, &s.DispatchSum, &s.LastMS, &s.LastFirst, &s.LastDispatch, &createdValue, &s.CreatedCount, &s.CreatedSum, &s.LastCreated, &textValue, &s.TextCount, &s.TextSum, &s.LastText, &s.LastCreatedMS, &s.LastTextMS, &duration.n, &duration.sum, &durationValue, &duration.last, &duration.lastAt, &tokenRatioSum, &g.Samples, &g.Transport30, &g.Transport60, &g.Transport120, &g.Output30, &g.Output60, &g.Output120, &g.MaxTransportMS, &g.MaxOutputMS, &receiptCounts, &longInput, &longOutput, &longCacheRead, &longCacheWrite, &longCacheWrite1h); err != nil {
 			return QueryResult{}, err
 		}
 		displayModel := model
@@ -472,12 +481,26 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 			}
 			return amount
 		}
-		if _, p := lookupUsagePrice(priceMap, model, upstream); p.Verified && s.UsageSamples > 0 {
+		pricingModel, p := lookupUsagePrice(book.prices(priceScope{sourceID, priceKey}), model, upstream)
+		if p.Verified && s.UsageSamples > 0 {
 			s.KnownEstimatedUSD = amountAt(p)
 			s.PricedSamples = s.UsageSamples
 		}
 		if kind == "request" {
 			s.Requests = n
+			sale := p.salePercent()
+			s.KnownRevenueUSD = s.KnownEstimatedUSD * sale / 100
+			if channel.sale == nil {
+				channel.sale = &sale
+				channel.pricingModel = pricingModel
+			} else {
+				if *channel.sale != sale {
+					channel.mixed = true
+				}
+				if channel.pricingModel != pricingModel {
+					channel.pricingModel = "mixed"
+				}
+			}
 			s.Success = 0
 			s.Failed = 0
 			switch outcome {
@@ -560,12 +583,25 @@ func (e *Engine) Query(ctx context.Context, f QueryFilter) (queryResult QueryRes
 			channel.ActualUSD, channel.ActualSamples = channel.attemptUsage.ActualUSD, channel.attemptUsage.ActualSamples
 		}
 		stats := channel.JSON()
-		pricingModel, price := lookupUsagePrice(priceMap, id[2], id[3])
+		pricingModel, price := lookupUsagePrice(book.prices(priceScope{id[0], f.KeyID}), id[2], id[3])
 		if channel.Requests > 0 && channel.officialSamples > 0 && channel.officialSamples == channel.UsageSamples && channel.UsageSamples <= channel.Requests {
 			stats["official_cost_usd"] = channel.officialUSD
 		}
 		stats["pricing_model"] = pricingModel
 		stats["sale_percent"] = price.salePercent()
+		if channel.sale != nil {
+			stats["pricing_model"] = channel.pricingModel
+			stats["sale_percent"] = *channel.sale
+			if channel.mixed {
+				stats["mixed_sale_percent"] = true
+				// A weighted equivalent keeps older consoles correct during rollout.
+				if channel.KnownEstimatedUSD > 0 {
+					stats["sale_percent"] = channel.KnownRevenueUSD / channel.KnownEstimatedUSD * 100
+				} else {
+					stats["sale_percent"] = float64(0)
+				}
+			}
+		}
 		out.Data = append(out.Data, AnalyticChannel{SourceID: id[0], Provider: id[1], Model: id[2], UpstreamModel: id[3], Endpoint: endpoint, Stream: channelStream, Stats: stats})
 		attempts.merge(channel.Summary)
 	}

@@ -70,6 +70,8 @@ export interface Stats {
   cache_samples?: number;
   official_cost_usd?: number | null;
   estimated_cost_usd?: number | null;
+  estimated_revenue_usd?: number | null;
+  mixed_sale_percent?: boolean;
   actual_cost_usd?: number | null;
   actual_cost_samples?: number;
   actual_cost_source?: string;

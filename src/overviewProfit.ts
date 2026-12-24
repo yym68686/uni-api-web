@@ -1,4 +1,4 @@
-import { channelProfit, channelProfitCost, requestEstimate } from "./ChannelProfit";
+import { channelProfit, channelProfitCost, requestEstimate, requestRevenue } from "./ChannelProfit";
 import { channelIdentity } from "./analytics";
 import { providerId, rowId } from "./format";
 import { salePercent } from "./modelPrices";
@@ -53,8 +53,8 @@ export function summarizeOverviewProfit(
     pending ||= !!(query?.isPending || bill?.refreshing || bill?.status === "pending");
     failed ||= !!(query?.isError || bill?.sync_error || bill?.status === "error");
     const cost = channelProfitCost(bill);
-    const profit = channelProfit(requestEstimate(stats), cost?.actual,
-      salePercent({ model: row.model, sale_percent: stats.sale_percent }));
+    const percent = salePercent({ model: row.model, sale_percent: stats.sale_percent });
+    const profit = channelProfit(requestEstimate(stats), cost?.actual, percent, requestRevenue(stats, percent));
     if (!row.provider || !profit || cost?.upperBound) {
       group.incomplete = true;
     } else {

@@ -91,3 +91,81 @@
   .price-model-open { max-width:100%; flex-wrap:wrap; row-gap:4px; }
   .price-model-open > span:first-child { min-width:0; overflow-wrap:anywhere; }
 }
+
+/* Keep directory and price feedback out of the table's sizing path. */
+.price-workspace {
+  display: grid; grid-template-columns: clamp(178px,18vw,242px) minmax(0,1fr);
+  align-items: start; gap: 18px; min-width: 0; max-width: 100%;
+}
+.price-key-list {
+  position: sticky; top: 12px; display:grid; grid-template-rows:auto minmax(0,1fr) 38px;
+  max-height: calc(100dvh - 100px); gap:10px; padding:12px;
+  min-width:0; border-radius:12px; background:var(--surface); border:1px solid var(--line);
+}
+.price-key-scroll { min-height:0; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain }
+.price-key-item {
+  width:100%; display:grid; text-align:start; gap:5px; padding:10px; margin:0 0 3px;
+  background:transparent; border:1px solid transparent; border-radius:8px;
+  overflow-wrap:anywhere; font-size:14px; color:var(--ink);
+}
+.price-key-item:hover {background:var(--subtle)}
+.price-key-item[aria-pressed=true] {background:var(--selection);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 36%,var(--line))}
+.price-key-item[aria-pressed=true] strong::after {content:" ✓"}
+.price-key-item small,.price-key-list h3,.price-key-list small,.price-scope-status,.price-scope-note,.price-fill-status,.price-copy-list span {
+  font-size:12px; font-weight:400; line-height:1.55; color:var(--muted); overflow-wrap:anywhere;
+}
+.price-key-list h3 { margin:14px 8px 6px }
+.price-key-search,.price-key-select,.price-copy-tools :is(input,select) {
+  min-width:0; width:100%; height:36px; padding:6px 9px; border:1px solid var(--line); border-radius:8px; font:inherit;
+  font-size:13px; color:var(--ink); background:var(--surface); text-overflow:ellipsis;
+}
+.price-key-select{display:none}
+.price-directory-status {overflow:auto}
+.price-scope-title {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 8px;padding:4px 0 12px;min-width:0}
+.price-scope-title strong {white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:15px}
+.price-scope-title label,.price-copy-sale {display:flex;align-items:center;gap:6px;font-size:13px}
+.price-scope-status {grid-column:1/-1;block-size:21px;overflow:auto}
+.price-workspace .price-overview-table {table-layout:fixed;min-width:740px}
+.price-workspace .price-overview-table th:first-child {width:230px}
+.price-workspace .price-overview-table :is(th,td):not(:first-child){width:154px;overflow:hidden;text-overflow:ellipsis}
+.price-workspace .price-overview-table th:not(:first-child){white-space:normal}
+.price-workspace .price-model-open {max-width:100%;flex-wrap:nowrap}
+.price-workspace .price-model-open span:first-child {overflow-wrap:anywhere;white-space:normal}
+.price-workspace .price-row-state {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:20px;height:20px}
+.price-workspace .price-table-footer {flex-wrap:wrap}
+.price-fill-section,.price-fill {display:grid;gap:8px;min-width:0}
+.price-scope-note,.price-fill-status {max-height:62px;overflow:auto;overflow-wrap:anywhere}
+.price-fill-actions {display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.price-fill-status {block-size:40px;overscroll-behavior:contain}
+.price-fill-status :is(a,span){display:block}
+.price-fill-status a {color:var(--accent);text-decoration:underline}
+.price-edit-kicker {display:block;margin:0;max-height:42px;overflow:auto;overflow-wrap:anywhere}
+.price-edit-heading>div {min-width:0;max-height:92px;overflow:auto}
+.price-edit-body {grid-template-columns:minmax(0,1fr)}
+.price-editor .price-edit-actions button[type=submit] {min-width:124px}
+.price-copy-dialog.connection-dialog {width:min(560px,calc(100vw - 24px));display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:20px;overflow-wrap:anywhere;z-index:85}
+.price-copy-dialog.connection-dialog .price-edit-heading h2 {margin:0}
+.price-copy-dialog>p {margin:0;max-height:60px;overflow:auto}
+.price-copy-tools {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+.price-copy-list {block-size:min(36dvh,320px);overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:10px}
+.price-copy-list button:not(.button) {width:100%;display:grid;gap:4px;text-align:left;padding:12px;font-size:14px;overflow-wrap:anywhere;background:var(--surface);color:var(--ink);border:0;border-bottom:1px solid var(--line)}
+.price-copy-list button:not(.button):hover {background:var(--selection)}
+.price-copy-list :is(p,div,[role=status]){display:block;padding:14px}
+@media(max-width:960px){
+  .price-workspace {display:block}
+  .price-key-list {position:static;max-height:none;grid-template-columns:minmax(0,2fr) minmax(0,3fr);grid-template-rows:auto 20px;gap:5px 8px;padding:8px 0;border:none;background:transparent}
+  .price-key-select {display:block}
+  .price-key-scroll {display:none}
+  .price-directory-status {grid-column:1/-1}
+  .price-workspace .price-overview-table th:first-child {width:158px}
+}
+@media(max-width:500px){
+  .price-copy-tools{grid-template-columns:minmax(0,1fr)}
+  .price-copy-dialog.connection-dialog{padding:14px}
+  .price-edit-actions>div{flex-wrap:wrap}
+}
+@media(max-height:570px){
+  .price-editor .price-edit-header,.price-editor .price-edit-footer{padding-block:6px}
+  .price-edit-heading>div {max-height:52px}
+  .price-editor .price-form-status{block-size:30px}
+}

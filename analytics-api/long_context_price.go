@@ -11,7 +11,7 @@ import (
 // Read only the matching long-request token columns, in the same SQL snapshot
 // as the rollups. This also prices historical facts without rebuilding or
 // changing the checkpoint format. The no-tier path never scans facts.
-func (e *Engine) withLongContextUsage(ctx context.Context, q string, args []any, where []string, startMS, endMS int64, prices []Price) (string, []any, error) {
+func (e *Engine) withLongContextUsage(ctx context.Context, q string, args []any, where []string, startMS, endMS int64, prices []Price, splitKeys bool) (string, []any, error) {
 	modelFilters := []string{}
 	tierModels := map[int64][]string{}
 	tierArgs := map[int64][]any{}
@@ -52,6 +52,11 @@ func (e *Engine) withLongContextUsage(ctx context.Context, q string, args []any,
 	longWhere = append(longWhere, "("+strings.Join(modelFilters, " OR ")+")")
 	dimensions := []string{"source_id", "kind", "provider", "model", "upstream_model", "endpoint", "stream", "outcome"}
 	dims := strings.Join(dimensions, ",")
+	rawDims := dims
+	if splitKeys {
+		dims += ",key_id"
+		rawDims += ",coalesce(key_id,'') AS key_id"
+	}
 	rawSource := "usage_facts"
 	tierSQL := ""
 	var summaryArgs []any
@@ -101,8 +106,11 @@ func (e *Engine) withLongContextUsage(ctx context.Context, q string, args []any,
 		// identical join semantics and permits a merge/hash join in PostgreSQL.
 		join[i] = "b." + dim + "=l." + dim
 	}
+	if splitKeys {
+		join = append(join, "b.price_key=l.key_id")
+	}
 	query := `WITH base AS (` + q + `), tier_input AS (
- SELECT ` + dims + `,greatest(0,input_tokens-coalesce(cache_read_tokens,0)-coalesce(cache_write_tokens,0)) AS ordinary_tokens,
+ SELECT ` + rawDims + `,greatest(0,input_tokens-coalesce(cache_read_tokens,0)-coalesce(cache_write_tokens,0)) AS ordinary_tokens,
  output_tokens,cache_read_tokens,cache_write_tokens,cache_write_1h_tokens
  FROM ` + rawSource + ` WHERE ` + strings.Join(longWhere, " AND ") + tierSQL + `), long_usage AS (
  SELECT ` + dims + `,sum(ordinary_tokens)::bigint AS long_input,sum(output_tokens)::bigint AS long_output,

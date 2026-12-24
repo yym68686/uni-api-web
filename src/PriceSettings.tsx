@@ -30,7 +30,9 @@ import {
 import { validModelID } from "./siteModelDirectory";
 import "./priceSettings.css";
 
-type PriceEdit = { draft: ModelPrice; baseline: ModelPrice };
+import {PriceFill} from "./PriceFill";
+import {blankPrice,choiceLabel,policyFields,rates,samePrice,saveKeyPrice} from "./priceScopes";
+import type {PriceContext,PriceEdit,Override} from "./priceScopes";
 export type PriceDrafts = Map<string, PriceEdit>;
 
 const fields = [
@@ -114,6 +116,7 @@ function PriceDetails({ model }: { model: string }) {
 
 function PriceEditor({
   price,
+  context,
   connection,
   onSaved,
   readOnly,
@@ -123,6 +126,7 @@ function PriceEditor({
   onPending, details, setDetails, detailsTrigger,
 }: {
   price: ModelPrice;
+  context?:PriceContext;
   connection: Connection;
   onSaved: (price: ModelPrice) => void;
   readOnly?: boolean;
@@ -142,9 +146,37 @@ function PriceEditor({
   const [error, setError] = useState("");
   const saving = useRef(false);
   const saved = !!receipt && !dirty;
-  const conflicted = !!edit && JSON.stringify(edit.baseline) !== JSON.stringify(current);
+  const [looking,setLooking]=useState(false);
+  const scoped=!!context?.selected;
+  const existing=context?.view?.overrides[price.model];
+  const version=context?.view?.versions[price.model]??"";
+  const base=context?.view?.base[price.model]??blankPrice(price.model);
+  const conflicted = !!edit && (!samePrice(edit.baseline,current)||scoped&&edit.version!==version);
+  const blank=!reference.verified&&!current.verified&&current.source!=="manual";
+  const apply=(next?:PriceEdit)=>{onEdit(price.model,next);setError("");setReceipt(undefined)};
+  function restore(fields:(keyof Override)[]){
+    const next={...draft};
+    if(fields.includes("rates")){
+      for(const k of rates)next[k]=base[k];
+      next.verified=base.verified;
+    }
+    if(fields.includes("sale_percent"))next.sale_percent=salePercent(base);
+    if(fields.includes("charge_cache_write"))next.charge_cache_write=chargesCacheWrite(base);
+    if(fields.includes("long_context_premium"))next.long_context_premium=base.long_context_premium??false;
+    apply({...edit,draft:next,baseline:edit?.baseline??current,version:edit?.version??version,
+      restore:[...new Set([...(edit?.restore??[]),...fields])],
+      beforeFill:edit?.beforeFill&&{...edit.beforeFill,...(fields.includes("rates")?Object.fromEntries(rates.map(k=>[k,base[k]])):{}),...(fields.includes("sale_percent")?{sale_percent:salePercent(base)}:{})},
+      origin:fields.includes("rates")?undefined:edit?.origin,copySale:fields.includes("sale_percent")?false:edit?.copySale});
+  }
   const change = (patch: Partial<ModelPrice>) => {
-    onEdit(price.model, {draft:{...draft,...patch},baseline:edit?.baseline || current});
+    const next={...draft};
+    if(context&&blank&&!dirty)for(const field of rates)next[field]=NaN;
+    const group=policyFields.find(k=>k in patch)??"rates";
+    apply({...edit,draft:{...next,...patch},baseline:edit?.baseline || current,version:edit?.version??version,
+      touched:[...new Set([...(edit?.touched??[]),...rates.filter(k=>k in patch)])],
+      beforeFill:edit?.beforeFill&&{...edit.beforeFill,...patch},
+      copySale:group==="sale_percent"?false:edit?.copySale,
+      restore:edit?.restore?.filter(k=>k!==group)});
     setError("");
   };
   function discard() {
@@ -160,11 +192,11 @@ function PriceEditor({
   const tier = promptPriceTier(price.model);
   const highPrice = tier ? priceForPrompt(draft, tier.threshold_tokens + 1) : undefined;
   const tierLimit = tier ? `${tier.threshold_tokens / 1000}k` : "";
-  const unpriced = !reference.verified && !draft.verified && !dirty && current.source !== "manual";
-  const canAdopt = !dirty && current.source !== "manual" && reference.verified;
+  const unpriced = blank && !dirty;
+  const canAdopt = !scoped && !dirty && current.source !== "manual" && reference.verified;
   const invalid = visibleFields.some(([field]) => !Number.isFinite(draft[field]) || draft[field] < 0 || draft[field] > MAX_PRICE) ||
     !Number.isFinite(salePercent(draft)) || salePercent(draft) < 0 || salePercent(draft) > MAX_SALE;
-  const blocked = !!readOnly || pending || invalid || conflicted || unpriced || (!dirty && !canAdopt);
+  const blocked = !!readOnly || looking || pending || invalid || conflicted || unpriced || (!dirty && !canAdopt);
   async function save() {
     if (saving.current || blocked) return;
     saving.current = true;
@@ -183,6 +215,13 @@ function PriceEditor({
         next.cache_write = next.cache_write_1h = next.input;
       if (reference.cache_write_kind === "flat")
         next.cache_write_1h = next.cache_write;
+      if(context?.selected){
+        if(!edit)return;
+        const savedPrice=await saveKeyPrice(connection,context,next,edit);
+        setReceipt({value:savedPrice,against:price});
+        discard();
+        return;
+      }
       const result = await analyticsRequest<{ price: ModelPrice }>(
         connection,
         references.has(price.model) ? `/analytics/v1/prices/${encodeURIComponent(price.model)}` : "/analytics/v1/prices",
@@ -257,7 +296,7 @@ function PriceEditor({
       </label>
     );
   };
-  const sourceLabel = current.source === "manual"
+  const sourceLabel = scoped ? existing ? "此 Key 单独设置" : "继承全局" : current.source === "manual"
     ? "自定义价格"
     : current.source?.startsWith("inherited:")
       ? "沿用参考价"
@@ -271,7 +310,7 @@ function PriceEditor({
       <header className="price-edit-header">
         <div className="price-edit-heading">
           <div>
-            <Dialog.Description className="sr-only">编辑模型价格</Dialog.Description>
+            <Dialog.Description className={context?"price-edit-kicker":"sr-only"}>{context?choiceLabel(context.selected):"编辑模型价格"}</Dialog.Description>
             <Dialog.Title tabIndex={-1}>{price.model}</Dialog.Title>
           </div>
           <Dialog.Close type="button" className="icon-button" aria-label="关闭价格编辑" disabled={pending}><X size={18} /></Dialog.Close>
@@ -287,6 +326,21 @@ function PriceEditor({
         <strong>{sourceLabel}</strong><PriceDetails model={price.model} />
       </div>}
       <div className="price-edit-body" hidden={details}>
+        {context&&<section className="price-fill-section">
+          {scoped&&<div className="price-scope-note">全局输入 / 输出 / 缓存读 · {base.verified?`$${base.input} / $${base.output} / $${base.cache_read}`:"未定价"} · 售卖 {salePercent(base)}%
+            {!!context.aliases.get(price.model)?.length&&<div>关联对外模型 · {context.aliases.get(price.model)!.join("、")}</div>}
+          </div>}
+          <PriceFill context={context} current={current} connection={connection} edit={edit}
+            disabled={disabled||conflicted} unpriced={unpriced} apply={apply} looking={setLooking} kind={reference.cache_write_kind}/>
+          {existing&&<div className="price-fill-actions">
+            <button type="button" className="button small" disabled={disabled||looking} onClick={()=>restore(["rates",...policyFields])}>全部恢复全局</button>
+            {existing.rates&&<button type="button" className="button small" disabled={disabled||looking} onClick={()=>restore(["rates"])}>单价跟随全局</button>}
+            {existing.charge_cache_write!=null&&<button type="button" className="button small" disabled={disabled||looking} onClick={()=>restore(["charge_cache_write"])}>缓存规则跟随全局</button>}
+            {existing.long_context_premium!=null&&<button type="button" className="button small" disabled={disabled||looking} onClick={()=>restore(["long_context_premium"])}>长上下文跟随全局</button>}
+            {existing.sale_percent!=null&&<button type="button" className="button small" disabled={disabled||looking} onClick={()=>restore(["sale_percent"])}>比例跟随全局</button>}
+          </div>}
+          {edit?.restore?.length ? <small>保存后恢复所选设置，跟随全局价格。</small>:null}
+        </section>}
         <fieldset className="price-edit-section">
           <legend>基础单价 <small>美元 / 百万 token</small></legend>
           <div className="price-rate-grid">
@@ -349,9 +403,9 @@ function PriceEditor({
       <footer className="price-edit-footer" hidden={details}>
         <div className="price-form-status" aria-live="polite">
         {!readOnly && <p role="status">{pending ? "正在保存…" : saved ? "价格已保存" : dirty
-          ? invalid || conflicted || error ? "未保存" : "未保存 · 修改会重算历史估算，不影响实际扣费。"
+          ? invalid || conflicted || error ? "未保存" : scoped?"仅修改此 Key，会重算历史估算，不影响实际扣费。":context?"修改会影响继承此价格的 Key，并重算历史估算。":"未保存 · 修改会重算历史估算，不影响实际扣费。"
           : ""}</p>}
-        {readOnly && <p role="status">当前价格读取失败，刷新成功后才能编辑。</p>}
+        {readOnly && <p role="status">{context?.view?.read_only?"此 Key 已退出实时目录，仅可查看或作为复制来源。":"当前价格读取失败，刷新成功后才能编辑。"}</p>}
         {conflicted && <p role="alert">服务端价格已变化，请放弃草稿以查看最新价格。</p>}
         {error && <p role="alert">{price.model}：{error}</p>}
         {dirty && invalid && <p role="status">请核对价格和售卖比例的范围。</p>}
@@ -361,7 +415,7 @@ function PriceEditor({
             {dirty && <button className="button small" type="button" disabled={pending} onClick={discard}>放弃草稿</button>}
             <button className="button primary small" type="submit" disabled={blocked}>
               {pending ? <Spinner small /> : saved ? <Check size={14} /> : <Save size={14} />}
-              {pending ? "保存中" : saved ? "已保存" : canAdopt ? "采用参考价" : "保存价格"}
+              {pending ? "保存中" : saved ? "已保存" : canAdopt ? "采用参考价" : scoped?"保存到此 Key":"保存价格"}
             </button>
           </div>
         </div>
@@ -392,6 +446,7 @@ function PriceToggle({ name, label, hint, checked, disabled, onChange }: {
 
 export function PriceSettings({
   prices,
+  context,
   loading,
   error,
   connection,
@@ -403,6 +458,7 @@ export function PriceSettings({
   onPendingChange,
 }: {
   prices: ModelPrice[];
+  context?:PriceContext;
   loading: boolean;
   error?: string;
   connection: Connection;
@@ -416,7 +472,9 @@ export function PriceSettings({
   const [filter, setFilter] = useState("");
   const [customColumns, setCustomColumns] = useTableColumns("uni-console:price-columns:v2", priceColumns,
     {key:"uni-console:price-columns:v1", append:["fast","ultrafast"]});
-  const visibleColumns = customColumns ?? defaultPriceColumns;
+  const visibleColumns = customColumns ?? (context?["input","output","cache_read","sale_percent"] as const:defaultPriceColumns);
+  const scoped=!!context?.selected;
+  const readOnly=!!error||!!context?.view?.read_only||scoped&&!context?.view;
   const [editing, setEditing] = useState("");
   const [details, setDetails] = useState(false);
   const detailsTrigger = useRef<HTMLButtonElement>(null);
@@ -433,22 +491,24 @@ export function PriceSettings({
     const known=new Set(list.map(p=>p.model));
     for(const price of prices) {
       if(!known.has(price.model) && canonicalPriceModel(price.model)===price.model &&
-          validModelID(price.model) && ["manual","fact-discovered"].includes(price.source||"")) {
+          validModelID(price.model) && (context||["manual","fact-discovered"].includes(price.source||""))) {
         list.push(price);
         known.add(price.model);
       }
     }
-    for(const model of new Set([...newNames,...drafts.keys()])) {
+    for(const model of new Set([...newNames,...drafts.keys(),...(context?.aliases.keys()??[])])) {
       if(!known.has(model)) list.push({model,input:0,output:0,cache_read:0,cache_write:0,cache_write_1h:0,verified:false,source:"fact-discovered"});
     }
     return list;
-  }, [prices,newNames,drafts]);
+  }, [prices,newNames,drafts,context]);
   const requested=filter.trim();
   const priceModel=canonicalPriceModel(requested);
   const existing=all.some(p=>p.model===priceModel);
-  const visible = all.filter((price) =>
-    price.model.toLowerCase().includes(filter.trim().toLowerCase()),
-  );
+  const visible = all.filter(({model})=>{
+    const names=context?.aliases.get(model)??[];
+    if(scoped&&!context?.showAll&&!requested&&!names.length&&!context?.view?.overrides[model]&&!drafts.has(model)&&!newNames.includes(model))return false;
+    return [model,...names].some(id=>id.toLowerCase().includes(requested.toLowerCase()));
+  });
   const editedPrice = all.find(price => price.model === editing);
   const dirtyCount = drafts.size;
   useEffect(() => {
@@ -463,7 +523,7 @@ export function PriceSettings({
         <div className="data-title">
           <SlidersHorizontal size={19} />
           <h2>模型价格</h2>
-          <WorkbenchNotice urgent label="价格读取失败" messages={[error && `${error} · 当前配置未核实，参考价只读。`]} />
+          {!context&&<WorkbenchNotice urgent label="价格读取失败" messages={[error && `${error} · 当前配置未核实，参考价只读。`]} />}
         </div>
         <div className="workbench-tools">
           <WorkbenchDisclosure label={filter ? "筛选 1" : "筛选"} icon={<Search size={14} aria-hidden="true" />}>
@@ -477,7 +537,7 @@ export function PriceSettings({
               onChange={(event) => setFilter(event.target.value)}
             />
           </label>
-          <button type="button" className="button small" disabled={!!error||loading||!validModelID(requested)}
+          <button type="button" className="button small" disabled={readOnly||loading||!validModelID(requested)}
             title="输入完整的上游模型 ID。版本后缀沿用对应基础模型价格。"
             onClick={event=>{
               editorOpener.current=event.currentTarget;
@@ -491,6 +551,11 @@ export function PriceSettings({
           {refreshAction}
         </div>
       </div>
+      {context&&<div className="price-scope-title">
+        <strong title={choiceLabel(context.selected)}>{choiceLabel(context.selected)}</strong>
+        {scoped&&<label><input type="checkbox" checked={context.showAll} onChange={e=>context.setShowAll(e.target.checked)}/>全部模型</label>}
+        <div className="price-scope-status" role="status">{error?"读取失败，当前价格只读，请刷新。":context.view?.read_only?"历史 Key · 只读":scoped?"按实际调用的上游模型计价":"未单独设置的 Key 继承全局价格"}</div>
+      </div>}
       {loading ? <TableLoading kind="prices" /> : <>
       <div className="price-overview-wrap" role="region" aria-label="模型价格列表" tabIndex={0}>
         <table className="price-overview-table" aria-label="模型价格">
@@ -512,7 +577,12 @@ export function PriceSettings({
                   <span>{price.model}</span>
                   <span className="price-edit-affordance" aria-hidden="true"><Pencil />编辑</span>
                 </button>
-                {(drafts.has(price.model) || !price.verified) && <small>{drafts.has(price.model) ? "未保存" : published ? "待确认" : "Standard 未定价"}</small>}</th>
+                {context?<small className="price-row-state">
+                  {drafts.has(price.model)?"未保存":!price.verified?(published?"待确认":"未定价"):scoped?
+                    context.view?.overrides[price.model]?(Object.keys(context.view.overrides[price.model]).length===1&&context.view.overrides[price.model].sale_percent!=null?"仅调比例":"单独设置"):"继承全局":
+                    price.source==="manual"?"全局自定义":"全局参考价"}
+                  {context.aliases.get(price.model)?.some(name=>name!==price.model)&&<span title={context.aliases.get(price.model)?.join("、")}> ← {context.aliases.get(price.model)?.filter(n=>n!==price.model).join("、")}</span>}
+                </small>:(drafts.has(price.model) || !price.verified) && <small>{drafts.has(price.model) ? "未保存" : published ? "待确认" : "Standard 未定价"}</small>}</th>
                 {visibleColumns.map(column => <td key={column}>{priceColumnValue(price, column)}</td>)}
               </tr>;
             })}
@@ -528,7 +598,7 @@ export function PriceSettings({
       </div>
       <div className="price-table-footer">
         <span>
-          {filter
+          {filter||scoped
             ? `显示 ${visible.length} / ${all.length} 个模型`
             : `共 ${all.length} 个模型`}
         </span>
@@ -544,7 +614,7 @@ export function PriceSettings({
             event.preventDefault();
             editorOpener.current?.focus({preventScroll:true});
           }}>
-              <PriceEditor key={editedPrice.model} price={editedPrice} connection={connection} onSaved={onSaved} readOnly={!!error}
+              <PriceEditor key={editedPrice.model} price={editedPrice} connection={connection} onSaved={onSaved} readOnly={readOnly} context={context}
                 details={details} setDetails={setDetails} detailsTrigger={detailsTrigger}
                 edit={drafts.get(editedPrice.model)} pending={pendingModels.has(editedPrice.model)}
                 onPending={(model, pending) => setPendingModels(previous => {

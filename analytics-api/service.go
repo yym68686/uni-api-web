@@ -125,6 +125,9 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/request-trace", s.requestTrace)
 	mux.HandleFunc("GET /v1/request-logs", s.requestLogs)
 	mux.HandleFunc("GET /v1/prices", s.prices)
+	mux.HandleFunc("GET /v1/key-prices", s.keyPrices)
+	mux.HandleFunc("PUT /v1/key-prices", s.keyPrices)
+	mux.HandleFunc("GET /v1/price-quotes/litellm", s.liteQuote)
 	mux.HandleFunc("PUT /v1/prices/{model}", s.savePrice)
 	// Namespaced IDs may contain slashes decoded by a reverse proxy.
 	mux.HandleFunc("PUT /v1/prices", s.savePrice)
@@ -243,7 +246,12 @@ func (s *Service) prices(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "prices unavailable", 503)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"data": out})
+	scopes, err := s.savedPriceScopes(r)
+	if err != nil {
+		http.Error(w, "price scopes unavailable", 503)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"data": out, "key_pricing": true, "default_source": s.cfg.SourceID, "price_scopes": scopes})
 }
 func (s *Service) savePrice(w http.ResponseWriter, r *http.Request) {
 	var p Price

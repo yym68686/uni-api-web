@@ -98,6 +98,9 @@ func openPostgresEngine(namespace string, cfg Config) (*Engine, error) {
 		}
 	}
 	if err == nil {
+		err = migrateKeyPrices(ctx, tx)
+	}
+	if err == nil {
 		err = tx.Commit()
 	}
 	if err != nil {

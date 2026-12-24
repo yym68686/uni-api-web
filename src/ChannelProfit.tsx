@@ -30,13 +30,24 @@ export function channelProfitCost(spend?: SubChannelSpend) {
   return undefined;
 }
 
+// A missing field denotes an older analytics server. Explicit null is incomplete.
+export function requestRevenue(stats: Stats | undefined, percent: number) {
+  if (stats?.requests === 0) return 0;
+  const estimate = requestEstimate(stats);
+  if (estimate == null) return null;
+  if (stats?.estimated_revenue_usd !== undefined) return known(stats.estimated_revenue_usd) ? stats.estimated_revenue_usd : null;
+  return !stats?.mixed_sale_percent && known(percent) ? estimate * (percent / 100) : null;
+}
+
 export function channelProfit(
   estimated?: number | null,
   actual?: number | null,
   salePercent = 2.5,
+  revenueUSD?: number | null,
 ) {
   if (!known(estimated) || !known(actual) || !known(salePercent)) return null;
-  const revenue = estimated * (salePercent / 100) * 6.9;
+  if (revenueUSD !== undefined && !known(revenueUSD)) return null;
+  const revenue = (revenueUSD ?? estimated * (salePercent / 100)) * 6.9;
   const amount = revenue - actual;
   if (!Number.isFinite(revenue) || !Number.isFinite(amount)) return null;
   const margin = revenue > 0 ? amount / revenue : null;
@@ -50,16 +61,20 @@ export function ChannelProfit({
   estimated,
   actual,
   salePercent = 2.5,
+  revenueUSD,
+  mixed,
   upperBound = false,
   provisional = false,
 }: {
   estimated?: number | null;
   actual?: number | null;
   salePercent?: number;
+  revenueUSD?: number | null;
+  mixed?: boolean;
   upperBound?: boolean;
   provisional?: boolean;
 }) {
-  const profit = channelProfit(estimated, actual, salePercent);
+  const profit = channelProfit(estimated, actual, salePercent, revenueUSD);
   const number = (value: number) =>
     value.toLocaleString("en-US", {
       minimumFractionDigits: 2,
@@ -75,7 +90,7 @@ export function ChannelProfit({
   const prefix = bounded ? "≤" : "";
   const displayedPercent = profit?.margin == null ? "—" : prefix + percent;
   const explanation = profit
-    ? `${provisional ? "历史不完整，使用当前留存记录匹配的暂计费用计算参考利润。不是完整利润或可信上下限，历史冲突或缺失可能使费用及利润上调或下调，不能据此结算。" : bounded ? "账单尚未全部核对，使用已核对费用计算利润上限。实际费用可能更高，实际利润及利润率可能更低；未核对费用没有按零处理。全部核对完成后自动显示正常利润。" : ""}仅取数值：${estimated} × ${salePercent}% × 6.9 − ${actual} = ¥${profit.amount}${provisional ? "（暂计参考）" : bounded ? "（上限）" : ""}。利润率 = 利润 ÷（估算消费 × ${salePercent}% × 6.9）。${estimated === 0 || salePercent === 0 ? "收入为 0，利润率无法计算。" : ""}收入仅按最终请求估算，重试和并发尝试只计已核对的成本。`
+    ? `${provisional ? "历史不完整，使用当前留存记录匹配的暂计费用计算参考利润。不是完整利润或可信上下限，历史冲突或缺失可能使费用及利润上调或下调，不能据此结算。" : bounded ? "账单尚未全部核对，使用已核对费用计算利润上限。实际费用可能更高，实际利润及利润率可能更低；未核对费用没有按零处理。全部核对完成后自动显示正常利润。" : ""}${revenueUSD != null ? `${mixed ? "混合售卖比例，" : ""}各 Key 的预计收入合计 $${revenueUSD} × 6.9 − ${actual} = ¥${profit.amount}。利润率 = 利润 ÷ 换算后预计收入。` : `仅取数值：${estimated} × ${salePercent}% × 6.9 − ${actual} = ¥${profit.amount}${provisional ? "（暂计参考）" : bounded ? "（上限）" : ""}。利润率 = 利润 ÷（估算消费 × ${salePercent}% × 6.9）。`}${profit.margin == null ? "收入为 0，利润率无法计算。" : ""}收入仅按最终请求估算，重试和并发尝试只计已核对的成本。`
     : "等待估算消费和渠道实际消费均可用后计算；未查询到的金额不按 0 处理。";
   return (
     <Tip keyboard={false} text={`${explanation} 经营参考，成本币种未换算，不可用于对账。`}>
