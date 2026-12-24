@@ -290,6 +290,13 @@ func (s *Service) pollTG(ctx context.Context, c noticeConfig) error {
 		}
 		var reply tgReport
 		switch command {
+		case "/review":
+			review, e := s.lastReview(ctx, c)
+			if e != nil {
+				reply = tgReport{tgBold("复盘暂不可用，请稍后再试。")}
+			} else {
+				reply = s.reviewMessage(review, true)
+			}
 		case "/sleep", "/risk":
 			if len(c.Rules.Wallets) == 0 {
 				reply = s.walletSetupTG()
@@ -319,7 +326,7 @@ func (s *Service) pollTG(ctx context.Context, c noticeConfig) error {
 				reply = s.alertMessage(lines, true)
 			}
 		default:
-			reply = tgReport{tgBold("uni-api · 私聊指令"), tgText("/balance  余额与剩余时间"), tgText("/cost  每小时消耗"), tgText("/sleep 8  试算未来 8 小时"), tgText("/risk  备用风险"), tgText("/status  当前告警"), s.tgFooter()}
+			reply = tgReport{tgBold("uni-api · 私聊指令"), tgText("/balance  余额与剩余时间"), tgText("/cost  每小时消耗"), tgText("/sleep 8  试算未来 8 小时"), tgText("/risk  备用风险"), tgText("/review  最近到期复盘"), tgText("/status  当前告警"), s.tgFooter()}
 		}
 		if err != nil {
 			return err
@@ -384,6 +391,9 @@ func (s *Service) notificationLoop(ctx context.Context) {
 		}
 		if time.Since(lastClean) > time.Hour {
 			for _, query := range []string{
+				"DELETE FROM console_notify_points WHERE slot<extract(epoch FROM now())-3*86400",
+				"DELETE FROM console_notify_forecasts WHERE ends<extract(epoch FROM now())-CASE WHEN shadow THEN 3 ELSE 90 END*86400",
+				"DELETE FROM console_notify_scores WHERE started<extract(epoch FROM now())-56*86400",
 				"DELETE FROM console_notify_usage WHERE bucket<extract(epoch FROM now())-2419200",
 				"DELETE FROM console_notify_plans WHERE created<now()-interval '24 hours'",
 				"UPDATE console_notify SET pending=NULL,pending_until=NULL WHERE pending_until<now()",

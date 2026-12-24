@@ -10,6 +10,12 @@ import (
 )
 
 type planRow struct {
+	SitePrice, UnitPrice                 float64
+	Model                                estimate
+	DepletedAt                           int64
+	EndBalance                           *float64
+	Planned                              float64
+	Manual                               bool
 	ID, Name, History, Group, Until      string
 	Checked                              int64
 	Balance                              *float64
@@ -17,16 +23,27 @@ type planRow struct {
 	Yuan                                 *float64
 }
 type sleepPlan struct {
-	Hours         int
-	Created       int64
-	Revision      string
-	Normal, Total float64
-	Rows          []planRow
-	Risks         []string
-	Transfers     []string
-	Partial       bool
-	routeWallets  map[string]transferWallets
-	riskWallets   map[string]riskWallet
+	WeekError                           *float64
+	WeekSamples                         int
+	EstimatedPrices                     int
+	Quantile, Learned, Calibrated       int
+	Zone                                string
+	Needs, Buffer, BackupCost, Required float64
+	Constrained                         bool
+	route                               string
+	fixedMargin                         float64
+	candidates                          map[planLoad][]alternative
+	Suggestions                         []string
+	Hours                               int
+	Created                             int64
+	Revision                            string
+	Normal, Total                       float64
+	Rows                                []planRow
+	Risks                               []string
+	Transfers                           []string
+	Partial                             bool
+	routeWallets                        map[string]transferWallets
+	riskWallets                         map[string]riskWallet
 }
 type riskWallet struct{ id, name, reason string }
 type transferWallets struct{ model, from, fromName, to, toName string }
@@ -89,6 +106,11 @@ func (s *Service) runPlan(ctx context.Context, c noticeConfig) {
 		return
 	}
 	n, _ := res.RowsAffected()
+	if n == 1 && c.Rev == rev && len(p.Rows) > 0 {
+		if err = saveTrial(ctx, tx, c, id, &p, false, send); err != nil {
+			return
+		}
+	}
 	if send && n == 1 {
 		// With alerts disabled, only a private command can request a sent plan.
 		if err = enqueueTG(ctx, tx, c, s.planMessage(&p), false, !c.Rules.Enabled); err != nil {
@@ -118,6 +140,37 @@ func (s *Service) buildPlan(ctx context.Context, c noticeConfig, p *sleepPlan) {
 			loads = nil
 		}
 	}
+	if p.route == "" && c.Rules.Enabled {
+		p.route = s.forecastRoute(ctx, c)
+	}
+	history, err := s.trainingSet(ctx, c, p.Hours, p.route, p.Created)
+	if err != nil {
+		p.warn("历史复盘暂不可用，按固定余量估算。")
+	}
+	var totalActual, totalError float64
+	for i := range data {
+		w := &data[i]
+		for _, sample := range history[w.ID] {
+			if sample.Start < p.Created-7*86400 || w.Rule.Hourly > 0 {
+				continue
+			}
+			p.WeekSamples++
+			totalError += math.Abs(sample.Actual - sample.Expected)
+			totalActual += sample.Actual
+		}
+		w.model = estimateSpend(*w, c, p.Hours, p.Created, history[w.ID])
+		if w.model.Learned {
+			w.Rate = w.model.Expected / float64(p.Hours)
+			w.History = fmt.Sprintf("自适应预测 · %d 个独立窗口", w.model.Count)
+		}
+		if w.model.Extreme {
+			p.warnWallet(*w, "历史误差超过 200% 余量上限，需人工核对。")
+		}
+	}
+	if totalActual > 0 {
+		pct := 100 * totalError / totalActual
+		p.WeekError = &pct
+	}
 	pricePlan(c.Rules, p, data, loads, routes)
 }
 func (s *Service) planRoutes(ctx context.Context, c noticeConfig, p *sleepPlan, wallets []forecastWallet, loads *[]planLoad, routes map[planLoad]alternative) error {
@@ -131,6 +184,8 @@ func (s *Service) planRoutes(ctx context.Context, c noticeConfig, p *sleepPlan, 
 		return err
 	}
 	p.Revision = gateway.Revision
+	p.route = routeIdentity(r.Source, gateway.ConfigRevision, gateway.Revision)
+	p.candidates = make(map[planLoad][]alternative)
 	facts := []managementGatewayFacts{gateway}
 	bindings, err := s.managementBindingsFrom(ctx, s.control.db, c.Owner, facts)
 	if err != nil {
@@ -243,10 +298,19 @@ func (s *Service) planRoutes(ctx context.Context, c noticeConfig, p *sleepPlan, 
 			if from > 0 && to > 0 {
 				factor = to / from
 			} else {
-				p.warn(d.model + " · 备用单价未知，暂按相同额度消耗试算。")
+				if _, chosen := routes[d]; !chosen {
+					p.warn(d.model + " · 备用单价未知，暂按相同额度消耗试算。")
+				} else {
+					continue
+				}
 			}
-			routes[d] = alternative{b.Account, factor}
-			break
+			option := alternative{b.Account, factor}
+			if _, ok := routes[d]; !ok {
+				routes[d] = option
+			}
+			if from > 0 && to > 0 {
+				p.candidates[d] = append(p.candidates[d], option)
+			}
 		}
 	}
 	if err = verifyManagementGateway(ctx, gateway); err != nil {
@@ -274,6 +338,9 @@ func pricePlan(r noticeRules, p *sleepPlan, wallets []forecastWallet, loads []pl
 		names[w.ID] = w.Name
 		group[w.ID] = w.group()
 		base[w.ID] = max(w.Rate, raw[w.ID])
+		if w.model.Learned {
+			base[w.ID] = w.Rate
+		}
 	}
 	moved := map[string]map[string]float64{}
 	for _, d := range loads {
@@ -303,57 +370,72 @@ func pricePlan(r noticeRules, p *sleepPlan, wallets []forecastWallet, loads []pl
 		}
 		moved[site][dest.wallet] += d.cost * scale * dest.multiplier
 	}
-	capTotals := map[string]float64{}
+	p.fixedMargin = r.Margin
+	p.Quantile = r.percentile()
+	p.Zone = r.Zone
 	for _, w := range wallets {
 		rule := w.Rule
 		rate := base[w.ID]
 		if w.Rate <= 0 {
 			p.warnWallet(w, "消耗历史不足，请核对或填写小时用量。")
 		}
+		if rate > w.Rate {
+			w.History = "近期业务扣费"
+		}
 		w.Rate = rate
 		extra := 0.0
 		for _, scenario := range moved {
 			extra = max(extra, scenario[w.ID])
 		}
-		m := float64(p.Hours) * (1 + r.Margin/100)
-		row := planRow{ID: w.ID, Name: w.Name, Group: rule.Group, Rate: rate, Checked: w.Checked, History: w.History, Until: w.remaining(), Target: m*rate + rule.Floor, Reserve: m * extra}
+		margin := r.Margin / 100
+		if w.model.Calibrated && w.model.Expected > 0 {
+			margin = w.model.Upper/w.model.Expected - 1
+			p.Calibrated++
+		}
+		if w.model.Learned {
+			p.Learned++
+		}
+		m := float64(p.Hours) * (1 + margin)
+		row := planRow{UnitPrice: rule.Yuan, Model: w.model, Manual: rule.Hourly > 0, ID: w.ID, Name: w.Name, Group: rule.Group, Rate: rate, Checked: w.Checked, History: w.History, Until: w.remaining(), Target: m*rate + rule.Floor, Reserve: m * extra}
 		if !w.Fresh || w.Balance == nil {
 			p.warnWallet(w, "缺少新鲜余额。")
 			p.Rows = append(p.Rows, row)
 			continue
 		}
 		row.Balance = w.Balance
-		round := func(x float64) float64 {
-			if x <= 0 {
-				return 0
+		if rate > 0 {
+			projected := *w.Balance - rate*float64(p.Hours)
+			row.EndBalance = &projected
+			hours := w.model.remaining(*w.Balance, rate)
+			row.Until = fmt.Sprintf("约 %.1f 小时", hours)
+			if projected <= 0 {
+				row.DepletedAt = p.Created + int64(math.Round(hours*3600))
 			}
-			step := rule.Step
-			if step == 0 {
-				step = .01
-			}
-			return math.Ceil(x/step-1e-9) * step
+		} else if *w.Balance <= 0 {
+			row.DepletedAt = p.Created
 		}
-		row.Normal = round(row.Target - *w.Balance)
-		row.Topup = round(row.Target + row.Reserve - *w.Balance)
-		capTotals[group[w.ID]] += row.Topup
-		if row.Topup > 0 && rule.Yuan <= 0 {
+		if rate <= 0 && extra <= 0 && rule.Floor == 0 {
+			// Never suggest paying off an inactive account just because its
+			// last recorded credit was negative.
+			p.Rows = append(p.Rows, row)
+			continue
+		}
+		row.Normal = roundedCredits(row.Target-*w.Balance, rule.Step)
+		row.Topup = roundedCredits(row.Target+row.Reserve-*w.Balance, rule.Step)
+		if rule.Yuan <= 0 && w.Coefficient > 0 {
+			row.SitePrice = w.Coefficient
+			row.UnitPrice = w.Coefficient
+			if row.Topup > 0 {
+				p.EstimatedPrices++
+			}
+		}
+		if row.Topup > 0 && row.UnitPrice <= 0 {
 			p.warnWallet(w, "未填写充值单价，未计入人民币合计。")
-		} else {
-			price := math.Ceil(row.Topup*rule.Yuan*100-1e-8) / 100
-			row.Yuan = &price
-			p.Total += price
-			p.Normal += math.Ceil(row.Normal*rule.Yuan*100-1e-8) / 100
 		}
 		p.Rows = append(p.Rows, row)
 	}
-	for _, w := range wallets {
-		if w.Rule.Cap > 0 && capTotals[group[w.ID]] > w.Rule.Cap {
-			p.warnWallet(w, "同站补款超过额度上限，请调整路由。")
-		}
-	}
-	if r.Budget > 0 && p.Total > r.Budget {
-		p.warn(fmt.Sprintf("超出预算 ¥%.2f，当前计划不可执行。", p.Total-r.Budget))
-	}
+	p.allocate(r, wallets, group)
+	p.compareRoutes(wallets, group, base, raw, moved, routes)
 	sort.Strings(p.Risks)
 	sort.Strings(p.Transfers)
 }

@@ -210,6 +210,9 @@ var notificationRepliesSQL string
 //go:embed migrations/0057_notification_format_health.sql
 var notificationFormatHealthSQL string
 
+//go:embed migrations/0058_notification_forecasts.sql
+var notificationForecastsSQL string
+
 //go:embed migrations/0054_site_model_catalogs.sql
 var siteModelCatalogsSQL string
 
@@ -279,6 +282,7 @@ func controlMigrations() []controlMigration {
 		{"0055_notifications", notificationsSQL, []string{"console_users"}},
 		{"0056_notification_replies", notificationRepliesSQL, []string{"console_notify"}},
 		{"0057_notification_format_health", notificationFormatHealthSQL, []string{"console_notify", "console_notify_incidents", "console_notify_outbox", "console_notify_replies"}},
+		{"0058_notification_forecasts", notificationForecastsSQL, []string{"console_notify"}},
 	}
 }
 

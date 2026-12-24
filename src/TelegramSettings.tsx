@@ -14,6 +14,8 @@ type Override = {
   Group?: string;
 };
 type Rules = {
+  Quantile?: number;
+  Review?: boolean;
   Enabled: boolean;
   Low: boolean;
   Outages: boolean;
@@ -61,7 +63,43 @@ type Settings = {
   sources: Record<string, string>;
   wallets: Wallet[];
 };
+type Review = {
+  Started: number;
+  Ends: number;
+  Verified: number;
+  Depleted: number;
+  Within: number;
+  Forecast: number;
+  Actual: number;
+  AbsError: number;
+  Rows: {
+    ID: string;
+    Name: string;
+    ExpectedEnd?: number | null;
+    Unexplained?: number;
+    StartBalance: number | null;
+    EndBalance: number | null;
+    EndChecked: number;
+    Forecast: number;
+    Actual: number | null;
+    Credits: number;
+    Recommended: number;
+    Reason: string;
+    Valid: boolean;
+  }[];
+};
 type Plan = {
+  Quantile?: number;
+  WeekError?: number | null;
+  WeekSamples?: number;
+  Learned: number;
+  Calibrated: number;
+  Constrained: boolean;
+  Needs: number;
+  Buffer: number;
+  BackupCost: number;
+  Required: number;
+  Suggestions?: string[];
   Hours: number;
   Created: number;
   Revision: string;
@@ -71,6 +109,17 @@ type Plan = {
   Risks: string[];
   Transfers?: string[];
   Rows: (Wallet & {
+    Planned?: number;
+    SitePrice?: number;
+    Model?: {
+      Count: number;
+      Calibrated: boolean;
+      Learned: boolean;
+      Expected: number;
+      Upper: number;
+    };
+    DepletedAt: number;
+    EndBalance?: number | null;
     Rate: number;
     Target: number;
     Reserve: number;
@@ -119,6 +168,84 @@ function NoticeDialog({
     </Dialog.Root>
   );
 }
+function ReviewDialog({ close }: { close: () => void }) {
+  const [review, setReview] = useState<Review | null>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    controlRequest<{ review: Review | null }>(prefix + "review", {
+      signal: controller.signal,
+    })
+      .then(({ review }) => {
+        if (!controller.signal.aborted) setReview(review ?? null);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(failure(e));
+      });
+    return () => controller.abort();
+  }, []);
+  return (
+    <NoticeDialog title="最近到期复盘" close={close}>
+      <div className="tg-review">
+        {error ? (
+          <p role="alert">{error}</p>
+        ) : review === undefined ? (
+          <p role="status">读取复盘中…</p>
+        ) : review === null ? (
+          <p>暂无当前设置的到期复盘。到期后通常需 15–60 分钟核对账单。</p>
+        ) : (
+          <>
+            <h3>
+              {date(review.Started)} 至 {date(review.Ends)}
+            </h3>
+            <p>
+              有效样本 {review.Verified}/{review.Rows.length} · 曾耗尽{" "}
+              {review.Depleted} · 余量覆盖 {review.Within}/{review.Verified}
+            </p>
+            {review.Verified > 0 && (
+              <p>
+                预测消耗 {format(review.Forecast)} · 实际{" "}
+                {format(review.Actual)}
+                {review.Actual > 0 &&
+                  " · 绝对误差合计占实际 " +
+                    ((100 * review.AbsError) / review.Actual).toFixed(1) +
+                    "%"}
+              </p>
+            )}
+            <small>
+              按钱包额度计算。仅统计核实的样本，站外充值和其他变动可能无法识别。
+            </small>
+            {review.Rows.map((w) => (
+              <section className="tg-block" key={w.ID}>
+                <strong>
+                  {w.Name} · {w.Valid ? "参与学习" : w.Reason}
+                </strong>
+                <p>
+                  预测消耗 {format(w.Forecast)} · 实际 {format(w.Actual)}
+                  <br />
+                  建议补 {format(w.Recommended)} · 确认到账 {format(w.Credits)}
+                  <br />
+                  期初 {format(w.StartBalance)} · 期末 {format(w.EndBalance)}
+                  {w.ExpectedEnd != null && (
+                    <>
+                      <br />
+                      按确认到账预计期末 {format(w.ExpectedEnd)}
+                    </>
+                  )}
+                  {!!w.Unexplained && (
+                    <> · 未核对变动 {format(w.Unexplained)}</>
+                  )}
+                </p>
+                <small>期末余额采样 {date(w.EndChecked)}</small>
+              </section>
+            ))}
+          </>
+        )}
+      </div>
+    </NoticeDialog>
+  );
+}
+
 export function SleepCheck({
   disabled = false,
   openWallet,
@@ -208,112 +335,187 @@ function SleepContent({
   }
   return (
     <NoticeDialog title="睡前试算" close={close}>
-      <form
-        className="tg-actions"
-        onSubmit={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          void run();
-        }}
-      >
-        <label>
-          保障时长（小时）
-          <input
-            type="number"
-            value={hours}
-            min="1"
-            max="24"
-            required
-            onChange={(e) => setHours(e.target.value)}
-          />
-        </label>
-        <button className="button small" disabled={!selected || busy}>
-          开始试算
-        </button>
-      </form>
-      <small>
-        采用已保存的订阅和备用设置，按钱包原生额度计算。不会下单或调整路由。
-      </small>
-      {error ? (
-        <p role="alert">{error}</p>
-      ) : busy || !settings ? (
-        <p role="status">正在核对余额、账单和路由…</p>
-      ) : !plan ? (
-        <p>
-          {selected
-            ? "已选择 " + selected + " 个钱包"
-            : "请先在「设置 → Telegram 通知」选择钱包并保存。"}
-        </p>
-      ) : (
-        <div aria-live="polite">
-          <h3>
-            {plan.Partial && !plan.Total
-              ? "补款金额待核实"
-              : (plan.Partial ? "可估算部分" : "预计补款") +
-                " ¥" +
-                format(plan.Total)}
-          </h3>
-          <p>
-            正常路由{" "}
-            {plan.Partial && !plan.Normal
-              ? "待核实"
-              : "¥" + format(plan.Normal)}{" "}
-            · {plan.Hours} 小时 · {date(plan.Created)}
-          </p>
-          <small>
-            备用按近期实际扣费和候选分组倍率估算。请核实并发容量、重试策略及到账价格。
-            {plan.Revision && <> 路由版本 {plan.Revision}</>}
-          </small>
-          {plan.Transfers?.map((v) => (
-            <p key={v}>{v}</p>
-          ))}
-          {plan.Risks.length > 0 && (
-            <ul>
-              {plan.Risks.map((v) => (
-                <li key={v}>{v}</li>
-              ))}
-            </ul>
-          )}
-          {plan.Rows.map((w) => (
-            <section className="tg-block" key={w.ID}>
-              <strong>
-                {w.Name} ·{" "}
-                {w.Balance == null
-                  ? "余额待核实"
-                  : !w.Rate && !w.Topup
-                    ? "消耗待核实"
-                    : "需补 " + format(w.Topup) + " 额度"}{" "}
-                {w.Yuan != null && (w.Rate > 0 || w.Topup > 0)
-                  ? " · 约 ¥" + format(w.Yuan)
-                  : ""}
-              </strong>
+      <div className="tg-estimate">
+        <form
+          className="tg-actions"
+          onSubmit={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            void run();
+          }}
+        >
+          <label>
+            保障时长（小时）
+            <input
+              type="number"
+              value={hours}
+              min="1"
+              max="24"
+              required
+              onChange={(e) => setHours(e.target.value)}
+            />
+          </label>
+          <button className="button small" disabled={!selected || busy}>
+            开始试算
+          </button>
+        </form>
+        <small>
+          采用已保存的订阅和备用设置，按钱包原生额度计算。不会下单或调整路由。
+        </small>
+        <div className="tg-estimate-results">
+          {error ? (
+            <p role="alert">{error}</p>
+          ) : busy || !settings ? (
+            <p role="status">正在核对余额、账单和路由…</p>
+          ) : !plan ? (
+            <p>
+              {selected
+                ? "已选择 " + selected + " 个钱包"
+                : "请先在「设置 → Telegram 通知」选择钱包并保存。"}
+            </p>
+          ) : (
+            <div aria-live="polite">
+              <h3>
+                {plan.Partial && !plan.Total
+                  ? "补款金额待核实"
+                  : (plan.Partial ? "可估算部分" : "预计补款") +
+                    " ¥" +
+                    format(plan.Total)}
+              </h3>
               <p>
-                余额 {format(w.Balance)} · 正常目标 {format(w.Target)} · 备用{" "}
-                {format(w.Reserve)}
+                正常路由{" "}
+                {plan.Partial && !plan.Normal
+                  ? "待核实"
+                  : "¥" + format(plan.Normal)}{" "}
+                · {plan.Hours} 小时 · {date(plan.Created)}
               </p>
-              <small>
-                {w.History} ·{" "}
-                {w.Rate ? format(w.Rate) + " / 小时" : "消耗待核实"} · {w.Until}
-                <br />
-                余额时间 {date(w.Checked)}
-              </small>
-              {openWallet && (
-                <div>
-                  <button
-                    className="button small ghost"
-                    onClick={() => {
-                      close();
-                      openWallet(w.ID);
-                    }}
-                  >
-                    查看钱包
-                  </button>
-                </div>
+              {plan.Quantile && (
+                <>
+                  <p>
+                    基础 ¥{format(plan.Needs)} · 余量及留存 ¥
+                    {format(plan.Buffer)} · 备用 ¥{format(plan.BackupCost)}
+                  </p>
+                  <p>
+                    目标 P{plan.Quantile} · 自适应预测 {plan.Learned}/
+                    {plan.Rows.length} · 动态余量 {plan.Calibrated}/
+                    {plan.Rows.length}
+                  </p>
+                  {plan.WeekError != null && (
+                    <p>
+                      近 7 天同长度窗口 · 加权绝对误差{" "}
+                      {plan.WeekError.toFixed(1)}%（{plan.WeekSamples}{" "}
+                      个钱包样本）
+                    </p>
+                  )}
+                  {plan.Constrained && (
+                    <strong>
+                      预算或单站限额不足，仍有缺口。可计价需求 ¥
+                      {format(plan.Required)}
+                    </strong>
+                  )}
+                </>
               )}
-            </section>
-          ))}
+              <small>
+                备用按近期实际扣费和候选分组倍率估算。请核实并发容量、重试策略及到账价格。
+                {plan.Revision && <> 路由版本 {plan.Revision}</>}
+              </small>
+              {plan.Transfers?.map((v) => (
+                <p key={v}>{v}</p>
+              ))}
+              {plan.Risks.length > 0 && (
+                <ul>
+                  {plan.Risks.map((v) => (
+                    <li key={v}>{v}</li>
+                  ))}
+                </ul>
+              )}
+              {!!plan.Suggestions?.length && (
+                <>
+                  <h3>可选路由调整（未生效，节省额不可相加）</h3>
+                  {plan.Suggestions.map((v, i) => (
+                    <p key={i}>{v}</p>
+                  ))}
+                </>
+              )}
+              {[...plan.Rows]
+                .sort(
+                  (a, b) =>
+                    (a.DepletedAt || Infinity) - (b.DepletedAt || Infinity),
+                )
+                .map((w) => (
+                  <section className="tg-block" key={w.ID}>
+                    <strong>
+                      {w.Name} ·{" "}
+                      {w.Balance == null
+                        ? "余额待核实"
+                        : !w.Rate && !w.Topup
+                          ? "消耗待核实"
+                          : "建议补 " +
+                            format(w.Planned ?? w.Topup) +
+                            " 额度"}{" "}
+                      {w.Yuan != null && (w.Rate > 0 || w.Topup > 0)
+                        ? " · 约 ¥" + format(w.Yuan)
+                        : ""}
+                    </strong>
+                    <p>
+                      {!!w.DepletedAt && (
+                        <>
+                          <b>
+                            {(w.Balance ?? 0) <= 0
+                              ? "余额已耗尽"
+                              : "预计耗尽 " + date(w.DepletedAt)}
+                          </b>
+                          <br />
+                        </>
+                      )}
+                      {w.EndBalance != null && (
+                        <>
+                          预计期末 {format(w.EndBalance)}（未充值）
+                          <br />
+                        </>
+                      )}
+                      余额 {format(w.Balance)} · 正常目标 {format(w.Target)} ·
+                      备用 {format(w.Reserve)}
+                    </p>
+                    <small>
+                      {w.History} ·{" "}
+                      {w.Rate ? format(w.Rate) + " / 小时" : "消耗待核实"} ·{" "}
+                      {w.Until}
+                      <br />
+                      {!!w.SitePrice && (
+                        <>
+                          按站点系数 ¥{w.SitePrice}/额度估算，请核对实付价。
+                          <br />
+                        </>
+                      )}
+                      {w.Model && (
+                        <>
+                          {w.Model.Calibrated ? "动态" : "固定"}余量 ·{" "}
+                          {w.Model.Count} 个独立样本
+                          <br />
+                        </>
+                      )}
+                      余额时间 {date(w.Checked)}
+                    </small>
+                    {openWallet && (
+                      <div>
+                        <button
+                          className="button small ghost"
+                          onClick={() => {
+                            close();
+                            openWallet(w.ID);
+                          }}
+                        >
+                          查看钱包
+                        </button>
+                      </div>
+                    )}
+                  </section>
+                ))}
+            </div>
+          )}
         </div>
-      )}
+      </div>
     </NoticeDialog>
   );
 }
@@ -654,7 +856,7 @@ export function TelegramSettings() {
               />
             </label>
             <small>
-              专用 Bot 可接收 /sleep 8、/balance、/risk、/cost 和
+              专用 Bot 可接收 /sleep 8、/review、/balance、/risk、/cost 和
               /status。已有其他程序使用时请填 Chat
               ID。原绑定保留到新接收人确认。
             </small>
@@ -834,10 +1036,22 @@ export function TelegramSettings() {
           <div className="tg-actions">
             {toggle("Backup", "模拟单站离线")}
             {toggle("Daily", "每日发送报告")}
+            {toggle("Review", "到期推送复盘")}
             {toggle("Quiet", "睡眠期间普通消息静音")}
           </div>
           <div className="tg-grid">
             {amount("Hours", "保障时长（小时）", 1, 24, "1")}
+            <label>
+              保障目标
+              <select
+                value={r.Quantile || 95}
+                onChange={(e) => change({ Quantile: Number(e.target.value) })}
+              >
+                <option value="90">节省 · P90</option>
+                <option value="95">均衡 · P95</option>
+                <option value="99">稳健 · P99</option>
+              </select>
+            </label>
             {amount("Margin", "用量余量（%）", 0, 200)}
             {amount("Budget", "预算上限（¥，0 不限）")}
             <label>
@@ -857,6 +1071,19 @@ export function TelegramSettings() {
                 onChange={(e) => change({ Zone: e.target.value })}
               />
             </label>
+          </div>
+          <small>
+            启用自动通知后每小时试算并学习，样本不足时使用固定余量。保障目标代表消耗分位数，不保证可用率。到期推送只用于
+            Bot 发出的计划，网页试算可在此查看复盘。
+          </small>
+          <div className="tg-actions">
+            <button
+              type="button"
+              className="button small ghost"
+              onClick={() => show("review")}
+            >
+              最近到期复盘
+            </button>
           </div>
         </fieldset>
         <fieldset className="tg-block" disabled={busy}>
@@ -908,7 +1135,8 @@ export function TelegramSettings() {
             </div>
           </div>
           <small>
-            只刷新勾选的钱包。请同时选中主备站点。展开可设置每个钱包的提醒线和充值单价，未知价格不计入人民币总额。
+            只刷新勾选的钱包。请同时选中主备站点。展开可设置每个钱包的提醒线和充值单价，未填单价时按站点系数估算人民币金额（默认
+            ¥1/额度），请核对后充值。
           </small>
           <div className="tg-wallets">
             {query && !visible.length && <p>没有匹配的钱包</p>}
@@ -1011,6 +1239,7 @@ export function TelegramSettings() {
           </small>
         </div>
       </form>
+      {modal === "review" && <ReviewDialog close={close} />}
       {errorDialog}
       {toast && (
         <div className="route-order-toast" role="status">

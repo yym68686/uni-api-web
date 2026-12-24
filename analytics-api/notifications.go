@@ -20,6 +20,8 @@ type walletRule struct {
 	Group                          string
 }
 type noticeRules struct {
+	Quantile                                              int
+	Review                                                bool
 	Enabled, Low, Outages, First, Daily, Backup, Quiet    bool
 	Threshold, Warning, Critical, Margin, Budget, Percent float64
 	Hours, Cooldown, Count                                int
@@ -29,7 +31,7 @@ type noticeRules struct {
 }
 
 func defaultRules() noticeRules {
-	return noticeRules{Low: true, Outages: true, Backup: true, Threshold: 50, Warning: 2, Critical: .5, Hours: 8, Margin: 25, Percent: 5, Count: 3, Cooldown: 30, Zone: "Asia/Shanghai", At: "23:00", Source: "primary", Endpoint: "all", Stream: "all", Models: []string{}, Wallets: map[string]walletRule{}}
+	return noticeRules{Quantile: 95, Low: true, Outages: true, Backup: true, Threshold: 50, Warning: 2, Critical: .5, Hours: 8, Margin: 25, Percent: 5, Count: 3, Cooldown: 30, Zone: "Asia/Shanghai", At: "23:00", Source: "primary", Endpoint: "all", Stream: "all", Models: []string{}, Wallets: map[string]walletRule{}}
 }
 
 type tgBinding struct {
@@ -66,15 +68,16 @@ func (s *Service) noticeConfig(ctx context.Context, owner string) (noticeConfig,
 }
 
 type noticeWallet struct {
-	ID, Name string
-	Balance  *float64
-	Checked  int64
-	Fresh    bool
-	site     string
+	ID, Name    string
+	Coefficient float64
+	Balance     *float64
+	Checked     int64
+	Fresh       bool
+	site        string
 }
 
 func (s *Service) noticeWallets(ctx context.Context, owner string) ([]noticeWallet, error) {
-	rows, err := s.control.db.QueryContext(ctx, `SELECT id,name,base,balance FROM console_sub_accounts WHERE owner=$1 ORDER BY name,id`, owner)
+	rows, err := s.control.db.QueryContext(ctx, `SELECT id,name,base,balance,rate_coefficient FROM console_sub_accounts WHERE owner=$1 ORDER BY name,id`, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +87,7 @@ func (s *Service) noticeWallets(ctx context.Context, owner string) ([]noticeWall
 		var w noticeWallet
 		var raw []byte
 		var bal subAccountBalance
-		if err = rows.Scan(&w.ID, &w.Name, &w.site, &raw); err != nil {
+		if err = rows.Scan(&w.ID, &w.Name, &w.site, &raw, &w.Coefficient); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(raw, &bal)
@@ -99,6 +102,9 @@ func (s *Service) noticeWallets(ctx context.Context, owner string) ([]noticeWall
 }
 func shortID(v string) string { return v[:min(len(v), 8)] }
 func (r noticeRules) valid(wallets []noticeWallet) bool {
+	if r.Quantile != 0 && r.Quantile != 90 && r.Quantile != 95 && r.Quantile != 99 {
+		return false
+	}
 	_, tz := time.LoadLocation(r.Zone)
 	_, at := time.Parse("15:04", r.At)
 	if r.Zone == "" || tz != nil || at != nil || len(r.At) != 5 || r.Hours < 1 || r.Hours > 24 || r.Margin < 0 || r.Margin > 200 || r.Budget < 0 || r.Cooldown < 1 || r.Cooldown > 1440 || r.Percent <= 0 || r.Percent > 100 || r.Count < 1 || r.Count > 1000 || r.Threshold < 0 || r.Critical < 0 || r.Critical > r.Warning || r.Warning > 720 || len(r.Models) > 32 || len(r.Wallets) > 200 || len(r.Source) > 200 || len(r.Key) > 150 || len(r.Endpoint) > 160 || r.Stream != "all" && r.Stream != "true" && r.Stream != "false" {
@@ -124,7 +130,7 @@ func (r noticeRules) valid(wallets []noticeWallet) bool {
 	return true
 }
 func (s *Service) notificationRoutes(mux *http.ServeMux) {
-	for _, path := range []string{"GET /v1/notifications/keys", "GET /v1/notifications/telegram", "PUT /v1/notifications/rules", "POST /v1/notifications/telegram/{action}", "GET /v1/notifications/incidents", "POST /v1/notifications/sleep-plans", "GET /v1/notifications/sleep-plans/{plan}"} {
+	for _, path := range []string{"GET /v1/notifications/review", "GET /v1/notifications/keys", "GET /v1/notifications/telegram", "PUT /v1/notifications/rules", "POST /v1/notifications/telegram/{action}", "GET /v1/notifications/incidents", "POST /v1/notifications/sleep-plans", "GET /v1/notifications/sleep-plans/{plan}"} {
 		mux.HandleFunc(path, s.notifications)
 	}
 }
@@ -141,6 +147,15 @@ func (s *Service) notifications(w http.ResponseWriter, r *http.Request) {
 	c, err := s.noticeConfig(ctx, owner)
 	if err != nil {
 		fail()
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/review") {
+		last, e := s.lastReview(ctx, c)
+		if e != nil {
+			fail()
+			return
+		}
+		writeJSON(w, 200, map[string]any{"review": last})
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/keys") {

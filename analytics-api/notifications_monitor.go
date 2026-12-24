@@ -247,6 +247,8 @@ func (r noticeRules) includes(key, model, ep string, stream bool) bool {
 }
 
 type forecastWallet struct {
+	samples map[int64]float64
+	model   estimate
 	noticeWallet
 	Rule    walletRule
 	Rate    float64
@@ -409,6 +411,7 @@ func (s *Service) forecastWallets(ctx context.Context, c noticeConfig, refresh b
 		if rows.Err() != nil {
 			return nil, rows.Err()
 		}
+		w.samples = samples
 		w.Rate, w.History = walletForecast(samples, end, c)
 		if w.Rule.Hourly > 0 {
 			w.Rate = w.Rule.Hourly

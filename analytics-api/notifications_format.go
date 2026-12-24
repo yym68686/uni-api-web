@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf16"
 )
 
@@ -186,6 +187,21 @@ func (s *Service) alertMessage(lines []signalTG, status bool) tgReport {
 
 func (s *Service) planMessage(p *sleepPlan) tgReport {
 	out := tgReport{tgBold(fmt.Sprintf("睡前检查 · %d 小时", p.Hours))}
+	loc, err := time.LoadLocation(p.Zone)
+	if err != nil {
+		loc = time.UTC
+	}
+	if p.Quantile > 0 {
+		start := time.Unix(p.Created, 0).In(loc)
+		out = append(out, tgText(fmt.Sprintf("%s → %s · 目标 P%d", start.Format("01/02 15:04"), start.Add(time.Duration(p.Hours)*time.Hour).Format("01/02 15:04"), p.Quantile)),
+			tgText(fmt.Sprintf("自适应预测 %d/%d · 动态余量 %d/%d", p.Learned, len(p.Rows), p.Calibrated, len(p.Rows))))
+		if p.Calibrated < len(p.Rows) {
+			out = append(out, tgText("样本不足时沿用固定余量，目标覆盖率尚待验证。"))
+		}
+	}
+	if p.WeekError != nil {
+		out = append(out, tgText(fmt.Sprintf("近 7 天同长度窗口 · 加权绝对误差 %.1f%%（%d 个钱包样本）", *p.WeekError, p.WeekSamples)))
+	}
 	if p.Partial {
 		out = append(out, tgBold("⚠ 仅含可估算部分，仍需核实"))
 	}
@@ -194,37 +210,77 @@ func (s *Service) planMessage(p *sleepPlan) tgReport {
 	} else {
 		out = append(out, tgJoin(tgText(fmt.Sprintf("正常 ¥%.2f  ·  ", p.Normal)), tgBold(fmt.Sprintf("计划 ¥%.2f", p.Total))))
 	}
+	if p.Quantile > 0 && p.Total > 0 {
+		out = append(out, tgText(fmt.Sprintf("基础 ¥%.2f · 余量及留存 ¥%.2f · 备用 ¥%.2f", p.Needs, p.Buffer, p.BackupCost)))
+	}
+	if p.EstimatedPrices > 0 {
+		out = append(out, tgText(fmt.Sprintf("带 ≈ 的 %d 个钱包按站点系数估价，付款前请核对。", p.EstimatedPrices)))
+	}
+	if p.Constrained {
+		out = append(out, tgBold("预算或单站受限，仍有缺口"))
+	}
 	soonest := math.Inf(1)
 	var first tgLine
-	var rows tgReport
-	for _, row := range p.Rows {
+	var rows, urgent tgReport
+	sorted := append([]planRow(nil), p.Rows...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].DepletedAt < sorted[j].DepletedAt })
+	for _, row := range sorted {
 		if row.Balance == nil {
 			continue
 		}
 		link := s.walletLink(row.ID, row.Name)
 		if row.Rate > 0 {
-			if h := max(0, *row.Balance/row.Rate); h < soonest {
+			h := max(0, *row.Balance/row.Rate)
+			if row.DepletedAt > 0 {
+				h = float64(row.DepletedAt-p.Created) / 3600
+			}
+			if h < soonest {
 				first, soonest = link, h
 			}
 		}
-		if row.Topup <= 0 {
+		if row.Topup <= 0 && (row.DepletedAt == 0 || row.Rate <= 0) {
 			continue
 		}
 		cash := "—"
 		if row.Yuan != nil {
 			cash = fmt.Sprintf("%.2f", *row.Yuan)
+			if row.SitePrice > 0 {
+				cash = "≈" + cash
+			}
 		}
-		rows = append(rows, tgRow("需补额度   实付估算(¥)   钱包", tgCode(fmt.Sprintf("%9.2f  %8s", row.Topup, cash)), tgText("  "), link))
+		planned := row.Planned
+		if p.Quantile == 0 {
+			planned = row.Topup
+		}
+		if row.DepletedAt > 0 {
+			at := time.Unix(row.DepletedAt, 0).In(loc).Format("15:04")
+			if *row.Balance <= 0 {
+				at = "已空"
+			}
+			urgent = append(urgent, tgRow("耗尽    补额度   实付¥   钱包", tgCode(fmt.Sprintf("%5s %8.2f %7s", at, planned, cash)), tgText("  "), link))
+		} else {
+			rows = append(rows, tgRow("补额度   实付估算(¥)   钱包", tgCode(fmt.Sprintf("%9.2f  %8s", planned, cash)), tgText("  "), link))
+		}
 	}
 	if first.plain != "" {
 		out = append(out, tgJoin(first, tgText(fmt.Sprintf(" 最早耗尽，约剩 %.1f 小时。", soonest))))
 	}
 	out = append(out, tgText("预算为估算，未下单。请核对备用容量与重试设置。"))
-	out = append(out, rows...)
+	if len(urgent) > 0 {
+		out = append(out, tgBold("预计时段内耗尽或已空"))
+		out = append(out, urgent...)
+	}
+	if len(rows) > 0 {
+		out = append(out, tgBold("安全余量、留存与备用"))
+		out = append(out, rows...)
+	}
+	if len(rows)+len(urgent) == 0 && !p.Partial {
+		out = append(out, tgBold("无需补款"))
+	}
 	for _, group := range []struct {
 		title string
 		items []string
-	}{{"风险提示", p.Risks}, {"备用路径", p.Transfers}} {
+	}{{"风险提示", p.Risks}, {"备用路径", p.Transfers}, {"可选改路由方案（未生效，节省额不可相加）", p.Suggestions}} {
 		if len(group.items) == 0 {
 			continue
 		}
@@ -239,6 +295,50 @@ func (s *Service) planMessage(p *sleepPlan) tgReport {
 				continue
 			}
 			out = append(out, tgText("• "+v))
+		}
+	}
+	return append(out, s.tgFooter())
+}
+
+func (s *Service) reviewMessage(r *forecastReview, detail bool) tgReport {
+	if r == nil {
+		return tgReport{tgBold("暂无当前设置的到期复盘"), tgText("到期后等待账单核实，通常需 15–60 分钟。")}
+	}
+	loc, e := time.LoadLocation(r.Zone)
+	if e != nil {
+		loc = time.UTC
+	}
+	out := tgReport{tgBold("用量预测复盘"), tgText(time.Unix(r.Started, 0).In(loc).Format("01/02 15:04") + " → " + time.Unix(r.Ends, 0).In(loc).Format("01/02 15:04")), tgText(fmt.Sprintf("%d 小时 · 可学习 %d/%d · 曾耗尽 %d", (r.Ends-r.Started)/3600, r.Verified, len(r.Rows), r.Depleted))}
+	if r.Verified > 0 {
+		out = append(out, tgText(fmt.Sprintf("有效样本合计 · 预测 %.2f · 实际 %.2f 额度", r.Forecast, r.Actual)),
+			tgText(fmt.Sprintf("余量覆盖 %d/%d", r.Within, r.Verified)))
+		if r.Actual > 0 {
+			out = append(out, tgText(fmt.Sprintf("绝对误差合计占实际 %.1f%%", 100*r.AbsError/r.Actual)))
+		}
+	}
+	if !detail {
+		return append(out, tgText("发送 /review 查看各钱包余额和到账明细。"))
+	}
+	for _, w := range r.Rows {
+		amount := func(v *float64) string {
+			if v == nil {
+				return "—"
+			}
+			return fmt.Sprintf("%.2f", *v)
+		}
+		out = append(out, tgRow("预测     实耗     期末    钱包", tgCode(fmt.Sprintf("%7.2f %8s %8s", w.Forecast, amount(w.Actual), amount(w.EndBalance))), tgText("  "), s.walletLink(w.ID, w.Name)))
+		if w.Credits > 0 || w.Reason != "" || w.ExpectedEnd != nil {
+			note := fmt.Sprintf("确认到账 %.2f", w.Credits)
+			if w.ExpectedEnd != nil {
+				note += fmt.Sprintf(" · 预计期末 %.2f", *w.ExpectedEnd)
+			}
+			if w.Unexplained != 0 {
+				note += fmt.Sprintf(" · 未核对变动 %+.2f", w.Unexplained)
+			}
+			if w.Reason != "" {
+				note += " · " + w.Reason
+			}
+			out[len(out)-1] = tgRow("预测     实耗     期末    钱包", out[len(out)-1], tgText("\n"+note))
 		}
 	}
 	return append(out, s.tgFooter())

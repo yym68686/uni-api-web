@@ -128,3 +128,29 @@
     min-height: 35px;
   }
 }
+
+.tg-estimate,
+.tg-review {
+  height: min(38rem, 65dvh);
+  overflow: auto;
+  scrollbar-gutter: stable;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.tg-estimate {
+  display: grid;
+  gap: 12px;
+  grid-template-rows: auto auto minmax(7rem, 1fr);
+}
+.tg-estimate-results {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.tg-estimate-results p,
+.tg-review p {
+  margin-block: 6px;
+}
+.tg-estimate-results b {
+  color: var(--red);
+}

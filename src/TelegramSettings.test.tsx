@@ -186,3 +186,59 @@ it("keeps a partial sleep estimate from submitting the surrounding settings form
     call.mock.calls.filter(([, init]) => init?.method === "POST"),
   ).toHaveLength(1);
 });
+it("saves the coverage target and review opt-in, and reads reconciled spending", async () => {
+  call.mockImplementation(async (path) =>
+    path.endsWith("review")
+      ? {
+          review: {
+            Started: 1,
+            Ends: 3601,
+            Forecast: 12,
+            Actual: 10,
+            AbsError: 2,
+            Verified: 1,
+            Within: 1,
+            Depleted: 0,
+            Rows: [
+              {
+                Name: "站点",
+                ID: "w",
+                Valid: true,
+                StartBalance: 30,
+                EndBalance: 25,
+                EndChecked: 3605,
+                Recommended: 8,
+                Credits: 5,
+                Forecast: 12,
+                Actual: 10,
+                Reason: "",
+              },
+            ],
+          },
+        }
+      : path.includes("keys?")
+        ? { keys: [] }
+        : settings,
+  );
+  render(<TelegramSettings />);
+  const choice = await screen.findByLabelText("保障目标");
+  expect(choice).toHaveValue("95");
+  fireEvent.change(choice, { target: { value: "99" } });
+  fireEvent.click(screen.getByLabelText("到期推送复盘"));
+  fireEvent.click(screen.getByText("保存通知设置"));
+  await waitFor(() =>
+    expect(call.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(
+      true,
+    ),
+  );
+  const [, init] = call.mock.calls.find(([, init]) => init?.method === "PUT")!;
+  const payload = JSON.parse(String(init?.body));
+  expect(payload.rules).toMatchObject({ Quantile: 99, Review: true });
+  await waitFor(() => expect(screen.getByText("最近到期复盘")).toBeEnabled());
+  fireEvent.click(screen.getByText("最近到期复盘"));
+  expect(await screen.findByText(/站点 · 参与学习/)).toBeVisible();
+  expect(screen.getByText(/确认到账 5.00/)).toBeVisible();
+  expect(
+    call.mock.calls.filter(([, init]) => init?.method === "POST"),
+  ).toHaveLength(0);
+});
