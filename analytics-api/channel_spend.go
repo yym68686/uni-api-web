@@ -15,6 +15,7 @@ import (
 )
 
 const billingFactBatchSize = 5000
+const channelSpendBudget = 20 * time.Second
 
 // Old v3 checkpoints kept this tool endpoint in upstream_base. Normalize at
 // query time as well as import so existing receipts become attributable without
@@ -177,7 +178,12 @@ func (s *Service) channelSpend(w http.ResponseWriter, r *http.Request) {
 		}
 		f.SourceID, f.KeyID = parts[0], parts[1]
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	// The single analytical slot can already be serving another table. Allow
+	// one queue budget plus one read, including any slice fallback. Only this
+	// endpoint needs a write deadline beyond the server's default 25 seconds.
+	const total = 2 * channelSpendBudget
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(total + 5*time.Second))
+	ctx, cancel := context.WithTimeout(r.Context(), total)
 	defer cancel()
 	rows, err := s.attributedChannelSpend(ctx, owner, f, from, to)
 	if errors.Is(err, errAnalyticsPriority) {
@@ -299,15 +305,31 @@ const billingClaimsSeekSQL = `CREATE TEMP TABLE console_spend_claims AS
  FROM target t JOIN claims c USING(upstream_base,upstream_key_hash,rid)
  GROUP BY t.upstream_base,t.upstream_key_hash,t.rid`
 
+// Waiting must not consume the execution budget. Both phases inherit the
+// original cancellation, analytics priority and shorter background deadlines.
+func (e *Engine) acquireSpendSlot(ctx context.Context, budget time.Duration) (context.Context, func(), error) {
+	waitCtx, stopWaiting := context.WithTimeout(ctx, budget)
+	release, err := e.acquireAnalytical(waitCtx, "channel_spend")
+	stopWaiting()
+	if err != nil {
+		return nil, nil, err
+	}
+	readCtx, stopRead := context.WithTimeout(ctx, budget)
+	return readCtx, func() {
+		stopRead()
+		release()
+	}, nil
+}
+
 func (s *Service) readAttributedChannelSpend(ctx context.Context, owner string, f QueryFilter, from, to int64, capture *spendCapture) (result []attributedSpend, resultErr error) {
-	ctx, unregisterSpend := s.engine.registerSpend(ctx)
+	registered, unregisterSpend := s.engine.registerSpend(ctx)
 	defer unregisterSpend()
 	defer func() {
-		if resultErr != nil && errors.Is(context.Cause(ctx), errAnalyticsPriority) {
+		if resultErr != nil && errors.Is(context.Cause(registered), errAnalyticsPriority) {
 			resultErr = errAnalyticsPriority
 		}
 	}()
-	release, err := s.engine.acquireAnalytical(ctx, "channel_spend")
+	ctx, release, err := s.engine.acquireSpendSlot(registered, channelSpendBudget)
 	if err != nil {
 		return nil, err
 	}

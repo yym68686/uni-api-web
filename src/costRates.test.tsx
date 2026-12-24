@@ -119,6 +119,33 @@ it("keeps estimates, receipts, incomplete history and failures in one column wit
   expect(screen.getAllByRole("cell")).toEqual([cell]);
 });
 
+it("keeps the group default out of the rate cell while a window with usage waits for its bill", async () => {
+  const unquoted = { ...channel, billing_quote: undefined, billing_default_multiplier: 0.2 };
+  const waiting = { isPending: true, isError: false, data: undefined };
+  const failed = { isPending: false, isError: true, data: undefined };
+  const display = (row: Channel) => <Tooltip.Provider delayDuration={0}><table><tbody><tr>
+    <ChannelMetricCells row={row} columns={["multiplier"]} actualRange={{supported:false}} />
+  </tr></tbody></table></Tooltip.Provider>;
+  const view = render(display(scopedChannelRate(unquoted, waiting)));
+  const cell = screen.getByRole("cell");
+  expect(cell.textContent).toBe("核对中");
+  view.rerender(display(scopedChannelRate(unquoted, failed)));
+  expect(cell.textContent).toBe("未取得");
+  const user = userEvent.setup();
+  await user.hover(screen.getByText("未取得"));
+  const tip = await screen.findByRole("tooltip");
+  expect(tip).toHaveTextContent("查询失败");
+  expect(tip).toHaveTextContent("默认倍率 0.2×");
+  await user.unhover(screen.getByText("未取得"));
+  view.rerender(display(scopedChannelRate(unquoted, receipt())));
+  expect(cell.textContent).toBe("1.057账");
+  view.rerender(display(scopedChannelRate(unquoted, { ...receipt(), isError: true })));
+  expect(cell.textContent).toBe("1.057暂");
+  view.rerender(display(scopedChannelRate({ ...unquoted, stats: emptyStats() }, waiting)));
+  expect(cell.textContent).toBe("0.2默认");
+  expect(screen.getAllByRole("cell")).toEqual([cell]);
+});
+
 it("shows the provisional weighted multiplier when the only missing 2xx failed without usage", async () => {
   const astra = {
     ...channel, model: "gpt-6.3-astra", upstream_model: "gpt-6.3-astra",

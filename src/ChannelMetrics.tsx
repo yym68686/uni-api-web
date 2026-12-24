@@ -298,10 +298,12 @@ export function ChannelMetricCells({
         const source = hasRate ? row.billing_multiplier_source : "default";
         const hint = hasRate ? channelBillingHint(row) : channelDefaultRateHint(row);
         const marker = hasRate && row.billing_status === "provisional" ? "暂" : source && channelBillingMarker[source];
+        const placeholder = row.billing_status === "checking" ? "核对中" : row.billing_status === "unavailable" ? "未取得" : null;
+        const prefix = hasRate && row.billing_status === "lower_bound" ? "≥" : "";
         const content =
           <span className="observation-rate-value" title={row.billing_details ? undefined : hint}>
-            <span>{hasRate && row.billing_status === "lower_bound" ? "≥" : ""}{rateText(value, source === "business" ? 3 : 4)}</span>
-            {marker && <small>{marker}</small>}
+            <span>{placeholder ?? prefix + rateText(value, source === "business" ? 3 : 4)}</span>
+            {!placeholder && marker && <small>{marker}</small>}
           </span>;
         return <td className="observation-multiplier mono">
           {row.billing_details ? <Tip text={<span className="rate-details">{hint}</span>}>{content}</Tip> : content}

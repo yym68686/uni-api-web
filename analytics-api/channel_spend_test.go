@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -205,6 +206,67 @@ func TestBillingFactCheckpointAndLegacyCompanion(t *testing.T) {
 		t.Fatal(rows, e)
 	}
 }
+
+type channelSpendRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (r *channelSpendRecorder) SetWriteDeadline(deadline time.Time) error {
+	r.deadline = deadline
+	return nil
+}
+
+func TestChannelSpendSlotBudgetsWaitAndReadSeparately(t *testing.T) {
+	e := &Engine{analyticalSlots: make(chan struct{}, 1)}
+	e.analyticalSlots <- struct{}{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, _, err := e.acquireSpendSlot(ctx, time.Millisecond); err != context.DeadlineExceeded {
+		t.Fatalf("unbounded wait: %v", err)
+	}
+	ready := make(chan time.Time, 1)
+	go func() {
+		for e.analyticalWaiting.Load() == 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+		ready <- time.Now()
+		<-e.analyticalSlots
+	}()
+	const budget = 2 * time.Second
+	read, release, err := e.acquireSpendSlot(ctx, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	start := <-ready
+	if d, ok := read.Deadline(); !ok || d.Before(start.Add(budget)) || d.After(time.Now().Add(budget)) {
+		t.Fatalf("read deadline %v does not start at admission %v", d, start)
+	}
+	cancel()
+	if read.Err() != context.Canceled {
+		t.Fatal("caller cancellation lost")
+	}
+}
+
+func TestChannelSpendDeferredBeforeSlotAdmission(t *testing.T) {
+	s := &Service{engine: &Engine{analyticalSlots: make(chan struct{}, 1)}}
+	ctx := context.Background()
+	release, err := s.engine.acquireAnalytical(ctx, "analytics_query")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	_, err = s.readAttributedChannelSpend(ctx, "owner", QueryFilter{}, 1, 2, nil)
+	if !errors.Is(err, errAnalyticsPriority) || len(s.engine.spendCancels) != 0 {
+		t.Fatalf("priority deferral failed or leaked registration: %v", err)
+	}
+}
+
 func TestChannelSpendAPIUsesAccountAuthorizationAndExplicitTime(t *testing.T) {
 	s, _, owner := attributionFixture(t)
 	id := "source" + randomID()[:8]
@@ -220,11 +282,17 @@ func TestChannelSpendAPIUsesAccountAuthorizationAndExplicitTime(t *testing.T) {
 		if auth {
 			r.AddCookie(&http.Cookie{Name: "uni_console_session", Value: cookie})
 		}
-		w := httptest.NewRecorder()
+		w := &channelSpendRecorder{ResponseRecorder: httptest.NewRecorder()}
+		start := time.Now()
 		s.Handler().ServeHTTP(w, r)
 		want := 401
 		if auth {
 			want = 200
+			if !w.deadline.After(start.Add(2 * channelSpendBudget)) {
+				t.Fatal("write deadline truncates queued billing")
+			}
+		} else if !w.deadline.IsZero() {
+			t.Fatal("extended write deadline before authentication")
 		}
 		if w.Code != want {
 			t.Fatal(fmt.Sprintf("status %d: %s", w.Code, w.Body.String()))

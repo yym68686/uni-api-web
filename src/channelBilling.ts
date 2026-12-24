@@ -107,8 +107,10 @@ export function scopedChannelRate(row: Channel, result?: SubChannelSpendResult):
     if (missingSuccess) details.push("部分 HTTP 2xx 响应缺少扣费凭证，无法确认用量是否已覆盖。");
     if (incompleteBound) details.push("部分请求缺少用量，无法确定成本倍率下限。");
   } else if (result?.isError) {
+    if (!bill && usesDefault && validBasis) status = "unavailable";
     details.push("本次账单查询失败。");
   } else if (result?.isPending) {
+    if (!bill && usesDefault && validBasis) status = "checking";
     details.push("正在查询所选窗口的业务账单。");
   } else {
     details.push("所选窗口暂无可计算的业务账单。");
