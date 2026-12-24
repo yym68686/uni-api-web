@@ -126,7 +126,7 @@
 .price-scope-title label,.price-copy-sale {display:flex;align-items:center;gap:6px;font-size:13px}
 .price-scope-status {grid-column:1/-1;block-size:21px;overflow:auto}
 .price-workspace .price-overview-table {table-layout:fixed;min-width:740px}
-.price-workspace .price-overview-table th:first-child {width:230px}
+.price-workspace .price-overview-table th:first-child {width:clamp(230px,21vw,340px)}
 .price-workspace .price-overview-table :is(th,td):not(:first-child){width:154px;overflow:hidden;text-overflow:ellipsis}
 .price-workspace .price-overview-table th:not(:first-child){white-space:normal}
 .price-workspace .price-model-open {max-width:100%;flex-wrap:nowrap}
@@ -158,6 +158,12 @@
   .price-key-scroll {display:none}
   .price-directory-status {grid-column:1/-1}
   .price-workspace .price-overview-table th:first-child {width:158px}
+}
+@media(max-width:780px){
+  .price-workspace .price-model-open {display:flex; flex-direction:column; align-items:flex-start; gap:5px}
+  .price-workspace .price-model-open > span:first-child {line-height:1.4; max-width:100%}
+  .price-workspace .price-edit-affordance {font-size:11px}
+  .price-workspace .price-row-state {margin-top:3px}
 }
 @media(max-width:500px){
   .price-copy-tools{grid-template-columns:minmax(0,1fr)}

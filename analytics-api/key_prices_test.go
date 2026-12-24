@@ -196,3 +196,94 @@ func TestLiteLLMPriceLookupAndOutage(t *testing.T) {
 		t.Fatal("lost cached rates")
 	}
 }
+
+func TestExactRequestPricesAreIndependentAcrossAliasesAndSuffixes(t *testing.T) {
+	e := stateTestEngine(t)
+	ctx := context.Background()
+	scope := priceScope{"primary", "one"}
+	const base = "deepseek-v4.1-flash-1214"
+	const normal = base + "-abliterated"
+	const fast = normal + "-fast"
+	oldSale, newSale, zero := 75.0, 28.0, 0.0
+	on := true
+	if err := e.SavePrice(ctx, Price{Model: base, Input: 1, Verified: true}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := e.keyPriceView(ctx, scope, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := priceMutation{scope, base, "legacy-rule", v.Versions[base], &priceOverride{Sale: &oldSale}}
+	v, err = e.saveKeyPrice(ctx, "operator", legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Minute)
+	var facts []Fact
+	for i, item := range [][3]string{{normal, base, "one"}, {fast, base, "one"}, {fast, fast, "one"}, {base, base, "one"}, {fast, base, "two"}, {"public-alias", base, "one"}} {
+		input := int64(300000)
+		facts = append(facts, Fact{Schema: 1, Kind: "request", SourceID: "primary", KeyID: item[2], EventID: fmt.Sprint("request", i), Model: item[0], UpstreamModel: item[1], Provider: "relay", InputTokens: &input, Outcome: "success", AtMS: now.Add(-2 * time.Hour).UnixMilli()})
+	}
+	if err = e.Import(ctx, "test", "request-price", facts); err != nil {
+		t.Fatal(err)
+	}
+	v, err = e.keyPriceView(ctx, scope, true)
+	if err != nil || len(v.Upstreams[fast]) != 2 || len(v.Upstreams[normal]) != 1 {
+		t.Fatalf("lost requested IDs %v %v", v.Upstreams, err)
+	}
+	save := func(name, op string, o priceOverride) {
+		t.Helper()
+		m := modelPriceMutation{priceMutation: priceMutation{scope, name, op, v.Versions[name], &o}, Exact: true, Reference: base, ReferenceVersion: v.Versions[base]}
+		v, err = e.saveModelPrice(ctx, "operator", m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = e.saveModelPrice(ctx, "operator", m); err != nil {
+			t.Fatal("replayed", err)
+		}
+	}
+	check := func(model, key string, cost, revenue float64) {
+		t.Helper()
+		r, err := e.Query(ctx, QueryFilter{SourceID: "primary", KeyID: key, Model: model, Range: "24h"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for field, want := range map[string]float64{"estimated_cost_usd": cost, "estimated_revenue_usd": revenue} {
+			got, ok := r.Total[field].(float64)
+			if !ok || math.Abs(got-want) > 1e-8 {
+				t.Fatalf("%s %s %s got %v want %v", model, key, field, got, want)
+			}
+		}
+	}
+	check(fast, "one", .6, .45)
+	save(fast, "save-fast", priceOverride{Rates: testRates(3), Sale: &newSale, Long: &on})
+	save(base, "save-base", priceOverride{Sale: &zero})
+	save("public-alias", "save-other", priceOverride{Sale: &newSale})
+	check(fast, "one", 3.6, 1.008)
+	check(fast, "two", .6/2, .0075)
+	check(normal, "one", .3, .225)
+	check(base, "one", .3, 0)
+	check("public-alias", "one", .3, .084)
+	for i := 0; i < 5; i++ {
+		seeded, err := e.seedPriceTierHour(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !seeded {
+			break
+		}
+	}
+	check(fast, "one", 3.6, 1.008)
+	save(fast, "reset-fast", priceOverride{})
+	check(fast, "one", .6, .015)
+	check(normal, "one", .3, .225)
+	if err = e.SavePrice(ctx, Price{Model: fast, Source: "manual-exact", Input: 2, Verified: true}); err != nil {
+		t.Fatal(err)
+	}
+	check(fast, "one", 1.2, .03)
+	check(normal, "one", .3, .225)
+	stale := modelPriceMutation{priceMutation: priceMutation{scope, fast, "stale-fast", v.Versions[fast], &priceOverride{Sale: &zero}}, Exact: true, Reference: base, ReferenceVersion: v.Versions[base]}
+	if _, err = e.saveModelPrice(ctx, "operator", stale); !errors.Is(err, errPriceConflict) {
+		t.Fatalf("expected stale rejection, got %v", err)
+	}
+}

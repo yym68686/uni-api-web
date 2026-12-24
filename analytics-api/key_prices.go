@@ -68,6 +68,14 @@ func (o priceOverride) apply(p Price) (Price, error) {
 		if r.Input == nil || r.Output == nil || r.Read == nil || r.Write == nil || r.Hour == nil || r.Verified == nil || len(r.Origin) > 768 || strings.ContainsAny(r.Origin, "\r\n\x00") {
 			return Price{}, errors.New("incomplete model rates")
 		}
+	}
+	p = o.merge(p)
+	return p, validatePrice(p)
+}
+
+// Only use after validation by apply, including when loading persisted rows.
+func (o priceOverride) merge(p Price) Price {
+	if r := o.Rates; r != nil {
 		p.Input, p.Output, p.CacheRead, p.CacheWrite, p.CacheWrite1h, p.Verified, p.Source = *r.Input, *r.Output, *r.Read, *r.Write, *r.Hour, *r.Verified, "manual"
 	}
 	if o.Sale != nil {
@@ -84,14 +92,25 @@ func (o priceOverride) apply(p Price) (Price, error) {
 		v := false
 		p.LongContextPremium = &v
 	}
-	return p, validatePrice(p)
+	return p
+}
+
+// The previous console stored overrides by upstream family. Keep those fields
+// intact as defaults. A requested rule is a separate, sparse override against
+// global prices. Even a public ID identical to its upstream can be edited
+// without repricing other names routed to the same upstream.
+type storedKeyPrice struct {
+	priceOverride
+	Requested *priceOverride `json:"requested,omitempty"`
 }
 
 type priceBook struct {
-	global    map[string]Price
-	byKey     map[priceScope]map[string]Price
-	overrides map[priceScope]map[string]priceOverride
-	tiers     []Price
+	requested    map[priceScope]map[string]priceOverride
+	longRequests map[string]bool
+	global       map[string]Price
+	byKey        map[priceScope]map[string]Price
+	overrides    map[priceScope]map[string]priceOverride
+	tiers        []Price
 }
 
 func (b priceBook) prices(scope priceScope) map[string]Price {
@@ -101,15 +120,38 @@ func (b priceBook) prices(scope priceScope) map[string]Price {
 	return b.global
 }
 
+// requestPrice keeps the actual upstream's token policy and uses the full
+// client-facing model as the identity of an explicit price. No prefix match
+// is allowed for requested rules, including when upstream_model is absent.
+func (b priceBook) requestPrice(scope priceScope, model, upstream string) (string, Price) {
+	rule, requested := b.requested[scope][model]
+	exact := b.global[model]
+	if !requested && exact.Source != "manual-exact" {
+		return lookupUsagePrice(b.prices(scope), model, upstream)
+	}
+	name, p := lookupUsagePrice(b.global, model, upstream)
+	if exact.Source == "manual-exact" {
+		p = exact
+		p.Model = name
+	}
+	if !requested {
+		rule = b.overrides[scope][name]
+	}
+	return model, rule.merge(p)
+}
+
 func (e *Engine) priceBook(ctx context.Context, f QueryFilter) (priceBook, error) {
 	prices, err := e.readPrices(ctx, false)
 	if err != nil {
 		return priceBook{}, err
 	}
-	b := priceBook{global: map[string]Price{}, byKey: map[priceScope]map[string]Price{}, overrides: map[priceScope]map[string]priceOverride{}, tiers: prices}
+	b := priceBook{requested: map[priceScope]map[string]priceOverride{}, longRequests: map[string]bool{}, global: map[string]Price{}, byKey: map[priceScope]map[string]Price{}, overrides: map[priceScope]map[string]priceOverride{}, tiers: prices}
 	tierSeen := map[string]bool{}
 	for _, p := range prices {
 		b.global[p.Model] = p
+		if p.Source == "manual-exact" && p.chargesLongContextPremium() {
+			b.longRequests[p.Model] = true
+		}
 		if p.Verified && p.promptPriceTier() != nil {
 			tierSeen[p.Model] = true
 		}
@@ -139,7 +181,7 @@ func (e *Engine) priceBook(ctx context.Context, f QueryFilter) (priceBook, error
 		var scope priceScope
 		var model string
 		var raw []byte
-		var o priceOverride
+		var o storedKeyPrice
 		if err = rows.Scan(&scope.Source, &scope.Key, &model, &raw); err != nil {
 			return b, err
 		}
@@ -154,7 +196,21 @@ func (e *Engine) priceBook(ctx context.Context, f QueryFilter) (priceBook, error
 			b.byKey[scope] = m
 			b.overrides[scope] = map[string]priceOverride{}
 		}
-		b.overrides[scope][model] = o
+		if o.priceOverride != (priceOverride{}) {
+			b.overrides[scope][model] = o.priceOverride
+		}
+		if o.Requested != nil {
+			if _, err = o.Requested.apply(Price{Model: model}); err != nil {
+				return b, err
+			}
+			if b.requested[scope] == nil {
+				b.requested[scope] = map[string]priceOverride{}
+			}
+			b.requested[scope][model] = *o.Requested
+			if o.Requested.Long != nil && *o.Requested.Long {
+				b.longRequests[model] = true
+			}
+		}
 	}
 	if err = rows.Err(); err != nil {
 		return b, err
@@ -180,7 +236,15 @@ type priceMutation struct {
 	Version   string         `json:"version"`
 	Override  *priceOverride `json:"override"`
 }
+type modelPriceMutation struct {
+	priceMutation
+	Exact            bool   `json:"exact,omitempty"`
+	Reference        string `json:"reference,omitempty"`
+	ReferenceVersion string `json:"reference_version,omitempty"`
+}
 type keyPriceView struct {
+	Requested map[string]priceOverride `json:"requested"`
+	Upstreams map[string][]string      `json:"upstreams"`
 	priceScope
 	Data       []Price                  `json:"data"`
 	Base       map[string]Price         `json:"base"`
@@ -198,6 +262,11 @@ func (e *Engine) keyPriceView(ctx context.Context, scope priceScope, history boo
 		return v, err
 	}
 	v.Base = book.global
+	v.Upstreams = map[string][]string{}
+	v.Requested = book.requested[scope]
+	if v.Requested == nil {
+		v.Requested = map[string]priceOverride{}
+	}
 	v.Overrides = book.overrides[scope]
 	if v.Overrides == nil {
 		v.Overrides = map[string]priceOverride{}
@@ -238,6 +307,15 @@ func (e *Engine) keyPriceView(ctx context.Context, scope priceScope, history boo
 			if err = pairs.Scan(&alias, &upstream); err != nil {
 				return v, err
 			}
+			if catalogModelValid(alias) {
+				target := strings.TrimSpace(upstream)
+				if target == "" {
+					target = alias
+				}
+				if catalogModelValid(target) {
+					v.Upstreams[alias] = append(v.Upstreams[alias], target)
+				}
+			}
 			model, _ := lookupUsagePrice(prices, alias, upstream)
 			if !catalogModelValid(model) {
 				continue
@@ -261,6 +339,9 @@ func (e *Engine) keyPriceView(ctx context.Context, scope priceScope, history boo
 }
 func priceVersion(global map[string]Price, model, op string) string {
 	_, p := lookupUsagePrice(global, model, "")
+	if exact, ok := global[model]; ok && exact.Source == "manual-exact" {
+		p = exact
+	}
 	if _, ok := global[p.Model]; !ok && op == "" {
 		return ""
 	}
@@ -268,6 +349,10 @@ func priceVersion(global map[string]Price, model, op string) string {
 }
 
 func (e *Engine) saveKeyPrice(ctx context.Context, actor string, m priceMutation) (keyPriceView, error) {
+	return e.saveModelPrice(ctx, actor, modelPriceMutation{priceMutation: m})
+}
+
+func (e *Engine) saveModelPrice(ctx context.Context, actor string, m modelPriceMutation) (keyPriceView, error) {
 	var empty keyPriceView
 	tx, err := e.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -282,20 +367,35 @@ func (e *Engine) saveKeyPrice(ctx context.Context, actor string, m priceMutation
 	if err != nil {
 		return empty, err
 	}
-	if old.Operations[m.Model] == m.Operation && mustJSON(old.Overrides[m.Model]) == mustJSON(m.Override) {
+	before := storedKeyPrice{priceOverride: old.Overrides[m.Model]}
+	if exact, ok := old.Requested[m.Model]; ok {
+		before.Requested = &exact
+	}
+	after := before
+	if m.Exact {
+		after.Requested = m.Override
+		// An explicit empty rule bypasses any pre-split family settings.
+		// Without a legacy default there is no reason to keep a row.
+		if *m.Override == (priceOverride{}) && len(old.Overrides) == 0 {
+			after.Requested = nil
+		}
+	} else {
+		after.priceOverride = *m.Override
+	}
+	if old.Operations[m.Model] == m.Operation && mustJSON(before) == mustJSON(after) {
 		return old, nil
 	}
 	var used bool
 	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM key_price_history WHERE operation_id=?)", m.Operation).Scan(&used); err != nil {
 		return empty, err
 	}
-	if used || old.Versions[m.Model] != m.Version {
+	if used || old.Versions[m.Model] != m.Version || (m.Exact && old.Versions[m.Reference] != m.ReferenceVersion) {
 		return empty, errPriceConflict
 	}
-	doc := mustJSON(m.Override)
+	doc := mustJSON(after)
 	var previous any
-	if p, ok := old.Overrides[m.Model]; ok {
-		previous = mustJSON(p)
+	if before != (storedKeyPrice{}) {
+		previous = mustJSON(before)
 	}
 	if doc == "{}" {
 		_, err = tx.ExecContext(ctx, "DELETE FROM key_price_overrides WHERE source_id=? AND key_id=? AND model=?", m.Source, m.Key, m.Model)
@@ -338,12 +438,15 @@ func (s *Service) priceSource(r *http.Request, source string) (controlSource, st
 
 func (s *Service) keyPrices(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var m priceMutation
+	var m modelPriceMutation
 	writing := r.Method == http.MethodPut
 	if writing {
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&m) != nil || dec.Decode(new(any)) != io.EOF || m.Override == nil || !catalogModelValid(m.Model) || canonicalPriceModel(m.Model) != m.Model || len(m.Operation) < 8 || len(m.Operation) > 100 || strings.ContainsAny(m.Operation, "\r\n\x00") {
+		if dec.Decode(&m) != nil || dec.Decode(new(any)) != io.EOF || m.Override == nil ||
+			!catalogModelValid(m.Model) || (!m.Exact && canonicalPriceModel(m.Model) != m.Model) ||
+			(m.Reference != "" && !catalogModelValid(m.Reference)) ||
+			len(m.Operation) < 8 || len(m.Operation) > 100 || strings.ContainsAny(m.Operation, "\r\n\x00") {
 			http.Error(w, "invalid key price", 400)
 			return
 		}
@@ -385,7 +488,7 @@ func (s *Service) keyPrices(w http.ResponseWriter, r *http.Request) {
 	}
 	var v keyPriceView
 	if writing {
-		v, err = s.engine.saveKeyPrice(ctx, actor, m)
+		v, err = s.engine.saveModelPrice(ctx, actor, m)
 	} else {
 		var tx *analyticsTx
 		tx, err = s.engine.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -421,7 +524,7 @@ func (s *Service) savedPriceScopes(r *http.Request) ([]savedPriceScope, error) {
 		ids = []string{s.cfg.SourceID}
 	}
 	where, args := sourceWhere([]string{"true"}, nil, QueryFilter{SourceIDs: ids})
-	rows, err := s.engine.DB.QueryContext(r.Context(), "SELECT source_id,key_id,count(*) FROM key_price_overrides WHERE "+strings.Join(where, " AND ")+" GROUP BY source_id,key_id ORDER BY source_id,key_id", args...)
+	rows, err := s.engine.DB.QueryContext(r.Context(), "SELECT source_id,key_id,count(*) FILTER(WHERE document <> '{\"requested\":{}}'::jsonb) FROM key_price_overrides WHERE "+strings.Join(where, " AND ")+" GROUP BY source_id,key_id ORDER BY source_id,key_id", args...)
 	if err != nil {
 		return nil, err
 	}

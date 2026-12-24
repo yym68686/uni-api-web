@@ -11,7 +11,7 @@ import (
 // Read only the matching long-request token columns, in the same SQL snapshot
 // as the rollups. This also prices historical facts without rebuilding or
 // changing the checkpoint format. The no-tier path never scans facts.
-func (e *Engine) withLongContextUsage(ctx context.Context, q string, args []any, where []string, startMS, endMS int64, prices []Price, splitKeys bool) (string, []any, error) {
+func (e *Engine) withLongContextUsage(ctx context.Context, q string, args []any, where []string, startMS, endMS int64, prices []Price, longRequests map[string]bool, splitKeys bool) (string, []any, error) {
 	modelFilters := []string{}
 	tierModels := map[int64][]string{}
 	tierArgs := map[int64][]any{}
@@ -43,6 +43,16 @@ func (e *Engine) withLongContextUsage(ctx context.Context, q string, args []any,
 		tierModels[tier.ThresholdTokens] = append(tierModels[tier.ThresholdTokens], match)
 		tierArgs[tier.ThresholdTokens] = append(tierArgs[tier.ThresholdTokens], names...)
 		knownThresholds = knownThresholds && (tier.ThresholdTokens == 100000 || tier.ThresholdTokens == 272000)
+	}
+	// A caller can opt a single public ID into the optional 272k policy,
+	// independently of the upstream's default. A catalog 100k tier still wins.
+	for model := range longRequests {
+		const threshold = 272000
+		minThreshold = min(minThreshold, threshold)
+		modelFilters = append(modelFilters, "(input_tokens>? AND model=?)")
+		longArgs = append(longArgs, threshold, model)
+		tierModels[threshold] = append(tierModels[threshold], "model=?")
+		tierArgs[threshold] = append(tierArgs[threshold], model)
 	}
 	if len(modelFilters) == 0 {
 		return "SELECT b.*,0::BIGINT AS long_input,0::BIGINT AS long_output,0::BIGINT AS long_cache_read,0::BIGINT AS long_cache_write,0::BIGINT AS long_cache_write_1h FROM (" + q + ") b", args, nil

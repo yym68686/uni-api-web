@@ -253,7 +253,7 @@ func (s *Service) prices(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "price scopes unavailable", 503)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"data": out, "key_pricing": true, "default_source": s.cfg.SourceID, "price_scopes": scopes})
+	writeJSON(w, 200, map[string]any{"data": out, "key_pricing": true, "exact_model_pricing": true, "default_source": s.cfg.SourceID, "price_scopes": scopes})
 }
 func (s *Service) savePrice(w http.ResponseWriter, r *http.Request) {
 	var p Price

@@ -2,12 +2,18 @@ import { useState } from "react";
 import type { ComponentProps, SetStateAction } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PriceSettings } from "./PriceSettings";
-import { request, channelParams } from "./api";
 import { readKeys } from "./requestFilters";
 import { routeGroupsOptions } from "./routeGroupData";
 import { canonicalPriceModel } from "./modelPrices";
-import type { Catalog } from "./types";
-import { choiceLabel, priceScopeID, readKeyPrices } from "./priceScopes";
+
+import {
+  choiceLabel,
+  priceScopeID,
+  readKeyPrices,
+  readPriceRoutes,
+  globalModelPrices,
+  modelRows,
+} from "./priceScopes";
 import type { PriceChoice, PriceDirectory, PriceView } from "./priceScopes";
 
 type Props = ComponentProps<typeof PriceSettings> & {
@@ -86,32 +92,27 @@ export function PriceWorkspace({ directory, sources, sourceError, ...props }: Pr
     enabled: active && !!current && !current.historical,
     retry: false,
     refetchOnWindowFocus: false,
-    queryFn: async ({ signal }) => {
-      const result = await request<Catalog>(
-        { ...connection, sourceId: current!.source_id },
-        "/v1/model-channels?" + channelParams(current!.key_id),
-        signal,
-      );
-      if (!Array.isArray(result.data) || result.unavailable_sources?.length)
-        throw new Error("未读取到实时路由");
-      return result.data;
-    },
+    queryFn: ({ signal }) => readPriceRoutes(connection, current!, signal),
   });
   if (!active && !selected) return <PriceSettings {...props} />;
-  const aliases = new Map<string, string[]>(Object.entries(scoped.data?.aliases ?? {}));
-  for (const row of catalog.data ?? []) {
-    const billed = (row.upstream_model || "").trim() || row.model;
-    let model = canonicalPriceModel(billed);
-    if (
-      model.startsWith("google/gemini-") &&
-      !scoped.data?.data.some((p) => p.model === model && p.source !== "fact-discovered")
-    ) {
-      const base = canonicalPriceModel(model.slice(7));
-      if (scoped.data?.data.some((p) => p.model === base && p.verified)) model = base;
-    }
-    aliases.set(model, [...new Set([...(aliases.get(model) ?? []), row.model])]);
-  }
   const prefix = scopeID + "\0";
+  const drafts = props.drafts && filteredMap(props.drafts, prefix);
+  const view = scoped.data && modelRows(scoped.data, catalog.data, [...(drafts?.keys() ?? [])]);
+  const aliases = new Map<string, string[]>(Object.entries(view?.aliases ?? {}));
+  // Older analytics replicas only understand upstream-wide writes.
+  if (!view?.requested)
+    for (const row of catalog.data ?? []) {
+      const billed = (row.upstream_model || "").trim() || row.model;
+      let model = canonicalPriceModel(billed);
+      if (
+        model.startsWith("google/gemini-") &&
+        !scoped.data?.data.some((p) => p.model === model && p.source !== "fact-discovered")
+      ) {
+        const base = canonicalPriceModel(model.slice(7));
+        if (scoped.data?.data.some((p) => p.model === base && p.verified)) model = base;
+      }
+      aliases.set(model, [...new Set([...(aliases.get(model) ?? []), row.model])]);
+    }
   const refresh = () => {
     void scoped.refetch();
     void client.invalidateQueries({ queryKey: ["metrics"] });
@@ -121,6 +122,7 @@ export function PriceWorkspace({ directory, sources, sourceError, ...props }: Pr
     client.setQueryData<PriceView>(queryKey, (old) => ({
       ...view,
       aliases: old?.aliases || view.aliases,
+      upstreams: old?.upstreams || view.upstreams,
       data: [
         ...view.data,
         ...(old?.data.filter(
@@ -140,7 +142,8 @@ export function PriceWorkspace({ directory, sources, sourceError, ...props }: Pr
   );
   const unavailable =
     sourceError || keys.isError || (!active && !!current) || !!(current && !byId.has(current.id));
-  const activePrices = current ? (scoped.data?.data ?? []) : prices;
+  const global = directory?.exact_model_pricing ? globalModelPrices(prices) : prices;
+  const activePrices = current ? (view?.data ?? []) : global;
   const loading = current
     ? active && (scoped.isPending || catalog.isLoading) && !scoped.isError
     : props.loading;
@@ -219,7 +222,7 @@ export function PriceWorkspace({ directory, sources, sourceError, ...props }: Pr
         prices={activePrices}
         loading={loading}
         error={issue}
-        drafts={props.drafts && filteredMap(props.drafts, prefix)}
+        drafts={drafts}
         onDraftChange={
           props.onDraftChange && ((update) => props.onDraftChange!((old) => updateScope(old, prefix, update)))
         }
@@ -252,8 +255,9 @@ export function PriceWorkspace({ directory, sources, sourceError, ...props }: Pr
         context={{
           selected: current,
           choices,
-          global: prices,
-          view: scoped.data,
+          global,
+          exact: current ? !!view?.requested : !!directory?.exact_model_pricing,
+          view,
           aliases,
           showAll,
           setShowAll,

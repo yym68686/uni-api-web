@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { analyticsRequest, ApiError } from "./api";
-import { salePercent, MODEL_PRICE_CATALOG } from "./modelPrices";
-import { choiceLabel, rates, readKeyPrices } from "./priceScopes";
+import { canonicalPriceModel, salePercent, MODEL_PRICE_CATALOG } from "./modelPrices";
+import { choiceLabel, isManualPrice, rates, readKeyPrices, readPriceRoutes, modelRows } from "./priceScopes";
 import type { PriceContext, PriceEdit, Rate } from "./priceScopes";
 import type { Connection, ModelPrice } from "./types";
 import { X } from "./icons";
@@ -55,7 +55,7 @@ export function PriceFill(props: Props) {
     const draft = { ...previous };
     // A second fill must not silently mix a first source's fields with the next.
     const prior = { ...(edit?.beforeFill ?? previous) };
-    if (!edit && !current.verified && current.source !== "manual") for (const k of rates) prior[k] = NaN;
+    if (!edit && !current.verified && !isManualPrice(current)) for (const k of rates) prior[k] = NaN;
     if (edit?.copySale && !withSale) draft.sale_percent = salePercent(prior);
     const missing: string[] = [];
     for (const field of rates) {
@@ -154,8 +154,14 @@ export function PriceFill(props: Props) {
       controller = new AbortController();
     setOther(undefined);
     readKeyPrices(connection, choice, controller.signal).then(
-      (v) => {
-        if (!controller.signal.aborted) setOther({ id, data: v.data });
+      async (raw) => {
+        const routes =
+          raw.requested && !raw.read_only
+            ? await readPriceRoutes(connection, choice, controller.signal).catch(() => [])
+            : [];
+        const v = modelRows(raw, routes);
+        if (!controller.signal.aborted)
+          setOther({ id, data: v.data.filter((p) => !v.varying?.has(p.model)) });
       },
       () => {
         if (!controller.signal.aborted) setOther({ id, error: true });
@@ -174,6 +180,7 @@ export function PriceFill(props: Props) {
   const matches = prices?.filter(
     (p) =>
       p.verified &&
+      (from !== scope || !context.view?.varying?.has(p.model)) &&
       (from !== scope || p.model !== model) &&
       p.model.toLowerCase().includes(query.trim().toLowerCase()),
   );
@@ -256,7 +263,9 @@ export function PriceFill(props: Props) {
                       const data: Partial<ModelPrice> = { ...p, sale_percent: salePercent(p) };
                       if (
                         kind === "ttl" &&
-                        MODEL_PRICE_CATALOG.some((c) => c.model === p.model && c.cache_write_kind !== "ttl")
+                        MODEL_PRICE_CATALOG.some(
+                          (c) => c.model === canonicalPriceModel(p.model) && c.cache_write_kind !== "ttl",
+                        )
                       ) {
                         // A single advertised rate does not establish the target's 1h tariff.
                         delete data.cache_write_1h;

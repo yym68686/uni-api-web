@@ -1,7 +1,14 @@
-import { analyticsRequest, ApiError } from "./api";
-import type { Connection, ModelPrice } from "./types";
-import { chargesCacheWrite, salePercent } from "./modelPrices";
+import { analyticsRequest, ApiError, channelParams, request } from "./api";
+import type { Catalog, Connection, ModelPrice } from "./types";
+import {
+  canonicalPriceModel,
+  chargesCacheWrite,
+  salePercent,
+  isGeminiHeliumGooglePriceID,
+} from "./modelPrices";
 
+export const isManualPrice = (price: ModelPrice) =>
+  price.source === "manual" || price.source === "manual-exact";
 export const rates = ["input", "output", "cache_read", "cache_write", "cache_write_1h"] as const;
 export type Rate = (typeof rates)[number];
 export type PriceScope = { source_id: string; key_id: string };
@@ -16,6 +23,7 @@ export type PriceChoice = PriceScope & {
 export type PriceDirectory = {
   data: ModelPrice[];
   key_pricing?: boolean;
+  exact_model_pricing?: boolean;
   default_source?: string;
   price_scopes?: (PriceScope & { count: number })[];
 };
@@ -29,6 +37,8 @@ export type PriceEdit = {
   draft: ModelPrice;
   baseline: ModelPrice;
   version?: string;
+  reference?: string;
+  referenceVersion?: string;
   origin?: string;
   copySale?: boolean;
   restore?: (keyof Override)[];
@@ -43,10 +53,15 @@ export type PriceView = PriceScope & {
   versions: Record<string, string>;
   operations: Record<string, string>;
   aliases: Record<string, string[]>;
+  requested?: Record<string, Override>;
+  upstreams?: Record<string, string[]>;
+  references?: Record<string, string>;
+  varying?: Map<string, Set<string>>;
   read_only: boolean;
 };
 export type PriceContext = {
   selected?: PriceChoice;
+  exact?: boolean;
   choices: PriceChoice[];
   global: ModelPrice[];
   view?: PriceView;
@@ -103,6 +118,125 @@ export function samePrice(a: ModelPrice, b: ModelPrice) {
     rates.every((k) => Object.is(a[k], b[k]))
   );
 }
+export type PriceRoute = { model: string; upstream_model?: string | null };
+
+export function globalModelPrices(prices: ModelPrice[]) {
+  const catalog = new Map(prices.map((p) => [p.model, p]));
+  return prices.map((p) => {
+    const id = canonicalPriceModel(p.model);
+    const base = catalog.get(id);
+    // Old suffix rows were never used in billing. Keep the old effective
+    // default until an operator explicitly saves the complete ID.
+    if (
+      !base ||
+      id === p.model ||
+      p.source === "manual-exact" ||
+      (isGeminiHeliumGooglePriceID(p.model) && p.source === "manual")
+    )
+      return p;
+    return { ...base, model: p.model };
+  });
+}
+
+// Only resolve a fallback for pricing. The table, editor, drafts and saves
+// always use the exact caller-visible model ID.
+function upstreamReference(target: string, base: PriceView["base"]) {
+  const direct = Object.hasOwn(base, target) ? base[target] : undefined;
+  if (isGeminiHeliumGooglePriceID(target) && direct && direct.source !== "fact-discovered") return target;
+  if (target.startsWith("google/gemini-") && (!direct || direct.source === "fact-discovered")) {
+    const name = canonicalPriceModel(target.slice(7));
+    if (base[name]?.verified) return name;
+  }
+  return canonicalPriceModel(target);
+}
+function applyRule(base: ModelPrice, rule?: Override): ModelPrice {
+  if (!rule) return base;
+  const { rates, ...policies } = rule;
+  if (!rates) return { ...base, ...policies };
+  const { origin: _, ...values } = rates;
+  return { ...base, ...values, ...policies, source: "manual" };
+}
+export function modelRows(view: PriceView, routes: PriceRoute[] = [], extra: string[] = []): PriceView {
+  if (!view.requested) return view;
+  const targets = new Map<string, Set<string>>();
+  const add = (id: string, target: string) => {
+    if (!id) return;
+    const names = targets.get(id) ?? new Set<string>();
+    names.add(target || id);
+    targets.set(id, names);
+  };
+  // Live routes choose the preview, history contributes the remaining IDs.
+  for (const row of routes) add(row.model, row.upstream_model?.trim() || row.model);
+  for (const [name, list] of Object.entries(view.upstreams ?? {}))
+    for (const upstream of list) add(name, upstream);
+  const references: Record<string, string> = Object.create(null),
+    base: PriceView["base"] = Object.create(null),
+    overrides: PriceView["overrides"] = Object.create(null);
+  const varying = new Map<string, Set<string>>();
+  const names = new Set([
+    ...view.data.map((p) => p.model),
+    ...targets.keys(),
+    ...Object.keys(view.requested),
+    ...extra,
+  ]);
+  const data: ModelPrice[] = [];
+  for (const name of [...names].sort()) {
+    const candidates = [...(targets.get(name) ?? [name])];
+    const resolve = (target: string) => {
+      const ref = upstreamReference(target, view.base);
+      const global =
+        view.base[name]?.source === "manual-exact"
+          ? view.base[name]
+          : Object.hasOwn(view.base, ref)
+            ? view.base[ref]
+            : undefined;
+      const original = global
+        ? { ...global, model: name }
+        : {
+            ...blankPrice(name),
+            sale_percent: salePercent({ model: ref }),
+            charge_cache_write: chargesCacheWrite(blankPrice(ref)),
+          };
+      const rule = Object.hasOwn(view.requested!, name)
+        ? view.requested![name]
+        : Object.hasOwn(view.overrides, ref)
+          ? view.overrides[ref]
+          : undefined;
+      return { ref, original, rule, price: applyRule(original, rule) };
+    };
+    const first = resolve(candidates[0]);
+    const differences = new Set<string>();
+    for (const target of candidates.slice(1)) {
+      const alt = resolve(target).price;
+      for (const field of rates)
+        if (alt[field] !== first.price[field] || alt.verified !== first.price.verified)
+          differences.add(field);
+      if (salePercent(alt) !== salePercent(first.price)) differences.add("sale_percent");
+    }
+    if (differences.size) varying.set(name, differences);
+    references[name] = first.ref;
+    base[name] = first.original;
+    if (first.rule && Object.keys(first.rule).length) overrides[name] = first.rule;
+    data.push(first.price);
+  }
+  // An upstream-only legacy rule should not generate a fictitious public ID.
+  const used = new Set(
+    [...targets.values()].flatMap((upstreams) => [...upstreams].map((t) => upstreamReference(t, view.base))),
+  );
+  for (const name of Object.keys(view.overrides)) if (!used.has(name)) add(name, name);
+  for (const [name, rule] of Object.entries(view.requested))
+    if (Object.keys(rule).length && !targets.has(name)) add(name, name);
+  return {
+    ...view,
+    base,
+    overrides,
+    data,
+    references,
+    varying,
+    aliases: Object.fromEntries([...targets].map(([id, list]) => [id, [...list]])),
+  };
+}
+
 function validateScope(data: PriceView, scope: PriceScope) {
   if (
     !data ||
@@ -118,6 +252,15 @@ function validateScope(data: PriceView, scope: PriceScope) {
     throw new Error("价格响应与所选 Key 不符，请刷新核对。");
   return data;
 }
+export async function readPriceRoutes(connection: Connection, scope: PriceScope, signal?: AbortSignal) {
+  const result = await request<Catalog>(
+    { ...connection, sourceId: scope.source_id },
+    "/v1/model-channels?" + channelParams(scope.key_id),
+    signal,
+  );
+  if (!Array.isArray(result.data) || result.unavailable_sources?.length) throw new Error("未读取到实时路由");
+  return result.data;
+}
 export async function readKeyPrices(connection: Connection, scope: PriceScope, signal?: AbortSignal) {
   const query = new URLSearchParams({ source_id: scope.source_id, key_id: scope.key_id });
   return validateScope(
@@ -127,7 +270,7 @@ export async function readKeyPrices(connection: Connection, scope: PriceScope, s
 }
 function confirmed(data: PriceView, model: string, operation: string, override: Override) {
   if (data.operations[model] !== operation) return false;
-  const saved = data.overrides[model] ?? {};
+  const saved = (data.requested ?? data.overrides)[model] ?? {};
   return (
     policyFields.every((k) => saved[k] === override[k]) &&
     (["verified", "origin", ...rates] as const).every((k) => saved.rates?.[k] === override.rates?.[k])
@@ -146,7 +289,11 @@ export async function saveKeyPrice(
   const model = value.model;
   const override = makeOverride(value, edit, view.overrides[model]);
   const operation = crypto.randomUUID();
+  const reference = view.references?.[model] ?? canonicalPriceModel(model);
   const payload = {
+    ...(view.requested
+      ? { exact: true, reference, reference_version: edit.referenceVersion ?? view.versions[reference] ?? "" }
+      : {}),
     source_id: selected.source_id,
     key_id: selected.key_id,
     model,
@@ -183,5 +330,6 @@ export async function saveKeyPrice(
     result = check;
   }
   ctx.onReceipt(result);
-  return result.data.find((p) => p.model === model) ?? blankPrice(model);
+  const receipt = modelRows(result, [{ model, upstream_model: reference }]);
+  return receipt.data.find((p) => p.model === model) ?? blankPrice(model);
 }
