@@ -18,10 +18,14 @@ func TestNoticeMarkdown(t *testing.T) {
 	for i := range 200 {
 		wallets = append(wallets, forecastWallet{noticeWallet: noticeWallet{ID: fmt.Sprintf("sub_%03d", i), Name: "站点_[a](b)`*\\." + strings.Repeat("💰", 10), Balance: &value, Fresh: true}, Rate: 2.5, History: "1 小时"})
 	}
+	wallets[0].Fresh = false
 	for _, cost := range []bool{true, false} {
 		pages := s.walletTable(wallets, cost).pages()
 		var all string
 		for _, page := range pages {
+			if strings.Contains(page.markdown, "&recharge=") && !strings.Contains(page.plain, "钱包 · 依据") && !strings.Contains(page.plain, "剩余(h)") {
+				t.Fatal("missing column heading", page.plain)
+			}
 			if len(utf16.Encode([]rune(page.plain))) > 4096 || strings.Count(page.markdown, "https://console.example/#view=balances&recharge=") > 40 {
 				t.Fatal("message too large")
 			}
@@ -45,6 +49,14 @@ func TestNoticeMarkdown(t *testing.T) {
 	page := s.planMessage(&p).pages()[0]
 	if !strings.Contains(page.markdown, "&recharge=sub_a)") || !strings.Contains(page.plain, "金额待核实") {
 		t.Fatal(page)
+	}
+	p.warnWallet(wallets[0], "缺少新鲜余额。")
+	if !strings.Contains(s.planMessage(&p).pages()[0].markdown, "&recharge=sub_000) · 缺少新鲜余额。") {
+		t.Fatal("missing risk link")
+	}
+	p.warnWallet(wallets[1], "缺少新鲜余额。")
+	if strings.Contains(s.planMessage(&p).pages()[0].markdown, "&recharge=sub_000)") {
+		t.Fatal("ambiguous wallet link")
 	}
 	s.cfg.PublicOrigin = ""
 	if strings.Contains(s.walletTable(wallets[:1], false).pages()[0].markdown, "recharge=") {

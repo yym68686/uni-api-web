@@ -11,7 +11,10 @@ import (
 
 // Store both forms so older workers, old queued messages, and an explicit
 // Telegram entity parse rejection can all use plain text.
-type tgLine struct{ plain, markdown string }
+type tgLine struct {
+	plain, markdown string
+	columns         string // repeat the heading on each page of a table
+}
 type tgReport []tgLine
 
 func tgText(s string) tgLine {
@@ -22,7 +25,7 @@ func tgText(s string) tgLine {
 		}
 		b.WriteRune(r)
 	}
-	return tgLine{s, b.String()}
+	return tgLine{plain: s, markdown: b.String()}
 }
 func tgBold(s string) tgLine {
 	v := tgText(s)
@@ -30,7 +33,7 @@ func tgBold(s string) tgLine {
 	return v
 }
 func tgCode(s string) tgLine {
-	return tgLine{s, "`" + strings.NewReplacer("\\", "\\\\", "`", "\\`").Replace(s) + "`"}
+	return tgLine{plain: s, markdown: "`" + strings.NewReplacer("\\", "\\\\", "`", "\\`").Replace(s) + "`"}
 }
 func tgJoin(parts ...tgLine) tgLine {
 	var v tgLine
@@ -39,6 +42,11 @@ func tgJoin(parts ...tgLine) tgLine {
 		v.markdown += p.markdown
 	}
 	return v
+}
+func tgRow(columns string, parts ...tgLine) tgLine {
+	line := tgJoin(parts...)
+	line.columns = columns
+	return line
 }
 func (s *Service) tgLink(label, fragment string) tgLine {
 	v := tgText(strings.Join(strings.Fields(label), " "))
@@ -66,7 +74,8 @@ func (d tgReport) pages() []tgLine {
 	var pages []tgLine
 	var page tgLine
 	var units, count int
-	for _, line := range d {
+	var columns string
+	for i, line := range d {
 		if line.plain == "" {
 			continue
 		}
@@ -78,14 +87,26 @@ func (d tgReport) pages() []tgLine {
 		}
 		// Each row can contain both a link and a code/bold span. Leave
 		// room for headers and navigation on dense wallet lists.
-		if units+n > 3600 || count >= 40 {
+		headingSize := func() int {
+			if line.columns == "" || columns == line.columns {
+				return 0
+			}
+			return len(utf16.Encode([]rune(line.columns))) + 1
+		}
+		// Keep short trailing notes and navigation with the last rows.
+		if units+n+headingSize() > 3600 || count >= 40 && (line.columns != "" || len(d)-i > 2) {
 			pages = append(pages, page)
 			page = tgBold(fmt.Sprintf("续表 · 第 %d 页", len(pages)+1))
-			units, count = 32, 0
+			units, count, columns = 32, 0, ""
 		}
 		if page.plain != "" {
 			page = tgJoin(page, tgText("\n"))
 		}
+		if size := headingSize(); size > 0 {
+			page = tgJoin(page, tgCode(line.columns), tgText("\n"))
+			units += size
+		}
+		columns = line.columns
 		page = tgJoin(page, line)
 		units += n
 		count++
@@ -107,7 +128,6 @@ func (s *Service) walletTable(data []forecastWallet, cost bool) tgReport {
 	if strings.HasPrefix(s.cfg.PublicOrigin, "https://") {
 		out = append(out, tgText("点击钱包名称打开充值页"))
 	}
-	out = append(out, tgCode(header))
 	for _, w := range data {
 		link := s.walletLink(w.ID, w.Name)
 		if cost {
@@ -115,7 +135,7 @@ func (s *Service) walletTable(data []forecastWallet, cost bool) tgReport {
 			if w.Rate > 0 {
 				rate = fmt.Sprintf("%.2f", w.Rate)
 			}
-			out = append(out, tgJoin(tgCode(fmt.Sprintf("%9s", rate)), tgText("  "), link, tgText(" · "+w.History)))
+			out = append(out, tgRow(header, tgCode(fmt.Sprintf("%9s", rate)), tgText("  "), link, tgText(" · "+w.History)))
 			continue
 		}
 		amount, hours := "—", "—"
@@ -125,11 +145,11 @@ func (s *Service) walletTable(data []forecastWallet, cost bool) tgReport {
 				hours = fmt.Sprintf("%.1f", math.Max(0, *w.Balance/w.Rate))
 			}
 		}
-		line := tgJoin(tgCode(fmt.Sprintf("%10s  %6s", amount, hours)), tgText("  "), link)
+		var note tgLine
 		if !w.Fresh || w.Balance == nil {
-			line = tgJoin(line, tgText(" · 余额待核实 "+w.Reason))
+			note = tgText(" · 余额待核实 " + w.Reason)
 		}
-		out = append(out, line)
+		out = append(out, tgRow(header, tgCode(fmt.Sprintf("%10s  %6s", amount, hours)), tgText("  "), link, note))
 	}
 	if !cost {
 		out = append(out, tgText("— 表示余额或剩余时间待核实"))
@@ -194,16 +214,13 @@ func (s *Service) planMessage(p *sleepPlan) tgReport {
 		if row.Yuan != nil {
 			cash = fmt.Sprintf("%.2f", *row.Yuan)
 		}
-		rows = append(rows, tgJoin(tgCode(fmt.Sprintf("%9.2f  %8s", row.Topup, cash)), tgText("  "), link))
+		rows = append(rows, tgRow("需补额度   实付估算(¥)   钱包", tgCode(fmt.Sprintf("%9.2f  %8s", row.Topup, cash)), tgText("  "), link))
 	}
 	if first.plain != "" {
 		out = append(out, tgJoin(first, tgText(fmt.Sprintf(" 最早耗尽，约剩 %.1f 小时。", soonest))))
 	}
 	out = append(out, tgText("预算为估算，未下单。请核对备用容量与重试设置。"))
-	if len(rows) > 0 {
-		out = append(out, tgCode("需补额度   实付估算(¥)   钱包"))
-		out = append(out, rows...)
-	}
+	out = append(out, rows...)
 	for _, group := range []struct {
 		title string
 		items []string
@@ -213,6 +230,10 @@ func (s *Service) planMessage(p *sleepPlan) tgReport {
 		}
 		out = append(out, tgBold(group.title))
 		for _, v := range group.items {
+			if risk, ok := p.riskWallets[v]; ok {
+				out = append(out, tgJoin(tgText("• "), s.walletLink(risk.id, risk.name), tgText(" · "+risk.reason)))
+				continue
+			}
 			if route, ok := p.routeWallets[v]; ok {
 				out = append(out, tgJoin(tgText("• "+route.model+" · "), s.walletLink(route.from, route.fromName), tgText(" 离线 → "), s.walletLink(route.to, route.toName)))
 				continue

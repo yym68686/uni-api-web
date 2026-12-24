@@ -26,7 +26,9 @@ type sleepPlan struct {
 	Transfers     []string
 	Partial       bool
 	routeWallets  map[string]transferWallets
+	riskWallets   map[string]riskWallet
 }
+type riskWallet struct{ id, name, reason string }
 type transferWallets struct{ model, from, fromName, to, toName string }
 type demandPath struct{ key, model, endpoint string }
 type planLoad struct {
@@ -44,6 +46,20 @@ func (p *sleepPlan) warn(v string) {
 	p.Partial = true
 	if len(p.Risks) < 50 && !slices.Contains(p.Risks, v) {
 		p.Risks = append(p.Risks, v)
+	}
+}
+func (p *sleepPlan) warnWallet(w forecastWallet, reason string) {
+	line := w.Name + " · " + reason
+	before := len(p.Risks)
+	p.warn(line)
+	if len(p.Risks) > before {
+		if p.riskWallets == nil {
+			p.riskWallets = map[string]riskWallet{}
+		}
+		p.riskWallets[line] = riskWallet{w.ID, w.Name, reason}
+	} else if prior, ok := p.riskWallets[line]; ok && prior.id != w.ID {
+		// A shared display name must never link to the wrong account.
+		delete(p.riskWallets, line)
 	}
 }
 func (s *Service) runPlan(ctx context.Context, c noticeConfig) {
@@ -292,7 +308,7 @@ func pricePlan(r noticeRules, p *sleepPlan, wallets []forecastWallet, loads []pl
 		rule := w.Rule
 		rate := base[w.ID]
 		if w.Rate <= 0 {
-			p.warn(w.Name + " · 消耗历史不足，请核对或填写小时用量。")
+			p.warnWallet(w, "消耗历史不足，请核对或填写小时用量。")
 		}
 		w.Rate = rate
 		extra := 0.0
@@ -302,7 +318,7 @@ func pricePlan(r noticeRules, p *sleepPlan, wallets []forecastWallet, loads []pl
 		m := float64(p.Hours) * (1 + r.Margin/100)
 		row := planRow{ID: w.ID, Name: w.Name, Group: rule.Group, Rate: rate, Checked: w.Checked, History: w.History, Until: w.remaining(), Target: m*rate + rule.Floor, Reserve: m * extra}
 		if !w.Fresh || w.Balance == nil {
-			p.warn(w.Name + " · 缺少新鲜余额。")
+			p.warnWallet(w, "缺少新鲜余额。")
 			p.Rows = append(p.Rows, row)
 			continue
 		}
@@ -321,7 +337,7 @@ func pricePlan(r noticeRules, p *sleepPlan, wallets []forecastWallet, loads []pl
 		row.Topup = round(row.Target + row.Reserve - *w.Balance)
 		capTotals[group[w.ID]] += row.Topup
 		if row.Topup > 0 && rule.Yuan <= 0 {
-			p.warn(w.Name + " · 未填写充值单价，未计入人民币合计。")
+			p.warnWallet(w, "未填写充值单价，未计入人民币合计。")
 		} else {
 			price := math.Ceil(row.Topup*rule.Yuan*100-1e-8) / 100
 			row.Yuan = &price
@@ -332,7 +348,7 @@ func pricePlan(r noticeRules, p *sleepPlan, wallets []forecastWallet, loads []pl
 	}
 	for _, w := range wallets {
 		if w.Rule.Cap > 0 && capTotals[group[w.ID]] > w.Rule.Cap {
-			p.warn(w.Name + " · 同站补款超过额度上限，请调整路由。")
+			p.warnWallet(w, "同站补款超过额度上限，请调整路由。")
 		}
 	}
 	if r.Budget > 0 && p.Total > r.Budget {
