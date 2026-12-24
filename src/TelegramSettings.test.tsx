@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { TelegramSettings, SleepCheck } from "./TelegramSettings";
+import { TelegramSettings } from "./TelegramSettings";
 import { controlRequest } from "./api";
 vi.mock("./api", () => ({ controlRequest: vi.fn() }));
 const call = vi.mocked(controlRequest);
@@ -79,7 +79,7 @@ it("saves explicit zero overrides and presents an uncertain write in a dialog", 
   expect(JSON.parse(String(body)).rules.Wallets.a.Threshold).toBe(0);
   expect(screen.getByRole("alert")).toHaveTextContent("无法确认");
 });
-it("reports partial plans without a payment action", async () => {
+it("keeps a partial sleep estimate from submitting the surrounding settings form", async () => {
   call.mockImplementation(async (path) =>
     path.endsWith("/telegram")
       ? settings
@@ -97,14 +97,17 @@ it("reports partial plans without a payment action", async () => {
             },
           },
   );
-  render(<SleepCheck />);
-  fireEvent.click(screen.getByText("睡前试算"));
+  render(<TelegramSettings />);
+  fireEvent.click(await screen.findByText("睡前试算"));
   await waitFor(() => expect(screen.getByText("开始试算")).toBeEnabled());
   fireEvent.click(screen.getByText("开始试算"));
   expect(
     await screen.findByText("账单不完整", {}, { timeout: 5000 }),
   ).toBeVisible();
   expect(screen.getByText(/可估算部分/)).toBeVisible();
+  expect(call.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(
+    false,
+  );
   expect(
     call.mock.calls.filter(([, init]) => init?.method === "POST"),
   ).toHaveLength(1);

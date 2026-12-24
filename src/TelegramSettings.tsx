@@ -208,6 +208,7 @@ function SleepContent({
         className="tg-actions"
         onSubmit={(e) => {
           e.preventDefault();
+          e.stopPropagation();
           void run();
         }}
       >
