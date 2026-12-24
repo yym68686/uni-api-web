@@ -79,15 +79,19 @@ func (c *spendCapture) markSample(row *attributedSpend, b billingFact, reason st
 // The amount/identity matching is reusable even before the account's receipt
 // sync finishes. Only these unresolved attempts consult live coverage on reads.
 type unmatchedSpendReceipt struct {
-	Account, Event string
-	SinceMS, AtMS  int64
-	Sample         unresolvedSpendAttempt
+	Account, Event   string
+	SinceMS, AtMS    int64
+	Sample           unresolvedSpendAttempt
+	Failed2xxNoUsage bool `json:",omitempty"`
 }
 
 func (c *spendCapture) unmatched(b billingFact, account string) {
 	id := billingRowID(b.Source, b.Provider, b.Model, b.Upstream)
-	c.unmatchedReceipts[id] = append(c.unmatchedReceipts[id], unmatchedSpendReceipt{account, b.Event, min(b.Started, b.At), b.At,
-		unresolvedSpendAttempt{b.Request, b.Attempt, b.Endpoint, b.Status, b.At / 1000, "receipt_absent_after_sync"}})
+	c.unmatchedReceipts[id] = append(c.unmatchedReceipts[id], unmatchedSpendReceipt{
+		Account: account, Event: b.Event, SinceMS: min(b.Started, b.At), AtMS: b.At,
+		Sample:           unresolvedSpendAttempt{b.Request, b.Attempt, b.Endpoint, b.Status, b.At / 1000, "receipt_absent_after_sync"},
+		Failed2xxNoUsage: b.Failed2xxNoUsage,
+	})
 }
 
 // Settings are re-read on every fast path. Rate changes are deliberately not
@@ -248,7 +252,8 @@ func spendSliceScope(owner string, filter QueryFilter) string {
 	filter.To, filter.Range, filter.Timeseries = 0, "", false
 	filter.SourceIDs = append([]string(nil), filter.SourceIDs...)
 	sort.Strings(filter.SourceIDs)
-	return tokenHash(mustJSON([]any{owner, filter}))
+	// Older payloads cannot distinguish an initial 2xx from a failed stream.
+	return tokenHash(mustJSON([]any{"v2", owner, filter}))
 }
 
 func (s *Service) composedChannelSpend(ctx context.Context, owner string, filter QueryFilter, from, to int64, verifying bool, schedule func(spendSliceJob)) ([]attributedSpend, bool) {
@@ -370,6 +375,7 @@ func (s *Service) mergeSpendSlices(ctx context.Context, parts []spendSliceRow, r
 		a.HeaderMissing += r.HeaderMissing
 		a.Unbound += r.Unbound
 		a.AbsentReceipts += r.AbsentReceipts
+		a.Failed2xxNoUsage += r.Failed2xxNoUsage
 		a.SyncError = a.SyncError || r.SyncError
 		addCounts(&a.AbsentStatuses, r.AbsentStatuses)
 		addCounts(&a.MissingStatuses, r.MissingStatuses)
@@ -448,11 +454,7 @@ func (s *Service) mergeSpendSlices(ctx context.Context, parts []spendSliceRow, r
 			if state.Failed {
 				r.SyncError = true
 			} else if state.provesAbsence(u.SinceMS, u.AtMS) {
-				r.AbsentReceipts++
-				if r.AbsentStatuses == nil {
-					r.AbsentStatuses = map[string]int{}
-				}
-				r.AbsentStatuses[strconv.Itoa(u.Sample.Status)]++
+				r.absentReceipt(u.Sample.Status, u.Failed2xxNoUsage)
 				samples[id] = append(samples[id], sample{u.Event, u.Sample})
 			}
 		}

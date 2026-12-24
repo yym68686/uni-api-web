@@ -232,9 +232,12 @@ func TestSpendSliceUsesLiveReceiptCoverageWithoutRewarming(t *testing.T) {
 	from, to := hour.Unix(), hour.Add(2*time.Hour).Unix()
 	f := QueryFilter{KeyID: "caller", SourceID: "source"}
 	missing := attributedFact("waiting", "caller", hour.Add(6*time.Minute))
+	missing.Status = 200
+	failed := missing
+	failed.Kind, failed.EventID, failed.Outcome, failed.Status = "attempt", "failed-end", "failed/upstream_response_failed", 400
 	matched := attributedFact("paid", "caller", hour.Add(20*time.Minute))
 	storeAttributedLog(t, s, account, matched.EventID, "0.4", 1)
-	if err := s.engine.Import(ctx, "paid-and-waiting", "v1", []Fact{missing, matched}); err != nil {
+	if err := s.engine.Import(ctx, "paid-and-waiting", "v1", []Fact{missing, failed, matched}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.queueAccountSpendWindow(ctx, account, from*1000, to*1000); err != nil {
@@ -248,21 +251,21 @@ func TestSpendSliceUsesLiveReceiptCoverageWithoutRewarming(t *testing.T) {
 	if err := s.warmSpendSlice(ctx, job); err != nil {
 		t.Fatal(err)
 	}
-	compare := func(want string) {
+	compare := func(want string, failed2xx int) {
 		t.Helper()
 		r, ok := s.composedChannelSpend(ctx, owner, f, from, to, true, nil)
 		exact, err := s.readAttributedChannelSpend(ctx, owner, f, from, to, nil)
-		if err != nil || !ok || len(r) != 1 || r[0].Status != want || r[0].Amount != nil || r[0].MatchedAmount != .4 || comparableSpend(r) != comparableSpend(exact) {
+		if err != nil || !ok || len(r) != 1 || r[0].Status != want || r[0].Failed2xxNoUsage != failed2xx || r[0].Amount != nil || r[0].MatchedAmount != .4 || comparableSpend(r) != comparableSpend(exact) {
 			t.Fatalf("want %s, cached=%+v exact=%+v used_cache=%v err=%v", want, r, exact, ok, err)
 		}
 	}
-	compare("pending")
+	compare("pending", 0)
 	if _, err := s.control.db.Exec(`UPDATE console_sub_account_spend_cache SET covered_from=$2,covered_to=$3,checked_at=$3 WHERE account_id=$1`, account, from*1000, to*1000); err != nil {
 		t.Fatal(err)
 	}
-	compare("unmatched")
+	compare("unmatched", 1)
 	if _, err := s.control.db.Exec(`UPDATE console_sub_account_spend_cache SET error='test' WHERE account_id=$1`, account); err != nil {
 		t.Fatal(err)
 	}
-	compare("error")
+	compare("error", 0)
 }

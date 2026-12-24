@@ -65,8 +65,16 @@ export function scopedChannelRate(row: Channel, result?: SubChannelSpendResult):
   // server. A partial numerator cannot price the full token mix. Pre-forward
   // rejections have no usage and cannot fill the gap. Retries mean that
   // enough receipts is necessary, but never proof of full coverage.
-  const missingSuccess = [bill?.missing_response_statuses, bill?.absent_receipt_statuses]
-    .some(counts => counts && Object.entries(counts).some(([code, n]) => /^2\d\d$/.test(code) && n > 0));
+  // Only the server can identify a unique failed completion with no usage.
+  // Unknown terminals and older API responses retain the conservative fallback.
+  let missing2xx = 0;
+  for (const counts of [bill?.missing_response_statuses, bill?.absent_receipt_statuses]) {
+    for (const [code, n] of Object.entries(counts ?? {})) {
+      if (/^2\d\d$/.test(code) && n > 0) missing2xx += n;
+    }
+  }
+  const failed2xx = bill?.unmatched_failed_2xx_without_usage ?? 0;
+  const missingSuccess = missing2xx > 0 && missing2xx !== failed2xx;
   const insufficient = cost?.provisional && (matched < usage || missingSuccess);
   const incompleteBound = cost?.upperBound && usage < requests;
   const multiple = cost && validBasis && reconciled > 0 && !insufficient && !incompleteBound
@@ -96,7 +104,7 @@ export function scopedChannelRate(row: Channel, result?: SubChannelSpendResult):
       "窗口账单与用量尚未对齐，暂不计算加权倍率。",
       "有用量的最终请求 " + usage + " 条，已匹配扣费 " + matched + " 笔，合计 ¥" + rateText(cost.actual, 8),
     );
-    if (missingSuccess) details.push("部分成功响应缺少扣费凭证。");
+    if (missingSuccess) details.push("部分 HTTP 2xx 响应缺少扣费凭证，无法确认用量是否已覆盖。");
     if (incompleteBound) details.push("部分请求缺少用量，无法确定成本倍率下限。");
   } else if (result?.isError) {
     details.push("本次账单查询失败。");
@@ -105,7 +113,13 @@ export function scopedChannelRate(row: Channel, result?: SubChannelSpendResult):
   } else {
     details.push("所选窗口暂无可计算的业务账单。");
   }
+  if (failed2xx > 0) {
+    details.push(`${failed2xx} 次收到 HTTP 2xx 后失败，未上报用量，费用仍待核对。`);
+  }
   if (usesDefault) details.push(channelDefaultRateHint(row));
+  else if (normalized && validRate(row.billing_default_multiplier) && quote?.group_rate !== row.billing_default_multiplier) {
+    details.push("分组默认倍率 " + rateText(row.billing_default_multiplier, 8) + "×，仅供参考。");
+  }
   if (quote) {
     details.push(normalized || paidWithoutBasis ? "以下为分项参考，独立于窗口加权结果" : "按可核实分项的最高倍率展示",
       ...quoteLines(quote, row.upstream_model || row.model));

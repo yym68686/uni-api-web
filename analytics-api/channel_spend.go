@@ -45,6 +45,7 @@ type attributedSpend struct {
 	Pending           int                      `json:"pending_attempts"`
 	AbsentReceipts    int                      `json:"absent_receipt_attempts"`
 	AbsentStatuses    map[string]int           `json:"absent_receipt_statuses,omitempty"`
+	Failed2xxNoUsage  int                      `json:"unmatched_failed_2xx_without_usage,omitempty"`
 	CheckedAt         int64                    `json:"checked_at"`
 	Refreshing        bool                     `json:"refreshing"`
 	SyncError         bool                     `json:"sync_error"`
@@ -97,8 +98,22 @@ type billingFact struct {
 	Endpoint                                                                              string
 	At, Started                                                                           int64
 	IDs                                                                                   []string
+	Failed2xxNoUsage                                                                      bool
 	Completions                                                                           int
 	Status                                                                                int
+}
+
+// A 2xx response header may precede a failed stream. Keep the original
+// receipt diagnostics and do not count the failure as free or reconciled.
+func (s *attributedSpend) absentReceipt(status int, failed2xxNoUsage bool) {
+	s.AbsentReceipts++
+	if s.AbsentStatuses == nil {
+		s.AbsentStatuses = map[string]int{}
+	}
+	s.AbsentStatuses[strconv.Itoa(status)]++
+	if failed2xxNoUsage {
+		s.Failed2xxNoUsage++
+	}
 }
 
 type ledgerCoverage struct {
@@ -213,6 +228,15 @@ const billingAlignedSQL = `WITH aligned_billing AS (
 
 const billingIdentityColumns = "source_id,instance_id,request_id,attempt_id,provider,key_id,model,upstream_model,endpoint,stream"
 
+// The narrow billing projection has status but no outcome or usage. Only
+// probe the raw (at_ms,event_id) primary key for a unique 2xx -> 4xx/5xx
+// contradiction. A missing/ambiguous completion never explains a receipt gap.
+const failed2xxNoUsageSQL = `CASE WHEN b.failed_event IS NULL THEN false ELSE
+ COALESCE((SELECT f.kind='attempt' AND f.outcome LIKE 'failed/%' AND f.response_completed IS NOT TRUE
+   AND f.input_tokens IS NULL AND f.output_tokens IS NULL AND f.cache_read_tokens IS NULL
+   AND f.cache_write_tokens IS NULL AND f.cache_write_1h_tokens IS NULL
+   FROM facts f WHERE f.at_ms=b.at_ms AND f.event_id=b.failed_event),false) END`
+
 const billingProjection = "event_id," + billingIdentityColumns + ",at_ms,started_ms,upstream_base,upstream_key_hash,billing_request_ids,status,upstream_error_sha256"
 
 // Align billing and find completions with missing correlation in one join of the
@@ -238,11 +262,13 @@ func scopedBillingSnapshot(f QueryFilter, from, to int64) (string, []any) {
 	}
 	return `WITH completions AS (
  SELECT ` + billingIdentityColumns + `,max(at_ms) AS completed_at,count(*) AS n,
+ max(event_id) FILTER(WHERE status BETWEEN 400 AND 599) AS failed_event,
  count(*) FILTER(WHERE at_ms>=? AND at_ms<?) AS legacy_count
  FROM facts WHERE kind='attempt' AND ` + scope + ` GROUP BY ` + billingIdentityColumns + `),
  bills AS (SELECT * FROM facts WHERE kind='billing' AND ` + scope + `)
  SELECT b.event_id,` + strings.Join(identities, ",") + `,
  coalesce(a.completed_at,b.at_ms) AS at_ms,b.started_ms,b.upstream_base,b.upstream_key_hash,b.billing_request_ids,b.status,b.upstream_error_sha256,
+ CASE WHEN a.n=1 AND b.status BETWEEN 200 AND 299 THEN a.failed_event END AS failed_event,
  coalesce(a.n,0) AS completions,CASE WHEN b.event_id IS NULL THEN a.legacy_count ELSE 0 END AS legacy_count
  FROM bills b FULL JOIN completions a USING(` + billingIdentityColumns + `)
  WHERE (b.event_id IS NOT NULL AND coalesce(a.completed_at,b.at_ms)>=? AND coalesce(a.completed_at,b.at_ms)<?)
@@ -451,7 +477,8 @@ func (s *Service) readAttributedChannelSpend(ctx context.Context, owner string, 
 	}()
 	for {
 		operation.stage("fact_page")
-		rows, err := snapshot.QueryContext(ctx, `SELECT event_id,source_id,COALESCE(instance_id,''),COALESCE(request_id,''),COALESCE(attempt_id,''),provider,model,upstream_model,key_id,at_ms,COALESCE(started_ms,at_ms),`+billingSiteSQL+`,COALESCE(upstream_key_hash,''),CAST(COALESCE(to_json(billing_request_ids),'[]') AS VARCHAR),completions,COALESCE(status,0),COALESCE(upstream_error_sha256,''),COALESCE(endpoint,'') FROM console_spend_facts WHERE event_id>? ORDER BY event_id LIMIT ?`, cursor, billingFactBatchSize)
+		rows, err := snapshot.QueryContext(ctx, `SELECT event_id,source_id,COALESCE(instance_id,''),COALESCE(request_id,''),COALESCE(attempt_id,''),provider,model,upstream_model,key_id,at_ms,COALESCE(started_ms,at_ms),`+billingSiteSQL+`,COALESCE(upstream_key_hash,''),CAST(COALESCE(to_json(billing_request_ids),'[]') AS VARCHAR),completions,COALESCE(status,0),COALESCE(upstream_error_sha256,''),COALESCE(endpoint,''),
+ `+failed2xxNoUsageSQL+` FROM console_spend_facts b WHERE event_id>? ORDER BY event_id LIMIT ?`, cursor, billingFactBatchSize)
 		if err != nil {
 			return nil, err
 		}
@@ -459,7 +486,7 @@ func (s *Service) readAttributedChannelSpend(ctx context.Context, owner string, 
 		for rows.Next() {
 			var b billingFact
 			var ids []byte
-			if err = rows.Scan(&b.Event, &b.Source, &b.Instance, &b.Request, &b.Attempt, &b.Provider, &b.Model, &b.Upstream, &b.Key, &b.At, &b.Started, &b.Base, &b.Hash, &ids, &b.Completions, &b.Status, &b.ErrorSHA256, &b.Endpoint); err != nil {
+			if err = rows.Scan(&b.Event, &b.Source, &b.Instance, &b.Request, &b.Attempt, &b.Provider, &b.Model, &b.Upstream, &b.Key, &b.At, &b.Started, &b.Base, &b.Hash, &ids, &b.Completions, &b.Status, &b.ErrorSHA256, &b.Endpoint, &b.Failed2xxNoUsage); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -502,6 +529,9 @@ func (s *Service) readAttributedChannelSpend(ctx context.Context, owner string, 
 					item.MissingStatuses = map[string]int{}
 				}
 				item.MissingStatuses[strconv.Itoa(b.Status)]++
+				if b.Failed2xxNoUsage {
+					item.Failed2xxNoUsage++
+				}
 				capture.markSample(item, b, "missing_response_identifier")
 				continue
 			}
@@ -739,11 +769,7 @@ func (s *Service) readAttributedChannelSpend(ctx context.Context, owner string, 
 				} else if state.provesAbsence(min(b.Started, b.At), b.At) {
 					// This only proves that the last complete scan found no receipt.
 					// It does not prove zero cost or that a delayed bill cannot appear.
-					item.AbsentReceipts++
-					if item.AbsentStatuses == nil {
-						item.AbsentStatuses = map[string]int{}
-					}
-					item.AbsentStatuses[strconv.Itoa(b.Status)]++
+					item.absentReceipt(b.Status, b.Failed2xxNoUsage)
 					capture.markSample(item, b, "receipt_absent_after_sync")
 				}
 				continue

@@ -31,6 +31,8 @@ export interface SubChannelSpend {
   pending_attempts?: number;
   absent_receipt_attempts?: number;
   absent_receipt_statuses?: Record<string, number>;
+  // Subset of missing/absent HTTP 2xx entries, never a zero-cost receipt.
+  unmatched_failed_2xx_without_usage?: number;
   missing_correlation_attempts?: number;
   missing_response_identifiers?: number;
   missing_response_statuses?: Record<string, number>;
@@ -453,6 +455,9 @@ export function SubChannelSpendValue({
                       .join("、")}）`
                   : ""
               }；会低频复查，不能据此认定免费`
+            : "",
+          data.unmatched_failed_2xx_without_usage
+            ? `其中 ${data.unmatched_failed_2xx_without_usage} 次收到 HTTP 2xx 后失败，未上报用量，费用待核对`
             : "",
           data.unresolved_samples?.length
             ? `未核对示例：${data.unresolved_samples

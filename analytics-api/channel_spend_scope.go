@@ -28,11 +28,13 @@ func seekBillingSnapshot(f QueryFilter, from, to int64) (string, []any) {
  candidates AS MATERIALIZED (SELECT * FROM seed UNION ALL SELECT * FROM companions),
  completions AS (
  SELECT ` + billingIdentityColumns + `,max(at_ms) AS completed_at,count(*) AS n,
+ max(event_id) FILTER(WHERE status BETWEEN 400 AND 599) AS failed_event,
  count(*) FILTER(WHERE at_ms>=? AND at_ms<?) AS legacy_count
  FROM candidates WHERE kind='attempt' GROUP BY ` + billingIdentityColumns + `),
  bills AS (SELECT * FROM candidates WHERE kind='billing')
  SELECT b.event_id,` + strings.Join(identities, ",") + `,
  coalesce(a.completed_at,b.at_ms) AS at_ms,b.started_ms,b.upstream_base,b.upstream_key_hash,b.billing_request_ids,b.status,b.upstream_error_sha256,
+ CASE WHEN a.n=1 AND b.status BETWEEN 200 AND 299 THEN a.failed_event END AS failed_event,
  coalesce(a.n,0) AS completions,CASE WHEN b.event_id IS NULL THEN a.legacy_count ELSE 0 END AS legacy_count
  FROM bills b FULL JOIN completions a USING(` + billingIdentityColumns + `)
  WHERE (b.event_id IS NOT NULL AND coalesce(a.completed_at,b.at_ms)>=? AND coalesce(a.completed_at,b.at_ms)<?)

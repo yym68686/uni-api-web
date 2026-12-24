@@ -575,3 +575,77 @@ func TestAttributedSpendMatchesExactAccountKeyAndReceiptTuple(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 }
+
+func TestUnmatched2xxRequiresOneFailedCompletionWithoutUsage(t *testing.T) {
+	s, account, owner := attributionFixture(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	at := now.Add(-10 * time.Minute)
+	var facts []Fact
+	for _, id := range []string{"failed", "no-header", "paid-failure", "no-terminal", "success", "with-usage", "ambiguous", "non-2xx"} {
+		b := attributedFact(id, "caller", at)
+		b.Status = 200
+		if id == "no-header" {
+			b.BillingRequestIDs = nil
+			b.Status = 206
+		}
+		if id == "non-2xx" {
+			b.Status = 403
+		}
+		facts = append(facts, b)
+		if id == "no-terminal" {
+			continue
+		}
+		a := b
+		a.Kind, a.EventID, a.AtMS = "attempt", "end-"+id, b.AtMS+10
+		a.Status, a.Outcome = 400, "failed/upstream_response_failed"
+		if id == "success" {
+			a.Status, a.Outcome = 200, "success"
+		}
+		if id == "with-usage" {
+			n := int64(5)
+			a.InputTokens = &n
+		}
+		facts = append(facts, a)
+		if id == "ambiguous" {
+			a.EventID += "-again"
+			facts = append(facts, a)
+		}
+	}
+	if err := s.engine.Import(ctx, "response-failures", "v1", facts); err != nil {
+		t.Fatal(err)
+	}
+	storeAttributedLog(t, s, account, "paid-failure", "0.25", 1)
+	if err := s.queueAccountSpendWindow(ctx, account, now.Add(-time.Hour).UnixMilli(), now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.control.db.Exec(`UPDATE console_sub_account_spend_cache SET covered_from=$2,covered_to=$3,checked_at=$3 WHERE account_id=$1`, account, now.Add(-time.Hour).UnixMilli(), now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	read := func(window time.Duration) attributedSpend {
+		t.Helper()
+		rows, err := s.readAttributedChannelSpend(ctx, owner, QueryFilter{KeyID: "caller"}, now.Add(-window).Unix(), now.Unix(), nil)
+		if err != nil || len(rows) != 1 {
+			t.Fatal(rows, err)
+		}
+		return rows[0]
+	}
+	// Seek, full projection and raw history must produce identical evidence.
+	for _, window := range []time.Duration{time.Hour, 2 * time.Hour} {
+		row := read(window)
+		if row.Failed2xxNoUsage != 2 || row.MissingStatuses["206"] != 1 || row.AbsentStatuses["200"] != 4 || row.AbsentStatuses["403"] != 1 ||
+			row.Matched != 1 || row.MatchedAmount != .25 || row.Ambiguous != 1 || row.ConfirmedUnbilled != 0 || row.Amount != nil {
+			t.Fatalf("wrong coverage for %v: %+v", window, row)
+		}
+	}
+	if _, err := s.engine.DB.Exec("UPDATE meta SET value='false' WHERE name='billing_projection_complete'"); err != nil {
+		t.Fatal(err)
+	}
+	if row := read(time.Hour); row.Failed2xxNoUsage != 2 {
+		t.Fatal(row)
+	}
+	storeAttributedLog(t, s, account, "failed", "0.05", 2)
+	if row := read(time.Hour); row.Failed2xxNoUsage != 1 || row.MatchedAmount != .30 || row.AbsentStatuses["200"] != 3 {
+		t.Fatal("late charge lost", row)
+	}
+}

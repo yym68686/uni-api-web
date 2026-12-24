@@ -118,3 +118,47 @@ it("keeps estimates, receipts, incomplete history and failures in one column wit
   expect(cell).toHaveTextContent("1.0875公");
   expect(screen.getAllByRole("cell")).toEqual([cell]);
 });
+
+it("shows the provisional weighted multiplier when the only missing 2xx failed without usage", async () => {
+  const astra = {
+    ...channel, model: "gpt-6.3-astra", upstream_model: "gpt-6.3-astra",
+    billing_quote: undefined, billing_default_multiplier: 0.2,
+    stats: {
+      ...channel.stats, requests: 1650, usage_samples: 1589, priced_samples: 1589,
+      official_cost_usd: 283.4812232, estimated_cost_usd: 283.4812232, sale_percent: 1.8,
+    },
+  };
+  const sample = (patch: Partial<SubChannelSpend> = {}) => receipt({
+    status: "history_limited", actual_cost_usd: null, observed_cost_usd: 28.53762436,
+    total_attempts: 1866, matched_attempts: 1654, absent_receipt_statuses: { "200": 1 },
+    unmatched_failed_2xx_without_usage: 1, ...patch,
+  });
+  const spend = sample();
+  const row = scopedChannelRate(astra, spend);
+  expect(row.billing_multiplier).toBeCloseTo(0.1006684818, 10);
+  expect(row.billing_status).toBe("provisional");
+  expect(row.billing_multiplier_source).toBe("business");
+  render(<Tooltip.Provider delayDuration={0}><table><tbody><tr>
+    <ChannelMetricCells row={row} columns={["multiplier", "profit"]} spend={spend} actualRange={{supported:false}} />
+  </tr></tbody></table></Tooltip.Provider>);
+  const [rate, profit] = screen.getAllByRole("cell");
+  expect(rate).toHaveTextContent("0.101暂");
+  expect(profit).toHaveTextContent("¥6.670744暂计18.95%");
+  await userEvent.setup().hover(screen.getByText("0.101"));
+  const tip = await screen.findByRole("tooltip");
+  expect(tip).toHaveTextContent("分组默认倍率 0.2×");
+  expect(tip).toHaveTextContent("1 次收到 HTTP 2xx 后失败");
+  expect(tip).toHaveTextContent("费用仍待核对");
+  expect(tip).not.toHaveTextContent("暂不计算");
+
+  for (const patch of [
+    { unmatched_failed_2xx_without_usage: undefined },
+    { unmatched_failed_2xx_without_usage: 2 },
+    { missing_response_statuses: { "206": 1 } },
+    { matched_attempts: 1588, confirmed_unbilled_attempts: 210 },
+  ]) {
+    const incomplete = scopedChannelRate(astra, sample(patch));
+    expect(incomplete.billing_multiplier_source).toBe("default");
+    expect(incomplete.billing_multiplier).toBe(0.2);
+  }
+});
