@@ -23,12 +23,10 @@ func TestAudioRoutingReceiptsAndDirectSettings(t *testing.T) {
 	if err := setDirectRules(doc, map[string]any{"audio": false}, false); err != nil || directRules(doc)["audio"] || !directRules(doc)["tool"] || directIdentityChanged(map[string]any{}, doc) {
 		t.Fatal(err, doc)
 	}
-	if len(audioChanges([]any{nil, "one", "one", "two", "__uni_console_global_preferences__"})) != 2 {
-		t.Fatal("invalid targets")
-	}
+
 }
 
-func TestAudioProbeAndLiveDenialsPersistOnlyConfirmedClosures(t *testing.T) {
+func TestAudioProbeNeverPersistsDenials(t *testing.T) {
 	svc, _, owner := subUsageTestService(t)
 	ctx := context.Background()
 	id := "audio-" + randomID()[:10]
@@ -87,11 +85,11 @@ func TestAudioProbeAndLiveDenialsPersistOnlyConfirmedClosures(t *testing.T) {
 				return
 			}
 			var in channelSettingMutation
-			if json.NewDecoder(r.Body).Decode(&in) != nil || in.Revision != revision || len(in.Changes) != 1 || len(in.Changes[0].Set) != 1 || in.Changes[0].Set[audioRule] != false {
+			if json.NewDecoder(r.Body).Decode(&in) != nil || in.Revision != revision || len(in.Changes) != 1 || len(in.Changes[0].Set) != 1 || in.Changes[0].Set["/preferences/allow_audio"] != false {
 				t.Error("unsafe settings mutation", in)
 			}
 			writes++
-			settings[in.Changes[0].Provider] = map[string]any{"set": map[string]any{audioRule: false}, "remove": []string{}}
+			settings[in.Changes[0].Provider] = map[string]any{"set": map[string]any{"/preferences/allow_audio": false}, "remove": []string{}}
 			revision += "x"
 			writeJSON(w, 200, map[string]any{"status": "applied", "revision": revision, "intent": intent})
 		default:
@@ -129,15 +127,7 @@ func TestAudioProbeAndLiveDenialsPersistOnlyConfirmedClosures(t *testing.T) {
 	}
 	result = "unsupported"
 	probe("r2", 200)
-	if writes != 1 || settings["one"] == nil {
-		t.Fatal(writes, settings)
-	}
-	svc.persistAudioDenials(ctx, src, map[string]any{"revision": revision, "audio_denials": []any{"two"}})
-	if writes != 2 || settings["two"] == nil || probes != 4 {
+	if writes != 0 || len(settings) != 0 || probes != 4 {
 		t.Fatal(writes, probes, settings)
-	}
-	record, err := svc.control.retainedRecord(ctx, id)
-	if err != nil || record.Revision != revision || record.Encrypted == "" {
-		t.Fatal("retention not confirmed", err)
 	}
 }

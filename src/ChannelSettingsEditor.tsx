@@ -786,10 +786,7 @@ export function Editor({
         body: JSON.stringify({provider: row.provider, model, revision: view.revision}),
       });
       if (result.status === "unsupported") {
-        const current = await refreshed();
-        if (!result.disabled || !current || get(current.effective, audioPath) !== false)
-          throw new Error("未确认音频路由是否已关闭，请重新打开渠道设置核对。");
-        setAudioStatus("不支持，已关闭");
+        setAudioStatus(result.disabled ? "不支持，保持关闭" : "该模型暂不支持");
       } else if (result.status === "supported") {
         setAudioStatus(result.disabled ? "支持，保持关闭" : "已验证支持");
       } else if (result.status === "not_applicable") {
@@ -1155,7 +1152,7 @@ export function Editor({
               return <RequestRuleSwitch key={path} label={label}
                 active={active} busy={busy || !supported}
                 description={!supported ? "此来源的网关版本暂不支持此规则。" : path === audioPath
-                  ? "关闭后，含音频的请求跳过此渠道。检测确认不支持时自动关闭整个渠道的音频路由。"
+                  ? "关闭后，含音频的请求跳过此渠道。检测仅影响当前模型的临时路由。"
                   : "关闭后，此类请求自动跳过该渠道。"}
                 canReset={supported && !equal(get(draft, path), baseValue)}
                 onReset={() => edit(setRequestRule(draft, path, baseValue, view.effective))}

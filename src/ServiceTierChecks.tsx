@@ -6,7 +6,7 @@ import { controlRequest } from "./api";
 import { submitTierChecks, tierTarget } from "./serviceTierTable";
 import type { ConfiguredCheck } from "./channelManagement";
 import type { InstalledChannel } from "./sub2apiImports";
-import { serviceTierFilterLabels, serviceTierFresh, serviceTierName, serviceTiers, serviceTierVerified, persistentModel, capabilityChecks } from "./serviceTierStatus";
+import { serviceTierFilterLabels, validTierTime, serviceTierName, serviceTiers, serviceTierVerified, persistentModel, capabilityChecks } from "./serviceTierStatus";
 import type { ChannelCapabilityCheck, ServiceTierResult } from "./serviceTierStatus";
 import "./serviceTierChecks.css";
 
@@ -104,7 +104,7 @@ function TierAction({ tier, member, model, check, ready, reload, refreshManageme
   const status = pending(check) ? check?.state === "queued" ? "排队中" : "检测中" :
     check?.state === "error" || check?.state === "interrupted" ? "检测未确认" :
     tier === "persistent" && result?.status === "supported" ? verified ? "已验证支持" : "未确认" :
-    !result || !serviceTierFresh(result.checked_at) ? "未确认" :
+    !result || !validTierTime(result.checked_at) ? "未确认" :
     result.status === "not_applicable" ? "不适用" :
     result.status === "inconclusive" ? "检测未确认" : serviceTierFilterLabels[result.status];
   const description = [status, result?.observed && `实际 ${result.observed}`,

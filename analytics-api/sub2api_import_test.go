@@ -73,7 +73,7 @@ func TestSubImportUsesBusinessKeyAndFencesModelsOwnerAndRevision(t *testing.T) {
 	raw, _ := json.Marshal(subResult{Model: checkModel, Availability: subProbe{Status: "success", Protocol: "responses"},
 		ServiceTiers: map[string]subTierProbe{
 			"fast":      {Status: "supported", Observed: "priority", CheckedAt: now},
-			"ultrafast": {Status: "supported", Observed: "ultrafast", CheckedAt: now - serviceTierTTL},
+			"ultrafast": {Status: "supported", Observed: "ultrafast", CheckedAt: now + 86400},
 		}})
 	store.db.Exec(`INSERT INTO console_sub_models(account_id,group_id,model,state,result) VALUES($1,7,$2,'done',$3)`, account, checkModel, string(raw))
 	remoteKey := subRemoteKey{}
@@ -484,7 +484,7 @@ func TestSubImportUsesBusinessKeyAndFencesModelsOwnerAndRevision(t *testing.T) {
 	}
 	choices[0].Tier = "ultrafast"
 	if _, code, err := s.resolveServiceTierChoices(context.Background(), src, channelSettingMutation{TierChoices: choices}, owner); err == nil || code != 409 {
-		t.Fatal("stale Ultrafast group evidence accepted", code, err)
+		t.Fatal("future Ultrafast group evidence accepted", code, err)
 	}
 	changedIdentity = true
 	if member = readInventory(session, provider); len(member.GroupTierResults) != 0 {

@@ -58,11 +58,8 @@ beforeEach(() => {
       if (url.endsWith("/channel-settings/audio-probe")) {
         writes.push(JSON.parse(String(init?.body)));
         if (audioResponse === "failure") return new Response("配置已变化，请刷新后检测", {status:409});
-        if (audioResponse === "unsupported") {
-          audioEnabled = false;
-          revision = "v2";
-        }
-        return Response.json({status:audioResponse === "uncertain" ? "unsupported" : audioResponse,disabled:audioResponse === "uncertain" || audioEnabled === false});
+        if (audioResponse === "uncertain") return new Response("检测结果待确认", {status:502});
+        return Response.json({status:audioResponse,disabled:audioEnabled === false});
       }
       if (url.includes("/service-tier-routing?"))
         return tierReadError ? Response.json({message:tierReadError}, {status:503}) :
@@ -787,18 +784,18 @@ it("defaults audio on, previews an isolated edit and blocks probing uncommitted 
   expect((writes[0].changes as {set:object}[])[0].set).toEqual({"/preferences/allow_audio":false});
 });
 
-it("confirms a persisted negative probe by reading back the switch and never auto-enables it", async () => {
+it("keeps the manual audio switch unchanged after negative and positive probes", async () => {
   const user = await mount();
   await user.click(screen.getByRole("button", {name: "请求规则"}));
   const button = screen.getByRole("button", {name: "检测音频"});
   await user.click(button);
-  expect(await screen.findByText("不支持，已关闭")).toBeInTheDocument();
+  expect(await screen.findByText("该模型暂不支持")).toBeInTheDocument();
   expect(writes).toEqual([{model:"model-a",provider:"one",revision:"v1"}]);
-  expect(screen.getByRole("switch", {name:"支持音频"})).not.toBeChecked();
+  expect(screen.getByRole("switch", {name:"支持音频"})).toBeChecked();
   audioResponse = "supported";
   await user.click(button);
-  expect(await screen.findByText("支持，保持关闭")).toBeInTheDocument();
-  expect(screen.getByRole("switch", {name:"支持音频"})).not.toBeChecked();
+  expect(await within(button.parentElement!).findByText("已验证支持")).toBeInTheDocument();
+  expect(screen.getByRole("switch", {name:"支持音频"})).toBeChecked();
 });
 
 it.each(["inconclusive","failure","uncertain"])("retains audio on %s and does not claim a successful save",async outcome => {

@@ -32,10 +32,10 @@ func managementTierMatches(pairs []managementTierPair, f managementQueryFilters)
 }
 
 func serviceTierFilterStatus(result serviceTierResult, now int64) string {
-	if serviceTierDigest(result.Binding) && result.Binding == result.VerifiedBinding && serviceTierFresh(result.VerifiedAt, now) && result.Status != "unsupported" {
+	if result.boundReceipt(now) && (result.Status == "supported" || result.Status == "inconclusive" || result.Status == "not_honored") {
 		return "supported"
 	}
-	if serviceTierDigest(result.Binding) && serviceTierFresh(result.CheckedAt, now) &&
+	if serviceTierDigest(result.Binding) && validTierTime(result.CheckedAt, now) &&
 		(result.Status == "not_honored" || result.Status == "unsupported") {
 		return result.Status
 	}
@@ -125,7 +125,7 @@ func managementServiceTiers(in managementQueryInput, rows []managementQueryRow, 
 				}
 				pair := unknownTierPair
 				for tier, result := range check.Result.ServiceTiers {
-					if serviceTierFresh(result.CheckedAt, now) &&
+					if validTierTime(result.CheckedAt, now) &&
 						(result.Status == "supported" || result.Status == "not_honored" || result.Status == "unsupported") {
 						if tier == "fast" {
 							pair.Fast = result.Status

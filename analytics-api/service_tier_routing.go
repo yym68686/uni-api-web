@@ -348,7 +348,7 @@ func (s *Service) bindInstalledGroupTier(ctx context.Context, src controlSource,
 	now := time.Now().Unix()
 	for upstream, bindings := range targets {
 		result := results[upstream][tier]
-		if result.Status != "supported" || !serviceTierFresh(result.CheckedAt, now) {
+		if result.Status != "supported" || !validTierTime(result.CheckedAt, now) {
 			continue
 		}
 		for _, binding := range bindings {
@@ -357,7 +357,7 @@ func (s *Service) bindInstalledGroupTier(ctx context.Context, src controlSource,
 		}
 	}
 	if !found {
-		return errors.New("no fresh group evidence")
+		return errors.New("no matching group evidence")
 	}
 	return nil
 }

@@ -7,7 +7,7 @@ import type {
 import { boundGroups, type InstalledChannel } from "./sub2apiImports";
 import { protocolForEngine } from "./channelProtocol";
 import {
-  serviceTierFresh,
+  validTierTime,
   serviceTierName,
   serviceTiers,
   serviceTierVerified,
@@ -133,7 +133,7 @@ export function optimizationTierChanges(
             ? (record.result as ServiceTierResult | null)
             : null;
         const fresh =
-          !!receipt?.binding && serviceTierFresh(receipt.checked_at);
+          !!receipt?.binding && validTierTime(receipt.checked_at);
         const status =
           fresh &&
           (receipt.status === "unsupported" || receipt.status === "not_honored")

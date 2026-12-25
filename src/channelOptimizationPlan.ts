@@ -11,7 +11,7 @@ import {
   optimizationTierChanges,
   tierOptimizationEvents,
 } from "./channelOptimizationTiers";
-import { persistentModel, serviceTierFresh, type ServiceTier, type ServiceTierResult } from "./serviceTierStatus";
+import { persistentModel, validTierTime, type ServiceTier, type ServiceTierResult } from "./serviceTierStatus";
 import { billingRate, matchesBillingRateFilter } from "./billingRates";
 import { boundGroups } from "./sub2apiImports";
 import { isCapabilityCheckModel, isToolUseCheckModel } from "./sub2apiModels";
@@ -613,13 +613,13 @@ function directRuleChanges(snapshot:OptimizationSnapshot,events:OptimizationEven
       if(rule==="model"||rule==="availability"||!channel.rules[rule])continue;
       const event=rule==="fast"||rule==="ultrafast"?`${rule}-remove` as const:rule;
       const result=check.result as ServiceTierResult|null;
-      if(!events.includes(event)||!result || !serviceTierFresh(result.checked_at) || (result.status!=="unsupported" && result.status!=="not_honored"))continue;
+      if(!events.includes(event)||!result || !validTierTime(result.checked_at) || (result.status!=="unsupported" && result.status!=="not_honored"))continue;
       if((rule==="fast"||rule==="ultrafast"||rule==="persistent") && result.binding!==member.probe_fingerprint)continue;
       if((rule==="fast"||rule==="ultrafast") && member.models.some(model=>!snapshot.checks.some(other=>{
         const observed=other.result as ServiceTierResult|null;
         return other.source_id===directSource && other.provider===member.provider && other.fingerprint===member.probe_fingerprint &&
           other.kind===rule && other.model===model && other.state==="done" && observed?.binding===member.probe_fingerprint &&
-          serviceTierFresh(observed?.checked_at) && (observed?.status==="unsupported"||observed?.status==="not_honored");
+          validTierTime(observed?.checked_at) && (observed?.status==="unsupported"||observed?.status==="not_honored");
       })))continue;
       const id=JSON.stringify([source,rule]);
       const detail=`${check.model} · ${result.status==="unsupported"?"不支持":"请求参数未生效"}`;
@@ -919,7 +919,7 @@ export function buildOptimizationPlan(
                 c.kind === "persistent" && c.model === model);
               const result = check?.result as ServiceTierResult | undefined;
               const scope = (binding.installed ?? binding.native)?.service_tier_scope;
-              if (scope && check?.fingerprint === scope && check.state === "done" && result?.binding && serviceTierFresh(result.checked_at) &&
+              if (scope && check?.fingerprint === scope && check.state === "done" && result?.binding && validTierTime(result.checked_at) &&
                 (result.status === "unsupported" || result.status === "not_honored"))
                 advise("persistent", result.status === "unsupported" ? "持续模式不受支持" : "持续模式参数未生效", result.checked_at);
             }

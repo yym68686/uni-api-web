@@ -15,7 +15,6 @@ import (
 )
 
 const serviceTierBatchLimit = 30
-const serviceTierTTL = int64(7 * 24 * 60 * 60)
 const serviceTierProbePath = "/v1/channel-settings/service-tier-probe"
 
 const persistentCheck = "persistent"
@@ -43,19 +42,19 @@ func serviceTierDigest(value string) bool {
 	return len(value) == 64 && strings.Trim(value, "0123456789abcdef") == ""
 }
 
-func serviceTierFresh(at, now int64) bool { return at > 0 && at <= now && now-at < serviceTierTTL }
+func validTierTime(at, now int64) bool { return at > 0 && at <= now }
 
-// Reapplying a saved Persistent receipt needs the same live binding, but
+// Reapplying a saved receipt needs the same live binding, but
 // does not require another probe. Fresh probe responses are checked separately.
 func (r serviceTierResult) canPublish(tier string, now int64) bool {
-	if !serviceTierDigest(r.VerifiedBinding) {
-		return false
-	}
 	if tier == persistentCheck {
-		return r.Binding == r.VerifiedBinding && r.VerifiedAt > 0 && r.VerifiedAt <= now &&
-			(r.Status == "supported" || r.Status == "inconclusive")
+		return r.boundReceipt(now) && (r.Status == "supported" || r.Status == "inconclusive")
 	}
-	return serviceTierFresh(r.VerifiedAt, now)
+	return isServiceTier(tier) && serviceTierFilterStatus(r, now) == "supported"
+}
+
+func (r serviceTierResult) boundReceipt(now int64) bool {
+	return serviceTierDigest(r.VerifiedBinding) && r.Binding == r.VerifiedBinding && validTierTime(r.VerifiedAt, now)
 }
 
 func serviceTierScope(src controlSource, scope string) string {
@@ -111,7 +110,9 @@ func serviceTierGateway(ctx context.Context, src controlSource, provider, model,
 	}
 	switch out.Status {
 	case "supported", "not_honored", "unsupported", "inconclusive":
-		if !serviceTierDigest(out.Binding) || !serviceTierFresh(out.CheckedAt, time.Now().Unix()) {
+		// Only a new synchronous probe has a delivery deadline. Saved evidence never ages out.
+		now := time.Now().Unix()
+		if !serviceTierDigest(out.Binding) || !validTierTime(out.CheckedAt, now) || now-out.CheckedAt > 300 {
 			return serviceTierResult{}, errors.New("来源返回了无效的档位检测结果")
 		}
 	case "not_applicable":

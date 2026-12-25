@@ -18,8 +18,8 @@ func TestServiceTierPersistentReceiptRemainsPublishable(t *testing.T) {
 	now := time.Now().Unix()
 	binding := strings.Repeat("a", 64)
 	r := serviceTierResult{Status: "supported", Binding: binding, VerifiedBinding: binding, VerifiedAt: now - 365*86400}
-	if !r.canPublish(persistentCheck, now) || r.canPublish("fast", now) || r.canPublish("ultrafast", now) {
-		t.Fatal("only Persistent may reuse a year-old receipt")
+	if !r.canPublish(persistentCheck, now) || !r.canPublish("fast", now) || !r.canPublish("ultrafast", now) {
+		t.Fatal("lost a bound year-old receipt")
 	}
 	r.Status = "inconclusive"
 	if !r.canPublish(persistentCheck, now) {
@@ -45,7 +45,7 @@ func TestServiceTierPersistentReceiptRemainsPublishable(t *testing.T) {
 	}
 }
 
-func TestServiceTierFilterBeforePaginationAndExpiry(t *testing.T) {
+func TestServiceTierFilterBeforePaginationAndAging(t *testing.T) {
 	now := time.Unix(1795520000, 0)
 	filter, err := parseManagementQuery(url.Values{"filters": {`{"model":"public","fast":"supported","ultrafast":"supported"}`}})
 	if err != nil || !filter.hasServiceTiers() {
@@ -116,12 +116,10 @@ func TestServiceTierFilterBeforePaginationAndExpiry(t *testing.T) {
 	if all, err := read(withoutModel, now, ""); err != nil || all.Total != first.Total {
 		t.Fatal("two tiers incorrectly combined across different models/members", all.Total, err)
 	}
-	expired := now.Add(time.Duration(serviceTierTTL) * time.Second)
-	if _, err := read(filter, expired, first.NextCursor); !errors.Is(err, errManagementRevision) {
-		t.Fatal("expiry did not fence the old cursor", err)
-	}
-	if out, err := read(filter, expired, ""); err != nil || out.Total != 0 {
-		t.Fatal("expired support included", out.Total, err)
+	for _, future := range []time.Time{now.AddDate(0, 0, 7), now.AddDate(1, 0, 0), now.AddDate(100, 0, 0)} {
+		if out, err := read(filter, future, ""); err != nil || out.Total != first.Total {
+			t.Fatal("unchanged verification disappeared", out.Total, err)
+		}
 	}
 	for status, name := range map[string]string{"not_honored": "miss", "unsupported": "upstream-denied"} {
 		page, err := read(managementQueryFilters{Fast: status, Model: "public"}, now, "")
@@ -176,9 +174,9 @@ func TestServiceTierSettingsChoicesRequireCurrentBoundEvidence(t *testing.T) {
 	if _, code, err := s.resolveServiceTierChoices(ctx, src, in, ""); err == nil || code != 409 {
 		t.Fatal("accepted unrelated provider or scope", code, err)
 	}
-	insert("p", scope, now-serviceTierTTL)
-	if _, code, err := s.resolveServiceTierChoices(ctx, src, in, ""); err == nil || code != 409 {
-		t.Fatal("accepted expired evidence", code, err)
+	insert("p", scope, now-365*86400)
+	if _, code, err := s.resolveServiceTierChoices(ctx, src, in, ""); err != nil {
+		t.Fatal("lost verified evidence", code, err)
 	}
 	insert("p", scope, now)
 	out, code, err := s.resolveServiceTierChoices(ctx, src, in, "")
@@ -232,7 +230,7 @@ func TestServiceTierRoutingReadsOnlyCurrentModelAndScope(t *testing.T) {
 	supported := serviceTierResult{Status: "supported", Binding: binding, VerifiedBinding: binding, CheckedAt: now, VerifiedAt: now}
 	notHonored := serviceTierResult{Status: "not_honored", Binding: binding, CheckedAt: now}
 	expired := supported
-	expired.CheckedAt, expired.VerifiedAt = now-serviceTierTTL, now-serviceTierTTL
+	expired.CheckedAt, expired.VerifiedAt = now-365*86400, now-365*86400
 	insert := func(provider, model, tier, sourceTarget, fingerprint, requested, state string, result any) {
 		t.Helper()
 		_, err := store.db.Exec(`INSERT INTO console_configured_checks(source_id,provider,kind,model,source_target,fingerprint,requested_scope,state,result)
@@ -271,6 +269,7 @@ func TestServiceTierRoutingReadsOnlyCurrentModelAndScope(t *testing.T) {
 	insert("channel", "gpt-public", "ultrafast", target, strings.Repeat("c", 64), "", "done", mustJSON(supported))
 	read(fastOnly)
 	insert("channel", "gpt-public", "ultrafast", target, scope, "", "done", mustJSON(expired))
+	fastOnly["ultrafast"] = routingTierCheck{Status: "supported", CheckedAt: expired.VerifiedAt}
 	read(fastOnly)
 	insert("channel", "gpt-public", "ultrafast", target, strings.Repeat("c", 64), scope, "queued", mustJSON(supported))
 	fastOnly["ultrafast"] = routingTierCheck{Pending: true}
@@ -479,7 +478,7 @@ func TestServiceTierImportRequiresCompatibleReceiptAndPreservesOptOut(t *testing
 		}
 	}
 	insert("previous", "fast", "supported", at, at)
-	insert("previous", "ultrafast", "supported", at-serviceTierTTL, at-serviceTierTTL)
+	insert("previous", "ultrafast", "supported", at-365*86400, at-365*86400)
 	s := &Service{control: store}
 	plan := func(key string) serviceTierImportPlan {
 		t.Helper()
@@ -492,7 +491,7 @@ func TestServiceTierImportRequiresCompatibleReceiptAndPreservesOptOut(t *testing
 	result := plan("matching-fixture-key")
 	settings := importTierSettings(result, subImportInput{ServiceTierEnabled: map[string]bool{"fast": false}})
 	path := "/preferences/service_tier_evidence/" + candidate + "/fast"
-	if result.counts["fast"] != 1 || result.counts["ultrafast"] != 0 || settings[path] != at ||
+	if result.counts["fast"] != 1 || result.counts["ultrafast"] != 1 || settings[path] != at ||
 		settings["/preferences/service_tier_disabled/fast"] != true || len(settings) != 2 {
 		t.Fatal("wrong bound import settings", settings)
 	}
@@ -500,7 +499,7 @@ func TestServiceTierImportRequiresCompatibleReceiptAndPreservesOptOut(t *testing
 		t.Fatal("evidence followed a different key")
 	}
 	insert("newer", "fast", "unsupported", at+30, 0)
-	if got := plan("matching-fixture-key"); len(got.set) != 0 || reads != 3 {
+	if got := plan("matching-fixture-key"); len(got.set) != 1 || got.set[path] != nil || reads != 3 {
 		t.Fatal("older support overrode a newer explicit rejection", reads)
 	}
 }

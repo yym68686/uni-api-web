@@ -5,7 +5,7 @@ import { ApiError, controlRequest } from "./api";
 import { channelMembers, type ConfiguredCheck, type ManagementRow } from "./channelManagement";
 import type { InstalledChannel } from "./sub2apiImports";
 import type { Channel } from "./types";
-import { isCapabilityCheck, persistentModel, serviceTierBatchLimit, serviceTierFilterLabels, serviceTierFresh, serviceTierName, serviceTierVerified,
+import { isCapabilityCheck, persistentModel, serviceTierBatchLimit, serviceTierFilterLabels, validTierTime, serviceTierName, serviceTierVerified,
   type ChannelCapabilityCheck, type ServiceTierResult } from "./serviceTierStatus";
 
 export const tierMemberKey = (member: { source_id?: string; provider: string }) =>
@@ -58,7 +58,7 @@ export function managementTierTargets(row: ManagementRow, imports: InstalledChan
 export function tierResultStatus(check: ConfiguredCheck | undefined, target: TierTarget) {
   const result = check?.fingerprint === target.scope ? check.result as ServiceTierResult | null : null;
   if (serviceTierVerified(result, check?.kind)) return "supported";
-  if (result?.binding && serviceTierFresh(result.checked_at) &&
+  if (result?.binding && validTierTime(result.checked_at) &&
       (result.status === "unsupported" || result.status === "not_honored")) return result.status;
   return tierPending(check) ? "pending" : "unknown";
 }
@@ -76,7 +76,7 @@ export function observedTierStatus(tier: ChannelCapabilityCheck, row: Channel, m
 }
 
 export function siteTierStatus(result?: {status: string; checked_at: number}): "supported" | "unsupported" | "not_honored" | undefined {
-  if (serviceTierFresh(result?.checked_at) &&
+  if (validTierTime(result?.checked_at) &&
     (result?.status === "supported" || result?.status === "unsupported" || result?.status === "not_honored"))
     return result.status;
 }

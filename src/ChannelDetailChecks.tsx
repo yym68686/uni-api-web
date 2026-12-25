@@ -16,7 +16,7 @@ import { Spinner, Tip } from "./ui";
 import { providerId, time } from "./format";
 import { WorkbenchNotice } from "./Workbench";
 import { detectionProjectLabels } from "./DetectionAction";
-import { isCapabilityCheck, serviceTierFilterLabels, serviceTierFresh, serviceTierVerified, capabilityChecks, persistentModel, type ChannelCapabilityCheck, type ServiceTierResult } from "./serviceTierStatus";
+import { isCapabilityCheck, serviceTierFilterLabels, validTierTime, serviceTierVerified, capabilityChecks, persistentModel, type ChannelCapabilityCheck, type ServiceTierResult } from "./serviceTierStatus";
 import { refreshTierViews, submitTierChecks } from "./serviceTierTable";
 import { QualityEvidence, qualityVerdictLabels, type ChannelCheck } from "./ChannelChecks";
 import { QualityHistory, QualityProbability } from "./QualityHistory";
@@ -194,8 +194,8 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
     const own = tierResult(c);
     // Persistent checks are bound to this configured channel, not a group key.
     const shared = kind === "persistent" ? undefined : target.data?.group_results?.[kind];
-    return shared && serviceTierFresh(shared.checked_at) &&
-      (!own || !serviceTierFresh(own.checked_at) || shared.checked_at > own.checked_at)
+    return shared && validTierTime(shared.checked_at) &&
+      (!own || !validTierTime(own.checked_at) || shared.checked_at > own.checked_at)
       ? {result: shared, shared: true} : {result: own, shared: false};
   };
   const text = (kind: Kind, c: ConfiguredCheck | undefined, tier: ReturnType<typeof displayedTier> | null, latestQuality?: ChannelCheck) => {
@@ -219,7 +219,7 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
       const {result, shared} = tier;
       if (kind === "persistent" && result?.status === "supported")
         return serviceTierVerified(result, kind) ? serviceTierFilterLabels.supported : "未确认";
-      if (!result || !serviceTierFresh(result.checked_at)) return c?.state === "error" ? "检测失败" : c?.state === "interrupted" ? "已中断" : "未确认";
+      if (!result || !validTierTime(result.checked_at)) return c?.state === "error" ? "检测失败" : c?.state === "interrupted" ? "已中断" : "未确认";
       if (result.status === "not_applicable") return "不适用";
       if (result.status === "inconclusive") return "结果未确认";
       if (result.status === "supported" && !shared && !serviceTierVerified(result, kind)) return "未确认";

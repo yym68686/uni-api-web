@@ -109,7 +109,7 @@ func (s *Service) validateOptimizationTierEvidence(ctx context.Context, src cont
 		}
 		var result serviceTierResult
 		status := tierUnknown
-		if state == "done" && json.Unmarshal(raw, &result) == nil && serviceTierDigest(result.Binding) && serviceTierFresh(result.CheckedAt, now) {
+		if state == "done" && json.Unmarshal(raw, &result) == nil && serviceTierDigest(result.Binding) && validTierTime(result.CheckedAt, now) {
 			switch result.Status {
 			case "not_honored", "unsupported":
 				status = result.Status

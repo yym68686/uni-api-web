@@ -47,7 +47,7 @@ func (s *Service) siteTierImportCounts(ctx context.Context, account string, grou
 	now := time.Now().Unix()
 	for _, upstream := range models {
 		for tier, result := range results[upstream] {
-			if isServiceTier(tier) && result.Status == "supported" && serviceTierFresh(result.CheckedAt, now) {
+			if isServiceTier(tier) && result.Status == "supported" && validTierTime(result.CheckedAt, now) {
 				counts[tier]++
 			}
 		}
@@ -88,7 +88,7 @@ func (s *Service) planGroupTierImport(ctx context.Context, src controlSource, pr
 			continue
 		}
 		for tier, result := range results[upstream] {
-			if in.ServiceTierSiteChoices[tier] && result.Status == "supported" && serviceTierFresh(result.CheckedAt, now) {
+			if in.ServiceTierSiteChoices[tier] && result.Status == "supported" && validTierTime(result.CheckedAt, now) {
 				plan.set["/preferences/service_tier_evidence/"+binding+"/"+tier] = result.CheckedAt
 				plan.counts[tier]++
 			}
