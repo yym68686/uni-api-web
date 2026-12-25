@@ -118,14 +118,23 @@ func features(b map[int64]float64, end int64, hours int, loc *time.Location) (pr
 // Learn on rolling, out-of-sample forecasts. Select non-overlapping windows
 // backwards so repeated /sleep commands cannot overwhelm the recent history.
 func (s *Service) trainingSet(ctx context.Context, c noticeConfig, h int, routes forecastRoutes, now int64) (map[string][]forecastScore, error) {
+	return s.readScores(ctx, c, h, routes, now, false)
+}
+
+// The panel can also show verified pre-upgrade windows that cannot be
+// attributed to the current wallet route. Deduplicate them separately, so
+// no reference window can replace a training observation or fund a plan.
+func (s *Service) readScores(ctx context.Context, c noticeConfig, h int, routes forecastRoutes, now int64, legacy bool) (map[string][]forecastScore, error) {
 	history := map[string][]forecastScore{}
-	if routes.Global == "" || len(c.Rules.Wallets) == 0 {
+	if (!legacy && routes.Global == "") || len(c.Rules.Wallets) == 0 {
 		return history, nil
 	}
 	rows, err := s.control.db.QueryContext(ctx, `SELECT wallet,started,route,score FROM console_notify_scores
  WHERE owner=$1 AND hours=$2 AND wallet=ANY($3::text[]) AND started BETWEEN $4 AND $5
- AND (score->>'Profile'=$6 OR (NOT (score ? 'Profile') AND route=$7))
- ORDER BY wallet,started DESC`, c.Owner, h, walletKeys(c.Rules), now-56*86400, now-int64(h)*3600, c.spendProfile(), routes.Global)
+ AND CASE WHEN $8::boolean THEN
+   route<>$7 AND coalesce(score->>'Route','')='' AND coalesce(score->>'Profile',$6)=$6
+ ELSE (score->>'Profile'=$6 OR (NOT (score ? 'Profile') AND route=$7)) END
+ ORDER BY wallet,started DESC`, c.Owner, h, walletKeys(c.Rules), now-56*86400, now-int64(h)*3600, c.spendProfile(), routes.Global, legacy)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +156,7 @@ func (s *Service) trainingSet(ctx context.Context, c noticeConfig, h int, routes
 		}
 		if current := routes.Wallet[wallet]; current != "" && v.Route != "" {
 			v.Discounted = current != v.Route
-		} else if global != routes.Global {
+		} else if !legacy && global != routes.Global {
 			// Legacy rows cannot prove which wallet was affected.
 			continue
 		}

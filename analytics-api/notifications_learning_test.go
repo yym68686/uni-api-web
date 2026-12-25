@@ -228,6 +228,7 @@ func TestNoticeForecastLedger(t *testing.T) {
 	if len(records[a.ID]) != 1 || records[a.ID][0].Actual != 6 {
 		t.Fatal(records)
 	}
+	exec("insert into console_notify_scores(owner,wallet,hours,started,route,score) select owner,wallet,hours,started-10800,'older',score-'Profile'-'Route'-'Saved' from console_notify_scores where owner=$1", a.Owner)
 	path := "/v1/notifications/learning?hours=1"
 	if w := detectionRequest(t, s, "", "GET", path, nil); w.Code != 401 {
 		t.Fatal(w.Code)
@@ -241,7 +242,7 @@ func TestNoticeForecastLedger(t *testing.T) {
 		t.Fatal(reply.Code, reply.Body.String())
 	}
 	row := report.Rows[0]
-	if row.Samples != 1 || row.Settled != 1 || row.Saved == nil || *row.Saved != 3 || row.MAE == nil || *row.MAE != 1 {
+	if row.Legacy == nil || row.Legacy.Samples != 1 || *row.Legacy.MAE != 1 || row.Samples != 1 || row.Settled != 1 || row.Saved == nil || *row.Saved != 3 || row.MAE == nil || *row.MAE != 1 {
 		t.Fatalf("%+v", row)
 	}
 	routes.Global = "changed"

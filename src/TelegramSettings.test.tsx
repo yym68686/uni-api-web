@@ -247,6 +247,7 @@ it("compares the same horizon in a read-only wallet report and keeps rows on a f
   const record = {
     ID: "a",
     Name: "站点甲",
+    Legacy: { Samples: 5, Error: 27, Under: 2, MAE: 7 },
     Samples: 12,
     Effective: 9,
     Discounted: 4,
@@ -280,6 +281,8 @@ it("compares the same horizon in a read-only wallet report and keeps rows on a f
   render(<TelegramSettings />);
   fireEvent.click(await screen.findByText("学习效果"));
   expect(await screen.findByText("折合 9 个")).toBeVisible();
+  for (const s of ["旧版参考 5 个", "旧版 27.0%", "旧版 40.0%"])
+    expect(screen.getByText(s)).toBeVisible();
   expect(screen.getByLabelText("预测时长")).toHaveValue("8");
   for (const text of [
     "12.0%",

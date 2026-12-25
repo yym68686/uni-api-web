@@ -4,6 +4,12 @@ import { controlRequest } from "./api";
 type LearningRow = {
   ID: string;
   Name: string;
+  Legacy?: {
+    Samples: number;
+    Under: number;
+    Error: number | null;
+    MAE: number | null;
+  };
   Samples: number;
   Effective: number;
   Discounted: number;
@@ -49,6 +55,7 @@ function status(w: LearningRow, stale: boolean) {
 }
 
 function MetricRow({ w, stale }: { w: LearningRow; stale: boolean }) {
+  const legacy = w.Legacy;
   const improvement =
     w.Error != null && w.BaselineError != null
       ? w.BaselineError - w.Error
@@ -69,8 +76,9 @@ function MetricRow({ w, stale }: { w: LearningRow; stale: boolean }) {
             ? "折合 " + sampleCount(w.Effective) + " 个"
             : w.Latest
               ? "最近 " + stamp(w.Latest)
-              : "无到期样本"}
+              : "等待到期"}
         </small>
+        {legacy && <small>旧版参考 {legacy.Samples} 个</small>}
       </td>
       <td data-label="预测误差">
         <b>{percent(w.Error)}</b>
@@ -85,6 +93,13 @@ function MetricRow({ w, stale }: { w: LearningRow; stale: boolean }) {
           <small className={improvement > 0 ? "tg-improved" : "tg-miss"}>
             {improvement > 0 ? "降低 " : "升高 "}
             {Math.abs(improvement).toFixed(1)} 个百分点
+          </small>
+        )}
+        {legacy && (
+          <small>
+            {legacy.Error != null
+              ? "旧版 " + percent(legacy.Error)
+              : "旧版平均差 " + (legacy.MAE?.toFixed(2) ?? "—")}
           </small>
         )}
       </td>
@@ -107,6 +122,9 @@ function MetricRow({ w, stale }: { w: LearningRow; stale: boolean }) {
             ? "超余量 " + w.OverBuffer + " / " + w.Samples
             : "暂无记录"}
         </small>
+        {legacy && legacy.Samples > 0 && (
+          <small>旧版 {percent((100 * legacy.Under) / legacy.Samples)}</small>
+        )}
       </td>
     </tr>
   );
@@ -263,6 +281,9 @@ export function TelegramLearning({ initialHours }: { initialHours: number }) {
           按已保存的设置统计近 56 天至多 160
           个互不重叠的有效窗口，包含后台试算。1、3、6、8、12、24
           小时会自动积累，其他时长需主动试算。耗尽、断采、跨路由切换或无法对账的窗口不计入，低估比例可能偏低。
+        </p>
+        <p>
+          「旧版参考」单列升级前通过对账、但无法核对钱包路由的历史窗口。只显示样本数、误差和低估比例，不计入当前学习或节省。
         </p>
         <p>
           旧路由样本按 ¼ 折算。至少折合 8

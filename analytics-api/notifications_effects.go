@@ -13,7 +13,12 @@ type learningReport struct {
 	Enabled, Stale bool
 	Rows           []learningRow
 }
+type legacyMetrics struct {
+	Samples, Under int
+	Error, MAE     *float64
+}
 type learningRow struct {
+	Legacy                                          *legacyMetrics `json:",omitempty"`
 	ID, Name                                        string
 	Samples, Discounted, Under, OverBuffer, Settled int
 	Effective                                       float64
@@ -129,13 +134,22 @@ func (s *Service) learningReport(ctx context.Context, c noticeConfig, h int, now
 	if err != nil {
 		return report, err
 	}
+	legacy, err := s.readScores(ctx, c, h, routes, now, true)
+	if err != nil {
+		return report, err
+	}
 	for _, w := range data {
 		samples := history[w.ID]
 		var model estimate
 		if !report.Stale {
 			model = estimateSpend(w, c, h, now, samples)
 		}
-		report.Rows = append(report.Rows, learningMetrics(w, model, samples))
+		row := learningMetrics(w, model, samples)
+		if len(legacy[w.ID]) > 0 {
+			prior := learningMetrics(w, estimate{}, legacy[w.ID])
+			row.Legacy = &legacyMetrics{Samples: prior.Samples, Under: prior.Under, Error: prior.Error, MAE: prior.MAE}
+		}
+		report.Rows = append(report.Rows, row)
 	}
 	err = s.settledSavings(ctx, c, h, now, &report)
 	return report, err
