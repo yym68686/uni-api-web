@@ -386,3 +386,44 @@ func TestNoticeSavingsRequireExecutedPlan(t *testing.T) {
 		}
 	}
 }
+
+func TestNoticeOverlappingExporterEpoch(t *testing.T) {
+	s := Service{engine: stateTestEngine(t)}
+	ctx := context.Background()
+	now := time.Now().Unix()
+	exec := func(q string, a ...any) {
+		t.Helper()
+		if _, err := s.engine.DB.ExecContext(ctx, q, a...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		if got := s.forecastTrafficIssue(ctx, "primary", now); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+	check("采集待核实")
+	gap := (now - 180) * 1000
+	exec("INSERT INTO ingest_sources(source_id,last_received_ms,first_received_ms,last_event_ms,gap_after_ms) VALUES('primary',?,?,0,?)", now*1000, (now-1000)*1000, gap)
+	exec("INSERT INTO ingest_producers(source_id,epoch,instance_id,first_received_ms,last_received_ms,pending,dropped) VALUES('primary','new','n',?,?,0,0),('primary','old','o',?,?,0,0)", gap, now*1000, (now-900)*1000, gap-500)
+	check("采集待核实")
+	exec("UPDATE ingest_producers SET last_received_ms=? WHERE epoch='old'", gap+30000)
+	check("")
+	exec("UPDATE ingest_producers SET pending=1 WHERE epoch='new'")
+	check("采集待核实")
+	exec("UPDATE ingest_producers SET pending=0,dropped=1 WHERE epoch='new'")
+	check("采集待核实")
+	exec("UPDATE ingest_producers SET dropped=0")
+	exec("UPDATE ingest_sources SET gap_after_ms=?", gap+1)
+	check("采集待核实")
+	exec("UPDATE ingest_sources SET gap_after_ms=?,last_received_ms=?", gap, (now-110)*1000)
+	check("采集待核实")
+	exec("UPDATE ingest_sources SET last_received_ms=?", now*1000)
+	check("")
+	f := Fact{Schema: 1, EventID: "503", SourceID: "primary", Kind: "request", AtMS: (now - 20) * 1000, Model: "m", Status: 503, Outcome: "failed"}
+	if err := s.engine.Import(ctx, "batch", "hash", []Fact{f}); err != nil {
+		t.Fatal(err)
+	}
+	check("出现最终 503")
+}

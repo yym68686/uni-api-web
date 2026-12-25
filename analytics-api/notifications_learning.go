@@ -107,6 +107,43 @@ func (s *Service) offlineSites(ctx context.Context, source string, now int64) (m
 	return sites, mapped.Err()
 }
 
+// recordExporterState advances gap_after_ms on every new exporter epoch,
+// even during an overlapping rollout. Accept that boundary only if an older
+// producer covers the lookback, both were receiving during the handoff and
+// no relevant producer reports dropped or pending events. This exception
+// applies only to the forecast checkpoint, never to 503 alerts.
+func (s *Service) forecastTrafficIssue(ctx context.Context, source string, now int64) string {
+	if s.engine == nil || s.engine.DB == nil {
+		return "采集待核实"
+	}
+	start := (now - 480) * 1000
+	heartbeat := (now - 90) * 1000
+	var covered, failed bool
+	err := s.engine.DB.QueryRowContext(ctx, `SELECT
+ s.last_received_ms>=? AND greatest(s.first_received_ms,evicted_before_ms)<=? AND
+ (s.gap_after_ms<=? OR (
+  EXISTS (SELECT 1 FROM ingest_producers p WHERE p.source_id=s.source_id
+   AND p.first_received_ms=s.gap_after_ms AND p.last_received_ms>=?)
+  AND EXISTS (SELECT 1 FROM ingest_producers p WHERE p.source_id=s.source_id
+   AND p.first_received_ms<=? AND p.last_received_ms>s.gap_after_ms)
+  AND NOT EXISTS (SELECT 1 FROM ingest_producers p WHERE p.source_id=s.source_id
+   AND p.last_received_ms>=? AND (p.dropped>0 OR p.pending>0))
+ )),
+ EXISTS(SELECT 1 FROM facts WHERE source_id=s.source_id AND at_ms>=? AND at_ms<? AND kind='request' AND status=503)
+ FROM ingest_sources s CROSS JOIN storage_state WHERE s.source_id=? AND singleton`,
+		heartbeat, start, start, heartbeat, start, start, start, now*1000, source).Scan(&covered, &failed)
+	if err != nil {
+		return "采集待核实"
+	}
+	if failed {
+		return "出现最终 503"
+	}
+	if !covered {
+		return "采集待核实"
+	}
+	return ""
+}
+
 func (s *Service) capturePoint(ctx context.Context, c noticeConfig, now int64, routes forecastRoutes) error {
 	wallets, e := s.noticeWallets(ctx, c.Owner)
 	if e != nil {
@@ -123,21 +160,7 @@ func (s *Service) capturePoint(ctx context.Context, c noticeConfig, now int64, r
 			balances[w.ID] = b
 		}
 	}
-	issue := ""
-	var heartbeat, boundary int64
-	var failed bool
-	if s.engine == nil || s.engine.DB == nil {
-		issue = "采集待核实"
-	} else {
-		e = s.engine.DB.QueryRowContext(ctx, `SELECT last_received_ms,greatest(first_received_ms,gap_after_ms),
-  EXISTS(SELECT 1 FROM facts WHERE source_id=? AND at_ms>=? AND at_ms<? AND kind='request' AND status=503)
-  FROM ingest_sources WHERE source_id=?`, c.Rules.Source, (now-480)*1000, now*1000, c.Rules.Source).Scan(&heartbeat, &boundary, &failed)
-		if e != nil || heartbeat < (now-90)*1000 || boundary > (now-480)*1000 {
-			issue = "采集待核实"
-		} else if failed {
-			issue = "出现最终 503"
-		}
-	}
+	issue := s.forecastTrafficIssue(ctx, c.Rules.Source, now)
 	if routes.Global == "" {
 		issue = "路由待核实"
 	}

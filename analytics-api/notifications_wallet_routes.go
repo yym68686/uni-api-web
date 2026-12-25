@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log"
 	"slices"
 	"sort"
 	"time"
@@ -21,19 +22,34 @@ func (s *Service) forecastRoute(parent context.Context, c noticeConfig) forecast
 	if err != nil {
 		return forecastRoutes{}
 	}
-	gateway, err := readManagementGateway(ctx, src)
-	if err != nil {
-		// Older installations may expose controls but not the admin catalog.
-		doc, _, e := subGateway(ctx, src, "GET", "/v1/channel-controls", nil)
-		if e != nil {
-			return forecastRoutes{}
+	// During a rolling gateway change, controls and the active group directory
+	// can briefly describe different revisions. Retry one complete snapshot
+	// within the original deadline rather than combining mismatched reads.
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return forecastRoutes{}
+			case <-time.After(350 * time.Millisecond):
+			}
 		}
-		config, _ := doc["config_revision"].(string)
-		revision, _ := doc["revision"].(string)
-		return forecastRoutes{Global: routeIdentity(src.ID, config, revision)}
+		gateway, err := readManagementGateway(ctx, src)
+		if err == nil {
+			routes, _, _, e := s.forecastBindings(ctx, c, gateway)
+			if e == nil && routes.Wallet != nil {
+				return routes
+			}
+		}
 	}
-	routes, _, _, _ := s.forecastBindings(ctx, c, gateway)
-	return routes
+	// Never infer a stable wallet from an unavailable snapshot.
+	log.Print("event=forecast_route_fallback")
+	doc, _, err := subGateway(ctx, src, "GET", "/v1/channel-controls", nil)
+	if err != nil {
+		return forecastRoutes{}
+	}
+	config, _ := doc["config_revision"].(string)
+	revision, _ := doc["revision"].(string)
+	return forecastRoutes{Global: routeIdentity(src.ID, config, revision)}
 }
 
 // Both hourly forecasts and /sleep must use the same ownership and active
