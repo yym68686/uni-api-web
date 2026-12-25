@@ -45,6 +45,19 @@ func serviceTierDigest(value string) bool {
 
 func serviceTierFresh(at, now int64) bool { return at > 0 && at <= now && now-at < serviceTierTTL }
 
+// Reapplying a saved Persistent receipt needs the same live binding, but
+// does not require another probe. Fresh probe responses are checked separately.
+func (r serviceTierResult) canPublish(tier string, now int64) bool {
+	if !serviceTierDigest(r.VerifiedBinding) {
+		return false
+	}
+	if tier == persistentCheck {
+		return r.Binding == r.VerifiedBinding && r.VerifiedAt > 0 && r.VerifiedAt <= now &&
+			(r.Status == "supported" || r.Status == "inconclusive")
+	}
+	return serviceTierFresh(r.VerifiedAt, now)
+}
+
 func serviceTierScope(src controlSource, scope string) string {
 	if !serviceTierDigest(scope) {
 		return ""
@@ -306,7 +319,7 @@ func (s *Service) publishServiceTier(w http.ResponseWriter, r *http.Request) {
  WHERE source_id=$1 AND provider=$2 AND model=$3 AND kind=$4 AND source_target=$5`, src.ID, in.Provider, in.Model, in.Tier, controlTarget(src)).Scan(&raw, &fingerprint, &state)
 	var result serviceTierResult
 	if err != nil || state == "queued" || state == "running" || json.Unmarshal(raw, &result) != nil ||
-		(!in.Remove && (!serviceTierFresh(result.VerifiedAt, time.Now().Unix()) || !serviceTierDigest(result.VerifiedBinding))) {
+		(!in.Remove && !result.canPublish(in.Tier, time.Now().Unix())) {
 		http.Error(w, "没有可发布的有效档位证据，请先检测", 409)
 		return
 	}

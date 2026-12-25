@@ -192,7 +192,8 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
     c && tierTarget && c.fingerprint === tierTarget.scope ? c.result as ServiceTierResult | null : null;
   const displayedTier = (kind: ChannelCapabilityCheck, c?: ConfiguredCheck) => {
     const own = tierResult(c);
-    const shared = target.data?.group_results?.[kind];
+    // Persistent checks are bound to this configured channel, not a group key.
+    const shared = kind === "persistent" ? undefined : target.data?.group_results?.[kind];
     return shared && serviceTierFresh(shared.checked_at) &&
       (!own || !serviceTierFresh(own.checked_at) || shared.checked_at > own.checked_at)
       ? {result: shared, shared: true} : {result: own, shared: false};
@@ -216,10 +217,12 @@ export function ChannelDetailChecks({ row, owner, quality, astra }: { row: Chann
     if (c?.state === "running") return "检测中";
     if (tier) {
       const {result, shared} = tier;
+      if (kind === "persistent" && result?.status === "supported")
+        return serviceTierVerified(result, kind) ? serviceTierFilterLabels.supported : "未确认";
       if (!result || !serviceTierFresh(result.checked_at)) return c?.state === "error" ? "检测失败" : c?.state === "interrupted" ? "已中断" : "未确认";
       if (result.status === "not_applicable") return "不适用";
       if (result.status === "inconclusive") return "结果未确认";
-      if (result.status === "supported" && !shared && !serviceTierVerified(result)) return "未确认";
+      if (result.status === "supported" && !shared && !serviceTierVerified(result, kind)) return "未确认";
       return kind === "persistent" && result.status === "not_honored" ? "参数被改写" : serviceTierFilterLabels[result.status] || "未确认";
     }
     if (latestQuality) return qualityLabels[latestQuality.verdict];

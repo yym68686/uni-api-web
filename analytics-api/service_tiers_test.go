@@ -14,6 +14,37 @@ import (
 	"time"
 )
 
+func TestServiceTierPersistentReceiptRemainsPublishable(t *testing.T) {
+	now := time.Now().Unix()
+	binding := strings.Repeat("a", 64)
+	r := serviceTierResult{Status: "supported", Binding: binding, VerifiedBinding: binding, VerifiedAt: now - 365*86400}
+	if !r.canPublish(persistentCheck, now) || r.canPublish("fast", now) || r.canPublish("ultrafast", now) {
+		t.Fatal("only Persistent may reuse a year-old receipt")
+	}
+	r.Status = "inconclusive"
+	if !r.canPublish(persistentCheck, now) {
+		t.Fatal("an inconclusive check should preserve prior verification")
+	}
+	for _, status := range []string{"unsupported", "not_honored"} {
+		r.Status = status
+		if r.canPublish(persistentCheck, now) {
+			t.Fatalf("accepted a revoked receipt after %s", status)
+		}
+	}
+	r.Status = "supported"
+	r.Binding = strings.Repeat("b", 64)
+	if r.canPublish(persistentCheck, now) {
+		t.Fatal("accepted a different binding")
+	}
+	r.Binding = binding
+	for _, at := range []int64{0, now + 1} {
+		r.VerifiedAt = at
+		if r.canPublish(persistentCheck, now) {
+			t.Fatalf("accepted invalid verification timestamp %d", at)
+		}
+	}
+}
+
 func TestServiceTierFilterBeforePaginationAndExpiry(t *testing.T) {
 	now := time.Unix(1795520000, 0)
 	filter, err := parseManagementQuery(url.Values{"filters": {`{"model":"public","fast":"supported","ultrafast":"supported"}`}})

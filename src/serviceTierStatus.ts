@@ -25,6 +25,12 @@ export interface ServiceTierResult {
 }
 export const serviceTierFresh = (at?: number, now = Math.floor(Date.now() / 1000)) =>
   !!at && at > 0 && at <= now && now - at < 7 * 24 * 60 * 60;
-export const serviceTierVerified = (result?: ServiceTierResult | null) =>
-  !!result?.binding && result.binding === result.verified_binding &&
-  result.status !== "unsupported" && serviceTierFresh(result.verified_at);
+export function serviceTierVerified(result?: ServiceTierResult | null, kind?: string) {
+  if (!result?.binding || result.binding !== result.verified_binding) return false;
+  if (kind === "persistent") {
+    const at = result.verified_at;
+    return (result.status === "supported" || result.status === "inconclusive") &&
+      !!at && at > 0 && at <= Math.floor(Date.now() / 1000);
+  }
+  return result.status !== "unsupported" && serviceTierFresh(result.verified_at);
+}

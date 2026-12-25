@@ -98,11 +98,12 @@ function TierAction({ tier, member, model, check, ready, reload, refreshManageme
   const [working, setWorking] = useState(false);
   const [notice, setNotice] = useState<{error?: boolean; text: string}>();
   const result = check?.fingerprint === member.service_tier_scope ? check?.result as ServiceTierResult | undefined : undefined;
-  const verified = serviceTierVerified(result);
+  const verified = serviceTierVerified(result, tier);
   const active = working || pending(check);
   const label = serviceTierName[tier];
   const status = pending(check) ? check?.state === "queued" ? "排队中" : "检测中" :
     check?.state === "error" || check?.state === "interrupted" ? "检测未确认" :
+    tier === "persistent" && result?.status === "supported" ? verified ? "已验证支持" : "未确认" :
     !result || !serviceTierFresh(result.checked_at) ? "未确认" :
     result.status === "not_applicable" ? "不适用" :
     result.status === "inconclusive" ? "检测未确认" : serviceTierFilterLabels[result.status];

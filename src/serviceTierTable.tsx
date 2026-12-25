@@ -57,7 +57,7 @@ export function managementTierTargets(row: ManagementRow, imports: InstalledChan
 
 export function tierResultStatus(check: ConfiguredCheck | undefined, target: TierTarget) {
   const result = check?.fingerprint === target.scope ? check.result as ServiceTierResult | null : null;
-  if (serviceTierVerified(result)) return "supported";
+  if (serviceTierVerified(result, check?.kind)) return "supported";
   if (result?.binding && serviceTierFresh(result.checked_at) &&
       (result.status === "unsupported" || result.status === "not_honored")) return result.status;
   return tierPending(check) ? "pending" : "unknown";

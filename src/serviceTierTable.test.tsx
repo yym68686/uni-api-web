@@ -1,10 +1,27 @@
 import { render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
-import { observedTierStatus, ServiceTierCell, tierIndex } from "./serviceTierTable";
+import { observedTierStatus, ServiceTierCell, tierIndex, tierResultStatus } from "./serviceTierTable";
 import { serviceTiers } from "./serviceTierStatus";
 import type { Channel } from "./types";
 import type { InstalledChannel } from "./sub2apiImports";
 import type { ConfiguredCheck } from "./channelManagement";
+
+it("keeps old Persistent verification only on its original channel and binding", () => {
+  const now = Math.floor(Date.now() / 1000);
+  const at = now - 365 * 86400;
+  const target = {source_id: "primary", provider: "test", model: "gpt-6.3-astra", scope: "a".repeat(64)};
+  const binding = "b".repeat(64);
+  const result = {status: "supported" as const, binding, verified_binding: binding, checked_at: at, verified_at: at};
+  const check: ConfiguredCheck = {...target, kind: "persistent", fingerprint: target.scope,
+    state: "done", message: "", history: undefined, result};
+  expect(tierResultStatus(check, target)).toBe("supported");
+  expect(tierResultStatus(check, {...target, scope: "different"})).toBe("unknown");
+  for (const kind of serviceTiers) expect(tierResultStatus({...check, kind}, target)).toBe("unknown");
+  for (const change of [{binding: "changed"}, {verified_at: 0}, {verified_at: now + 86400},
+    {status: "unsupported" as const}, {status: "not_honored" as const}]) {
+    expect(tierResultStatus({...check, result: {...result, ...change}}, target)).toBe("unknown");
+  }
+});
 
 it.each(serviceTiers)(
   "%s uses the availability style for verified support only",
