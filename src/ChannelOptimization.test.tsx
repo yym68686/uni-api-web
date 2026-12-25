@@ -3,6 +3,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ChannelOptimization } from "./ChannelOptimization";
+import { optimizationTierChanges } from "./channelOptimizationTiers";
 import {
   existingProtocolFixture,
   fingerprintOptimizationFixture,
@@ -373,6 +374,9 @@ it("offers all four speed-tier events and applies only chosen changes in the sha
       verified_binding: binding,
     },
   }));
+  expect(optimizationTierChanges(snapshot, ["fast-remove"])).toEqual([]);
+  // Only an unverified miss is eligible for a manual removal proposal.
+  Object.assign(snapshot.checks[0].result!, { verified_at: undefined, verified_binding: undefined });
   const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
     Response.json({ revision: "r2", tier_changes: 1 }),
   );

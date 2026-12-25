@@ -132,16 +132,13 @@ export function optimizationTierChanges(
           record?.state === "done" && record.fingerprint === target.scope
             ? (record.result as ServiceTierResult | null)
             : null;
-        const fresh =
-          !!receipt?.binding && validTierTime(receipt.checked_at);
+        const valid = !!receipt?.binding && validTierTime(receipt.checked_at);
         const status =
-          fresh &&
-          (receipt.status === "unsupported" || receipt.status === "not_honored")
-            ? receipt.status
-            : fresh &&
-                receipt.status === "supported" &&
-                serviceTierVerified(receipt)
-              ? "supported"
+          valid && serviceTierVerified(receipt, tier)
+            ? "supported"
+            : valid &&
+                (receipt.status === "unsupported" || receipt.status === "not_honored")
+              ? receipt.status
               : "unknown";
         return {
           model: target.model,

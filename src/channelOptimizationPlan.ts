@@ -11,7 +11,7 @@ import {
   optimizationTierChanges,
   tierOptimizationEvents,
 } from "./channelOptimizationTiers";
-import { persistentModel, validTierTime, type ServiceTier, type ServiceTierResult } from "./serviceTierStatus";
+import { persistentModel, validTierTime, serviceTierVerified, type ServiceTier, type ServiceTierResult } from "./serviceTierStatus";
 import { billingRate, matchesBillingRateFilter } from "./billingRates";
 import { boundGroups } from "./sub2apiImports";
 import { isCapabilityCheckModel, isToolUseCheckModel } from "./sub2apiModels";
@@ -619,7 +619,7 @@ function directRuleChanges(snapshot:OptimizationSnapshot,events:OptimizationEven
         const observed=other.result as ServiceTierResult|null;
         return other.source_id===directSource && other.provider===member.provider && other.fingerprint===member.probe_fingerprint &&
           other.kind===rule && other.model===model && other.state==="done" && observed?.binding===member.probe_fingerprint &&
-          validTierTime(observed?.checked_at) && (observed?.status==="unsupported"||observed?.status==="not_honored");
+          validTierTime(observed?.checked_at) && !serviceTierVerified(observed,rule) && (observed?.status==="unsupported"||observed?.status==="not_honored");
       })))continue;
       const id=JSON.stringify([source,rule]);
       const detail=`${check.model} · ${result.status==="unsupported"?"不支持":"请求参数未生效"}`;

@@ -110,12 +110,8 @@ func (s *Service) validateOptimizationTierEvidence(ctx context.Context, src cont
 		var result serviceTierResult
 		status := tierUnknown
 		if state == "done" && json.Unmarshal(raw, &result) == nil && serviceTierDigest(result.Binding) && validTierTime(result.CheckedAt, now) {
-			switch result.Status {
-			case "not_honored", "unsupported":
-				status = result.Status
-			case "supported":
-				status = serviceTierFilterStatus(result, now)
-			}
+			// A missed acceleration or failed probe cannot revoke a bound success.
+			status = serviceTierFilterStatus(result, now)
 		}
 		if choice.Enabled && status == "supported" && expected[model] {
 			set["/preferences/service_tier_evidence/"+result.VerifiedBinding+"/"+choice.Tier] = result.VerifiedAt

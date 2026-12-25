@@ -148,6 +148,12 @@ func TestExtendedOptimizationCommitsProtocolAndTierInOneSnapshot(t *testing.T) {
 		t.Fatal("missing tier evidence accepted", got.Code, got.Body.String())
 	}
 	input.TierChoices[1].EvidenceModels = []string{"gpt-model"}
+	if got := call(input); got.Code != 409 || restores != 0 {
+		t.Fatal("one miss would remove a verified tier", got.Code, got.Body.String())
+	}
+	if _, err := s.control.db.Exec("UPDATE console_configured_checks SET result=result-'verified_at'-'verified_binding' WHERE source_id=$1 AND provider=$2 AND kind='ultrafast'", source.ID, business); err != nil {
+		t.Fatal(err)
+	}
 	input.Targets[0].SplitProtocols["new-model"] = "chat"
 	if got := call(input); got.Code != 400 || restores != 0 {
 		t.Fatal("changed protocol accepted", got.Code, got.Body.String())
