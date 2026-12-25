@@ -32,7 +32,8 @@ func knownFailureReason(reason string) bool {
 	switch reason {
 	case "responses_max_output_tokens", "responses_content_filter", "responses_incomplete", "missing_response_completed", "protocol_error", "transport_error", "upstream_response_failed", "upstream_http_error", "downstream_disconnected", "no_successful_channel", "compaction_invalid_output", "compaction_stream_failed", "compaction_unsupported", "other":
 		return true
-	case "empty_access_programs":
+	case "empty_access_programs", "persistent_unverified", "tier_unverified", "channels_disabled", "routing_configuration",
+		"audio_unavailable", "no_matching_channel", "capability_unavailable", "channels_cooling", "keys_unavailable", "keys_rate_limited":
 		return true
 	}
 	if strings.HasPrefix(reason, "upstream_http_") {

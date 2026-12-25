@@ -1,3 +1,5 @@
+import { failureReasonLabels } from "./FailureCounts";
+
 export interface TraceEvent {
   event_id: string;
   kind: string;
@@ -63,6 +65,7 @@ export const traceStages: Record<string, string> = {
   request_received: "请求进入网关",
   rust_request_spool: "读取请求 / 等待资源",
   routing_attempt: "选择渠道 / 重试决策",
+  route_rejected: "选路失败，未发送至上游",
   dispatch: "发起渠道请求",
   billing: "上游响应与错误",
   attempt: "渠道尝试结束",
@@ -166,6 +169,7 @@ export function eventResult(e?: TraceEvent): {
   return { label: eventHTTP(e) ? "收到响应" : "已记录", tone: "neutral" };
 }
 const reasons: Record<string, string> = {
+  ...failureReasonLabels,
   attempt_build_failed: "请求协议转换失败",
   provider_has_no_api_keys: "渠道没有可用凭据",
   provider_channel_cooldown: "渠道冷却中",
@@ -221,6 +225,7 @@ export function eventErrors(e: TraceEvent) {
   return [...new Set(values)].join(" · ");
 }
 const gatewayStages = new Set([
+  "route_rejected",
   "request_received",
   "rust_request_spool",
   "request",

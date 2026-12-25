@@ -85,7 +85,7 @@ func traceDetails(raw string) map[string]any {
 			if ms, ok := value.(float64); ok && ms >= 0 {
 				out[name] = ms
 			}
-		case "attempt_index", "attempt_status_code", "semantic_status_code", "duration_ms", "body_bytes", "resource_wait_ms", "headers_at_ms", "tool_pairs_converted", "reasoning_items_converted", "heartbeat_items_converted", "headers_received_ms", "first_upstream_chunk_ms", "public_stream_ready_ms", "first_wire_prepared_ms", "preflight_decode_ms", "preflight_read_wait_ms", "preflight_read_calls", "preflight_process_ms", "error_body_read_ms", "network_write_measured", "cache_ttl_seconds", "cache_rewrite_count", "cache_baseline_tokens", "cache_avoid_remaining_seconds", "cache_observed_read_tokens", "cache_observed_write_tokens":
+		case "matched_channels", "dispatch_count", "attempt_index", "attempt_status_code", "semantic_status_code", "duration_ms", "body_bytes", "resource_wait_ms", "headers_at_ms", "tool_pairs_converted", "reasoning_items_converted", "heartbeat_items_converted", "headers_received_ms", "first_upstream_chunk_ms", "public_stream_ready_ms", "first_wire_prepared_ms", "preflight_decode_ms", "preflight_read_wait_ms", "preflight_read_calls", "preflight_process_ms", "error_body_read_ms", "network_write_measured", "cache_ttl_seconds", "cache_rewrite_count", "cache_baseline_tokens", "cache_avoid_remaining_seconds", "cache_observed_read_tokens", "cache_observed_write_tokens":
 			switch value.(type) {
 			case float64, bool:
 				out[name] = value

@@ -171,7 +171,9 @@ func (f *finalStats) add(status int, outcome, reason string) {
 		f.run++
 		f.peak = max(f.peak, f.run)
 		f.fail++
-		if reason == "no_successful_channel" {
+		switch reason {
+		case "no_successful_channel", "persistent_unverified", "tier_unverified", "channels_disabled",
+			"no_matching_channel", "capability_unavailable", "channels_cooling", "keys_unavailable", "keys_rate_limited":
 			f.exhausted++
 		}
 	} else {

@@ -325,3 +325,21 @@ func TestTraceChannelNamesUseOwnedGroupsAndSourceScopedBindingsWithoutRemoteCall
 		}
 	}
 }
+
+func TestRouteRejectionsCountAsRequestFailuresWithoutAnAttempt(t *testing.T) {
+	var totals finalStats
+	for _, reason := range []string{"persistent_unverified", "tier_unverified", "channels_disabled"} {
+		fact := Fact{Kind: "request", Outcome: "failed", Status: 503, FailureReason: reason}
+		if factFailureReason(fact) != reason {
+			t.Fatal("missing rejection category", reason)
+		}
+		totals.add(503, "failed", reason)
+	}
+	if totals.exhausted != 3 {
+		t.Fatal(totals)
+	}
+	fields := traceDetails(`{"matched_channels":4,"dispatch_count":0,"api_key":"private","input":"private"}`)
+	if len(fields) != 2 || fields["matched_channels"] != float64(4) || fields["dispatch_count"] != float64(0) {
+		t.Fatal(fields)
+	}
+}
