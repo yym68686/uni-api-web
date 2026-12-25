@@ -9,6 +9,7 @@ import (
 )
 
 type reviewRow struct {
+	unrelatedCredit                  bool
 	ExpectedEnd                      *float64
 	Unexplained                      float64
 	ID, Name, Reason                 string
@@ -71,14 +72,18 @@ func reconcilePoints(w planRow, points []checkpoint, start, end int64, route str
 		if point.at-last > 720 {
 			row.Reason = "监控中断"
 		}
-		if point.route != route {
+		b := point.wallets[w.ID]
+		changed := point.route != route
+		if w.Route != "" && b.Route != "" {
+			changed = w.Route != b.Route
+		}
+		if changed {
 			row.Reason = "路由发生变化"
 		}
 		if point.issue != "" {
 			row.Reason = point.issue
 		}
 		last = point.at
-		b := point.wallets[w.ID]
 		if b.Offline {
 			row.Reason = "站点连续失败，流量可能已转移"
 		}
@@ -165,8 +170,8 @@ func (s *Service) reviewSpend(ctx context.Context, owner string, r *forecastRevi
 	}
 	// Read only confirmed credits. Unconfirmed purchases and external changes
 	// are left as reconciliation differences, never counted as negative usage.
-	credits, e := s.control.db.QueryContext(ctx, `SELECT account_id,encrypted_context,extract(epoch from updated_at)::bigint FROM console_recharge_jobs
- WHERE owner=$1 AND state='done' AND updated_at BETWEEN to_timestamp($2) AND to_timestamp($3)`, owner, start-300, end+600)
+	credits, e := s.control.db.QueryContext(ctx, `SELECT account_id,encrypted_context,extract(epoch from updated_at)::bigint,created_at>=to_timestamp($4) AND updated_at<to_timestamp($5) FROM console_recharge_jobs
+ WHERE owner=$1 AND state='done' AND updated_at BETWEEN to_timestamp($2) AND to_timestamp($3)`, owner, start-300, end+600, start, end)
 	if e != nil {
 		return e
 	}
@@ -174,7 +179,8 @@ func (s *Service) reviewSpend(ctx context.Context, owner string, r *forecastRevi
 	for credits.Next() {
 		var id, enc string
 		var at int64
-		if e = credits.Scan(&id, &enc, &at); e != nil {
+		var during bool
+		if e = credits.Scan(&id, &enc, &at, &during); e != nil {
 			return e
 		}
 		w := byID[id]
@@ -191,6 +197,7 @@ func (s *Service) reviewSpend(ctx context.Context, owner string, r *forecastRevi
 			w.Reason = "充值到账待核实"
 			continue
 		}
+		w.unrelatedCredit = w.unrelatedCredit || !during
 		w.Credits += *data.Credit
 	}
 	if credits.Err() != nil {
@@ -268,10 +275,12 @@ func (s *Service) reviewNext(ctx context.Context, c noticeConfig, now int64) (bo
 	if err != nil {
 		return false, err
 	}
+	profile := c.spendProfile()
+	compatible := p.Profile == profile || p.Profile == "" && rev == c.Rev
 	for _, w := range p.Rows {
 		row := reconcilePoints(w, points, r.Started, r.Ends, route)
-		if rev != c.Rev {
-			row.Reason = "设置已变更"
+		if rule, ok := c.Rules.Wallets[w.ID]; !ok || !compatible || rule.Hourly > 0 && !w.Manual {
+			row.Reason = "预测参数或订阅已变更"
 		}
 		r.Rows = append(r.Rows, row)
 	}
@@ -303,8 +312,13 @@ func (s *Service) reviewNext(ctx context.Context, c noticeConfig, now int64) (bo
 		if !w.Valid {
 			continue
 		}
-		m := p.Rows[i].Model
-		scores = append(scores, map[string]any{"wallet": w.ID, "score": forecastScore{Inputs: m.Inputs, Baseline: m.Baseline, Challenger: m.Challenger, Expected: w.Forecast, Upper: m.Upper, Actual: *w.Actual}})
+		row := p.Rows[i]
+		m := row.Model
+		score := forecastScore{Profile: profile, Route: row.Route, Inputs: m.Inputs, Baseline: m.Baseline, Challenger: m.Challenger, Expected: w.Forecast, Upper: m.Upper, Actual: *w.Actual}
+		if !shadow && !p.Constrained {
+			score.Saved = verifiedSavings(row, w)
+		}
+		scores = append(scores, map[string]any{"wallet": w.ID, "score": score})
 	}
 	if len(scores) > 0 {
 		_, err = tx.ExecContext(ctx, `INSERT INTO console_notify_scores(owner,wallet,hours,started,route,score)
@@ -323,7 +337,7 @@ func (s *Service) reviewNext(ctx context.Context, c noticeConfig, now int64) (bo
 func (s *Service) lastReview(ctx context.Context, c noticeConfig) (*forecastReview, error) {
 	var raw []byte
 	err := s.control.db.QueryRowContext(ctx, `SELECT review FROM console_notify_forecasts
- WHERE owner=$1 AND revision=$2 AND NOT shadow AND review IS NOT NULL ORDER BY ends DESC,started DESC LIMIT 1`, c.Owner, c.Rev).Scan(&raw)
+ WHERE owner=$1 AND (revision=$2 OR snapshot->>'Scope'=$3) AND NOT shadow AND review IS NOT NULL ORDER BY ends DESC,started DESC LIMIT 1`, c.Owner, c.Rev, c.reviewScope()).Scan(&raw)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { controlRequest } from "./api";
 import { CompactDialogHeader } from "./CompactDialog";
+import { TelegramLearning } from "./TelegramLearning";
 import "./telegram.css";
 
 type Override = {
@@ -140,11 +141,13 @@ const date = (t: number) =>
     : "暂无记录";
 const format = (v: number | null) => (v == null ? "—" : v.toFixed(2));
 function NoticeDialog({
+  wide = false,
   title,
   close,
   children,
 }: {
   title: string;
+  wide?: boolean;
   close: () => void;
   children: React.ReactNode;
 }) {
@@ -159,7 +162,10 @@ function NoticeDialog({
         <Dialog.Overlay className="dialog-overlay" />
         <Dialog.Content
           aria-describedby={undefined}
-          className="guide-dialog compact-dialog tg-dialog"
+          className={
+            "guide-dialog compact-dialog tg-dialog" +
+            (wide ? " tg-learning-dialog" : "")
+          }
         >
           <CompactDialogHeader>{title}</CompactDialogHeader>
           <div className="compact-dialog-scroll tg-panel">{children}</div>
@@ -1088,6 +1094,13 @@ export function TelegramSettings() {
             >
               最近到期复盘
             </button>
+            <button
+              type="button"
+              className="button small ghost"
+              onClick={() => show("learning")}
+            >
+              学习效果
+            </button>
           </div>
         </fieldset>
         <fieldset className="tg-block" disabled={busy}>
@@ -1244,6 +1257,11 @@ export function TelegramSettings() {
         </div>
       </form>
       {modal === "review" && <ReviewDialog close={close} />}
+      {modal === "learning" && (
+        <NoticeDialog title="学习效果" wide close={close}>
+          <TelegramLearning initialHours={s.rules.Hours} />
+        </NoticeDialog>
+      )}
       {errorDialog}
       {toast && (
         <div className="route-order-toast" role="status">

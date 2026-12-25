@@ -242,3 +242,71 @@ it("saves the coverage target and review opt-in, and reads reconciled spending",
     call.mock.calls.filter(([, init]) => init?.method === "POST"),
   ).toHaveLength(0);
 });
+
+it("compares the same horizon in a read-only wallet report and keeps rows on a failed refresh", async () => {
+  const record = {
+    ID: "a",
+    Name: "站点甲",
+    Samples: 12,
+    Effective: 9,
+    Discounted: 4,
+    Under: 3,
+    OverBuffer: 1,
+    Latest: 1,
+    MAE: 1,
+    Error: 12,
+    BaselineError: 15,
+    Factor: 0.9,
+    Saved: null,
+    Settled: 0,
+    Learned: true,
+    Manual: false,
+    Calibrated: false,
+  };
+  let fail = false;
+  call.mockImplementation(async (path) => {
+    if (path.includes("learning?")) {
+      if (fail) throw new Error("连接中断");
+      const Hours = Number(path.split("hours=")[1]);
+      return {
+        Hours,
+        Enabled: true,
+        Sampled: 1,
+        Rows: [{ ...record, Saved: Hours === 3 ? 0 : null }],
+      };
+    }
+    return path.includes("keys?") ? { keys: [] } : settings;
+  });
+  render(<TelegramSettings />);
+  fireEvent.click(await screen.findByText("学习效果"));
+  expect(await screen.findByText("折合 9 个")).toBeVisible();
+  expect(screen.getByLabelText("预测时长")).toHaveValue("8");
+  for (const text of [
+    "12.0%",
+    "原规则 15.0%",
+    "降低 3.0 个百分点",
+    "0.90×",
+    "暂无实充对照",
+    "25.0%",
+    "超余量 1 / 12",
+  ])
+    expect(screen.getByText(text)).toBeVisible();
+  fireEvent.change(screen.getByLabelText("筛选学习钱包"), {
+    target: { value: "xyz" },
+  });
+  expect(screen.getByText("没有匹配的钱包")).toBeVisible();
+  fireEvent.change(screen.getByLabelText("筛选学习钱包"), {
+    target: { value: "" },
+  });
+  fireEvent.change(screen.getByLabelText("预测时长"), {
+    target: { value: "3" },
+  });
+  expect(await screen.findByText("0.00")).toBeVisible();
+  fail = true;
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("连接中断");
+  expect(screen.getByText("0.00")).toBeVisible();
+  expect(
+    call.mock.calls.every(([, init]) => !init?.method || init.method === "GET"),
+  ).toBe(true);
+});

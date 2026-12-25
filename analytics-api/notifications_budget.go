@@ -179,3 +179,41 @@ func (p *sleepPlan) compareRoutes(wallets []forecastWallet, groups map[string]st
 	}
 	sort.Strings(p.Suggestions)
 }
+
+// Re-price the original rule at issuance, never with hindsight. Keep the
+// same routes, floors, steps, backup loads, caps and budget for both plans.
+func freezeBaseline(r noticeRules, p *sleepPlan, data []forecastWallet, loads []planLoad, routes map[planLoad]alternative) {
+	if p.Constrained || p.Learned+p.Calibrated == 0 {
+		return
+	}
+	base := append([]forecastWallet(nil), data...)
+	for i, w := range base {
+		if w.model.Learned {
+			base[i].Rate = w.model.Baseline / float64(p.Hours)
+		}
+		base[i].model = estimate{}
+	}
+	original := sleepPlan{Hours: p.Hours, Created: p.Created}
+	pricePlan(r, &original, base, loads, routes)
+	if original.Constrained {
+		return
+	}
+	for i := range p.Rows {
+		row := &p.Rows[i]
+		if row.Model.Learned || row.Model.Calibrated {
+			row.BaselineTopup = &original.Rows[i].Planned
+		}
+	}
+}
+
+// Signed native credits versus the original plan, not cash profit. Require a
+// real reconciled top-up matching the proposal and the reserve still intact.
+// A skipped payment or a shadow prediction is never evidence of savings.
+func verifiedSavings(row planRow, review reviewRow) *float64 {
+	if !review.Valid || review.unrelatedCredit || review.Depleted || row.BaselineTopup == nil || review.Credits <= 0 || math.Abs(review.Credits-row.Planned) > 1e-7 ||
+		review.EndBalance == nil || *review.EndBalance+1e-7 < row.Floor+row.Reserve {
+		return nil
+	}
+	saved := *row.BaselineTopup - review.Credits
+	return &saved
+}

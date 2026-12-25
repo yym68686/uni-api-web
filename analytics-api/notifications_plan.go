@@ -10,6 +10,9 @@ import (
 )
 
 type planRow struct {
+	Route                                string   `json:",omitempty"`
+	BaselineTopup                        *float64 `json:",omitempty"`
+	Floor                                float64  `json:",omitempty"`
 	SitePrice, UnitPrice                 float64
 	Model                                estimate
 	DepletedAt                           int64
@@ -30,7 +33,9 @@ type sleepPlan struct {
 	Zone                                string
 	Needs, Buffer, BackupCost, Required float64
 	Constrained                         bool
-	route                               string
+	routes                              forecastRoutes
+	Profile                             string `json:",omitempty"`
+	Scope                               string `json:",omitempty"`
 	fixedMargin                         float64
 	candidates                          map[planLoad][]alternative
 	Suggestions                         []string
@@ -140,10 +145,10 @@ func (s *Service) buildPlan(ctx context.Context, c noticeConfig, p *sleepPlan) {
 			loads = nil
 		}
 	}
-	if p.route == "" && c.Rules.Enabled {
-		p.route = s.forecastRoute(ctx, c)
+	if p.routes.Global == "" && c.Rules.Enabled {
+		p.routes = s.forecastRoute(ctx, c)
 	}
-	history, err := s.trainingSet(ctx, c, p.Hours, p.route, p.Created)
+	history, err := s.trainingSet(ctx, c, p.Hours, p.routes, p.Created)
 	if err != nil {
 		p.warn("历史复盘暂不可用，按固定余量估算。")
 	}
@@ -172,6 +177,7 @@ func (s *Service) buildPlan(ctx context.Context, c noticeConfig, p *sleepPlan) {
 		p.WeekError = &pct
 	}
 	pricePlan(c.Rules, p, data, loads, routes)
+	freezeBaseline(c.Rules, p, data, loads, routes)
 }
 func (s *Service) planRoutes(ctx context.Context, c noticeConfig, p *sleepPlan, wallets []forecastWallet, loads *[]planLoad, routes map[planLoad]alternative) error {
 	r := c.Rules
@@ -184,18 +190,9 @@ func (s *Service) planRoutes(ctx context.Context, c noticeConfig, p *sleepPlan, 
 		return err
 	}
 	p.Revision = gateway.Revision
-	p.route = routeIdentity(r.Source, gateway.ConfigRevision, gateway.Revision)
 	p.candidates = make(map[planLoad][]alternative)
-	facts := []managementGatewayFacts{gateway}
-	bindings, err := s.managementBindingsFrom(ctx, s.control.db, c.Owner, facts)
-	if err != nil {
-		return err
-	}
-	refs, err := s.control.subChannelRefs(ctx, c.Owner)
-	if err != nil {
-		return err
-	}
-	bound, err := managementQualityBindings(bindings, refs, facts)
+	identities, bound, refs, err := s.forecastBindings(ctx, c, gateway)
+	p.routes = identities
 	if err != nil {
 		return err
 	}
@@ -396,7 +393,12 @@ func pricePlan(r noticeRules, p *sleepPlan, wallets []forecastWallet, loads []pl
 			p.Learned++
 		}
 		m := float64(p.Hours) * (1 + margin)
-		row := planRow{UnitPrice: rule.Yuan, Model: w.model, Manual: rule.Hourly > 0, ID: w.ID, Name: w.Name, Group: rule.Group, Rate: rate, Checked: w.Checked, History: w.History, Until: w.remaining(), Target: m*rate + rule.Floor, Reserve: m * extra}
+		// Actual plan rates can include the live traffic floor. Compare
+		// like for like in reviews, including the buffer used at issuance.
+		model := w.model
+		model.Baseline = max(model.Baseline, raw[w.ID]*float64(p.Hours))
+		model.Upper = rate * m
+		row := planRow{Floor: rule.Floor, UnitPrice: rule.Yuan, Model: model, Manual: rule.Hourly > 0, ID: w.ID, Name: w.Name, Group: rule.Group, Rate: rate, Checked: w.Checked, History: w.History, Until: w.remaining(), Target: m*rate + rule.Floor, Reserve: m * extra}
 		if !w.Fresh || w.Balance == nil {
 			p.warnWallet(w, "缺少新鲜余额。")
 			p.Rows = append(p.Rows, row)

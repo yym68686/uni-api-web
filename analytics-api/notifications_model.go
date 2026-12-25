@@ -19,9 +19,35 @@ type estimate struct {
 	Curve                                 []float64 `json:"-"`
 }
 type forecastScore struct {
+	Route, Profile                                string
+	Saved                                         *float64 `json:",omitempty"`
+	Discounted                                    bool     `json:"-"`
 	Inputs                                        predictors
 	Baseline, Challenger, Expected, Upper, Actual float64
 	Start                                         int64
+}
+
+// One changed-route window supplies a quarter of a comparable observation.
+// The discount also applies to promotion thresholds and tail calibration.
+func (s forecastScore) weight() float64 {
+	if s.Discounted {
+		return .25
+	}
+	return 1
+}
+
+type weightedError struct{ value, weight float64 }
+
+func errorQuantile(errors []weightedError, n float64, q int) float64 {
+	sort.Slice(errors, func(i, j int) bool { return errors[i].value < errors[j].value })
+	target := min(n, math.Ceil(float64(q)*(n+1)/100))
+	for _, e := range errors {
+		target -= e.weight
+		if target <= 0 {
+			return e.value
+		}
+	}
+	return errors[len(errors)-1].value
 }
 
 func (r noticeRules) percentile() int {
@@ -91,21 +117,24 @@ func features(b map[int64]float64, end int64, hours int, loc *time.Location) (pr
 
 // Learn on rolling, out-of-sample forecasts. Select non-overlapping windows
 // backwards so repeated /sleep commands cannot overwhelm the recent history.
-func (s *Service) trainingSet(ctx context.Context, c noticeConfig, h int, route string, now int64) (map[string][]forecastScore, error) {
+func (s *Service) trainingSet(ctx context.Context, c noticeConfig, h int, routes forecastRoutes, now int64) (map[string][]forecastScore, error) {
 	history := map[string][]forecastScore{}
-	if route == "" {
+	if routes.Global == "" || len(c.Rules.Wallets) == 0 {
 		return history, nil
 	}
-	rows, err := s.control.db.QueryContext(ctx, `SELECT wallet,started,score FROM console_notify_scores WHERE owner=$1 AND hours=$2 AND route=$3 AND started BETWEEN $4 AND $5 ORDER BY wallet,started DESC`, c.Owner, h, route, now-56*86400, now-int64(h)*3600)
+	rows, err := s.control.db.QueryContext(ctx, `SELECT wallet,started,route,score FROM console_notify_scores
+ WHERE owner=$1 AND hours=$2 AND wallet=ANY($3::text[]) AND started BETWEEN $4 AND $5
+ AND (score->>'Profile'=$6 OR (NOT (score ? 'Profile') AND route=$7))
+ ORDER BY wallet,started DESC`, c.Owner, h, walletKeys(c.Rules), now-56*86400, now-int64(h)*3600, c.spendProfile(), routes.Global)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var wallet string
+		var wallet, global string
 		var raw []byte
 		var at int64
-		if err := rows.Scan(&wallet, &at, &raw); err != nil {
+		if err := rows.Scan(&wallet, &at, &global, &raw); err != nil {
 			return nil, err
 		}
 		prev := history[wallet]
@@ -115,6 +144,12 @@ func (s *Service) trainingSet(ctx context.Context, c noticeConfig, h int, route 
 		var v forecastScore
 		if err = json.Unmarshal(raw, &v); err != nil {
 			return nil, err
+		}
+		if current := routes.Wallet[wallet]; current != "" && v.Route != "" {
+			v.Discounted = current != v.Route
+		} else if global != routes.Global {
+			// Legacy rows cannot prove which wallet was affected.
+			continue
 		}
 		v.Start = at
 		history[wallet] = append(prev, v)
@@ -141,9 +176,13 @@ func estimateSpend(w forecastWallet, c noticeConfig, h int, now int64, prior []f
 	weights := predictors{.05, .25, .20, .15, .35}
 	var losses, seen predictors
 	var biasDen, biasNum, baselineLoss, trialLoss float64
-	var errors []float64
+	var effective, tailCount float64
+	current, currentTail := false, false
+	var errors []weightedError
 	for _, sample := range prior {
-		weight := math.Exp2(-float64(now-sample.Start) / (14 * 86400))
+		effective += sample.weight()
+		current = current || !sample.Discounted
+		weight := sample.weight() * math.Exp2(-float64(now-sample.Start)/(14*86400))
 		diff := absHour(time.Unix(now, 0).In(loc).Hour() - time.Unix(sample.Start, 0).In(loc).Hour())
 		if diff <= 2 {
 			weight *= 2
@@ -161,7 +200,9 @@ func estimateSpend(w forecastWallet, c noticeConfig, h int, now int64, prior []f
 		biasNum += weight * sample.Actual
 		biasDen += weight * sample.Expected
 		if sample.Expected > 0 {
-			errors = append(errors, (sample.Actual-sample.Expected)/sample.Expected)
+			currentTail = currentTail || !sample.Discounted
+			tailCount += sample.weight()
+			errors = append(errors, weightedError{(sample.Actual - sample.Expected) / sample.Expected, sample.weight()})
 		}
 	}
 	total, average := 0., 0.
@@ -175,24 +216,23 @@ func estimateSpend(w forecastWallet, c noticeConfig, h int, now int64, prior []f
 	}
 	average /= total
 	if biasDen > 0 {
-		average *= 1 + min(1., float64(v.Count)/12)*max(-.25, min(.50, biasNum/biasDen-1))
+		average *= 1 + min(1., effective/12)*max(-.25, min(.50, biasNum/biasDen-1))
 	}
 	v.Challenger = average
 	v.Expected = v.Baseline
 	// Until the challenger beats the existing rule on mature windows it
 	// runs only in shadow. Restrict how quickly normal funding can decrease.
-	if v.Count >= 8 && trialLoss < baselineLoss && v.Baseline > 0 {
+	if current && effective >= 8 && trialLoss < baselineLoss && v.Baseline > 0 {
 		v.Learned = true
 		v.Expected = max(.55*v.Baseline, average)
 	}
 	buffer := c.Rules.Margin / 100
 	q := c.Rules.percentile()
-	if len(errors) >= max(20, 100/(100-q)) {
-		sort.Float64s(errors)
-		idx := min(len(errors)-1, int(math.Ceil(float64(q)*float64(len(errors)+1)/100))-1)
+	if currentTail && tailCount >= float64(max(20, 100/(100-q))) {
+		tail := errorQuantile(errors, tailCount, q)
 		// Shrink toward the configured buffer when observations are scarce.
-		mix := min(1., float64(len(errors))/float64(max(40, 200/(100-q))))
-		buffer = max(.03, buffer*(1-mix)+max(0., errors[idx])*mix)
+		mix := min(1., tailCount/float64(max(40, 200/(100-q))))
+		buffer = max(.03, buffer*(1-mix)+max(0., tail)*mix)
 		if buffer > 2 {
 			v.Extreme = true
 		}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"sort"
 	"time"
 )
 
@@ -14,25 +15,29 @@ func routeIdentity(source, config, revision string) string {
 	}
 	return tokenHash(mustJSON([]string{source, config, revision}))
 }
-func (s *Service) forecastRoute(parent context.Context, c noticeConfig) string {
-	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
-	defer cancel()
-	src, err := s.control.source(ctx, c.Rules.Source)
-	if err != nil {
-		return ""
-	}
-	doc, _, err := subGateway(ctx, src, "GET", "/v1/channel-controls", nil)
-	if err != nil {
-		return ""
-	}
-	config, _ := doc["config_revision"].(string)
-	revision, _ := doc["revision"].(string)
-	return routeIdentity(src.ID, config, revision)
+
+// Consumption is measured across the whole account. Horizon is already a
+// score key. Budget, risk buffer and alert settings don't change that series.
+func (c noticeConfig) spendProfile() string {
+	return tokenHash(mustJSON([]string{c.Rules.Source, c.Rules.Zone}))
+}
+func (c noticeConfig) reviewScope() string {
+	ids := walletKeys(c.Rules)
+	sort.Strings(ids)
+	return tokenHash(mustJSON([]any{c.Owner, c.Live.ID, c.Live.Chat, c.spendProfile(), ids}))
 }
 
 func saveTrial(ctx context.Context, tx *sql.Tx, c noticeConfig, id string, p *sleepPlan, shadow, report bool) error {
+	p.Profile = c.spendProfile()
+	if !shadow {
+		p.Scope = c.reviewScope()
+	}
+	for i := range p.Rows {
+		row := &p.Rows[i]
+		row.Route = p.routes.Wallet[row.ID]
+	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO console_notify_forecasts(owner,id,revision,started,ends,route,shadow,report,snapshot)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(owner,id) DO NOTHING`, c.Owner, id, c.Rev, p.Created, p.Created+int64(p.Hours)*3600, p.route, shadow, report, mustJSON(p))
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(owner,id) DO NOTHING`, c.Owner, id, c.Rev, p.Created, p.Created+int64(p.Hours)*3600, p.routes.Global, shadow, report, mustJSON(p))
 	return err
 }
 
@@ -59,6 +64,7 @@ func (s *Service) backfillUsage(ctx context.Context, c noticeConfig, now int64) 
 }
 
 type balancePoint struct {
+	Route   string `json:",omitempty"`
 	Checked int64
 	Balance *float64
 	Offline bool `json:",omitempty"`
@@ -101,15 +107,20 @@ func (s *Service) offlineSites(ctx context.Context, source string, now int64) (m
 	return sites, mapped.Err()
 }
 
-func (s *Service) capturePoint(ctx context.Context, c noticeConfig, now int64, route string) error {
+func (s *Service) capturePoint(ctx context.Context, c noticeConfig, now int64, routes forecastRoutes) error {
 	wallets, e := s.noticeWallets(ctx, c.Owner)
 	if e != nil {
 		return e
 	}
 	balances := map[string]balancePoint{}
 	for _, w := range wallets {
-		if _, ok := c.Rules.Wallets[w.ID]; ok && w.Fresh {
-			balances[w.ID] = balancePoint{Checked: w.Checked, Balance: w.Balance}
+		if _, ok := c.Rules.Wallets[w.ID]; ok {
+			b := balancePoint{Route: routes.Wallet[w.ID]}
+			if w.Fresh {
+				b.Checked = w.Checked
+				b.Balance = w.Balance
+			}
+			balances[w.ID] = b
 		}
 	}
 	issue := ""
@@ -127,7 +138,7 @@ func (s *Service) capturePoint(ctx context.Context, c noticeConfig, now int64, r
 			issue = "出现最终 503"
 		}
 	}
-	if route == "" {
+	if routes.Global == "" {
 		issue = "路由待核实"
 	}
 	if issue == "" {
@@ -145,11 +156,11 @@ func (s *Service) capturePoint(ctx context.Context, c noticeConfig, now int64, r
 		}
 	}
 	_, e = s.control.db.ExecContext(ctx, `INSERT INTO console_notify_points(owner,slot,sampled,route,issue,balances)
- VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, c.Owner, now/300*300, now, route, issue, mustJSON(balances))
+ VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, c.Owner, now/300*300, now, routes.Global, issue, mustJSON(balances))
 	return e
 }
 
-func (s *Service) shadows(ctx context.Context, c noticeConfig, now int64, route string) error {
+func (s *Service) shadows(ctx context.Context, c noticeConfig, now int64, routes forecastRoutes) error {
 	if err := s.backfillUsage(ctx, c, now); err != nil {
 		return err
 	}
@@ -159,11 +170,11 @@ func (s *Service) shadows(ctx context.Context, c noticeConfig, now int64, route 
 	}
 	var plans []sleepPlan
 	for _, h := range []int{1, 3, 6, 8, 12, 24} {
-		history, err := s.trainingSet(ctx, c, h, route, now)
+		history, err := s.trainingSet(ctx, c, h, routes, now)
 		if err != nil {
 			return err
 		}
-		p := sleepPlan{Hours: h, Created: now, route: route, Quantile: c.Rules.percentile()}
+		p := sleepPlan{Hours: h, Created: now, routes: routes, Quantile: c.Rules.percentile()}
 		for _, w := range data {
 			if w.Rule.Hourly > 0 {
 				continue

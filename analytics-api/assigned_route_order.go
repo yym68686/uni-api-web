@@ -15,6 +15,12 @@ import (
 // but use effective group membership and order when displaying serving ranks.
 // The directory also lets legacy receipts detect a later group assignment.
 func routingOrderDirectory(ctx context.Context, src controlSource, state map[string]any, includeInherited bool) (map[string]map[string][]string, error) {
+	return readRoutingOrders(ctx, src, state, includeInherited, false)
+}
+
+// Forecasts use serving providers only. The configuration editor still needs
+// disabled members in their original positions for its read/modify/write path.
+func readRoutingOrders(ctx context.Context, src controlSource, state map[string]any, includeInherited, servingOnly bool) (map[string]map[string][]string, error) {
 	if digest, supported := state["routing_digest"].(string); !supported || (!includeInherited && digest == "") {
 		return nil, nil
 	}
@@ -59,7 +65,11 @@ func routingOrderDirectory(ctx context.Context, src controlSource, state map[str
 				if orders[key.ID] == nil {
 					orders[key.ID] = map[string][]string{}
 				}
-				orders[key.ID][model] = append([]string{}, group.Channels...)
+				channels := slices.Clone(group.Channels)
+				if servingOnly {
+					channels = slices.DeleteFunc(channels, func(provider string) bool { return slices.Contains(group.Disabled, provider) })
+				}
+				orders[key.ID][model] = channels
 			}
 		}
 	}

@@ -130,7 +130,7 @@ func (r noticeRules) valid(wallets []noticeWallet) bool {
 	return true
 }
 func (s *Service) notificationRoutes(mux *http.ServeMux) {
-	for _, path := range []string{"GET /v1/notifications/review", "GET /v1/notifications/keys", "GET /v1/notifications/telegram", "PUT /v1/notifications/rules", "POST /v1/notifications/telegram/{action}", "GET /v1/notifications/incidents", "POST /v1/notifications/sleep-plans", "GET /v1/notifications/sleep-plans/{plan}"} {
+	for _, path := range []string{"GET /v1/notifications/learning", "GET /v1/notifications/review", "GET /v1/notifications/keys", "GET /v1/notifications/telegram", "PUT /v1/notifications/rules", "POST /v1/notifications/telegram/{action}", "GET /v1/notifications/incidents", "POST /v1/notifications/sleep-plans", "GET /v1/notifications/sleep-plans/{plan}"} {
 		mux.HandleFunc(path, s.notifications)
 	}
 }
@@ -147,6 +147,23 @@ func (s *Service) notifications(w http.ResponseWriter, r *http.Request) {
 	c, err := s.noticeConfig(ctx, owner)
 	if err != nil {
 		fail()
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/learning") {
+		h := c.Rules.Hours
+		if r.URL.Query().Has("hours") {
+			h, err = strconv.Atoi(r.URL.Query().Get("hours"))
+		}
+		if err != nil || h < 1 || h > 24 {
+			http.Error(w, "请选择 1 至 24 小时", 400)
+			return
+		}
+		report, e := s.learningReport(ctx, c, h, time.Now().Unix())
+		if e != nil {
+			http.Error(w, "暂时无法读取学习效果，请稍后重试。", 503)
+			return
+		}
+		writeJSON(w, 200, report)
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/review") {

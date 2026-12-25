@@ -154,3 +154,143 @@
 .tg-estimate-results b {
   color: var(--red);
 }
+
+.tg-dialog.guide-dialog.tg-learning-dialog {
+  width: min(64rem, calc(100vw - 24px));
+}
+.tg-learning {
+  height: min(40rem, 66dvh);
+  display: grid;
+  grid-template-rows: auto 2.8em minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+}
+.tg-learning-tools {
+  display: grid;
+  grid-template-columns: minmax(5.6rem, 7rem) minmax(0, 15rem) auto;
+  justify-content: start;
+  align-items: center;
+  gap: 8px;
+}
+.tg-learning-line {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow: auto;
+}
+.tg-learning-body,
+.tg-learning-help {
+  min-width: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.tg-learning-body table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: right;
+}
+.tg-learning-body th,
+.tg-learning-body td {
+  padding: 10px 8px;
+  height: auto;
+  white-space: normal;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+  text-align: inherit;
+}
+.tg-learning-body thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+}
+.tg-learning-body tr th:first-child {
+  width: 22%;
+  text-align: left;
+}
+.tg-learning-body small {
+  display: block;
+  font-weight: normal;
+}
+.tg-learning-body .tg-miss {
+  color: var(--red);
+}
+.tg-learning-body .tg-improved {
+  color: var(--accent);
+}
+.tg-learning-help {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  max-height: 23dvh;
+  font-size: 12px;
+  color: var(--muted);
+}
+.tg-learning-help summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.tg-learning-help p {
+  margin-top: 6px;
+}
+@media (max-width: 800px) {
+  .tg-learning-tools {
+    grid-template-columns: 5.6rem minmax(0, 1fr) auto;
+    gap: 5px;
+  }
+  .tg-learning-body table,
+  .tg-learning-body tbody {
+    display: block;
+  }
+  .tg-learning-body thead {
+    position: absolute;
+    clip-path: inset(50%);
+    height: 1px;
+    width: 1px;
+    overflow: hidden;
+  }
+  .tg-learning-body tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    text-align: left;
+    gap: 8px;
+    border-bottom: 1px solid var(--line);
+    padding-block: 12px;
+  }
+  .tg-learning-body tr th:first-child {
+    width: auto;
+    grid-column: 1/-1;
+    color: var(--accent);
+  }
+  .tg-learning-body td,
+  .tg-learning-body th {
+    padding: 0;
+    border: 0;
+  }
+  .tg-learning-body td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
+  }
+}
+.tg-learning-body th strong {
+  display: block;
+  max-height: 4.5em;
+  overflow: auto;
+  line-height: 1.5;
+}
+.tg-learning-tools :is(input, select) {
+  height: 34px;
+  padding-inline: 6px;
+  background: var(--surface);
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
